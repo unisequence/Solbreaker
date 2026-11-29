@@ -171,7 +171,8 @@ def ability_slot_message(arena, slot, state, remaining):
 
 def ability_slot_snapshot(arena, vehicle):
     specs = getattr(arena, 'range_abilities', ())
-    if not specs:
+    boss = getattr(arena, 'big_boss', None)
+    if not specs and boss is None:
         return b''
     installed = {state.spec: state for state in vehicle.consumables if state}
     result = bytearray()
@@ -180,7 +181,26 @@ def ability_slot_snapshot(arena, vehicle):
         view = state.state_at(arena.simulation_time) if state else None
         result += ability_slot_message(arena, slot, view.state if view else 0,
                                        view.remaining if view else 0)
+    if boss is not None:
+        level = boss.levels[vehicle.entity_id] + 1 if boss.roles.get(vehicle.entity_id) == big_boss.SUPPLIER else 0
+        result += ability_slot_message(arena, 4, level, 0)
+        result += supply_bonus_message(arena, boss.supply_bonuses.get(vehicle.entity_id))
     return bytes(result)
+
+
+def supplier_team_markers(arena, entities):
+    payload = b'\x04TFS1SRID' + struct.pack('<II', token(arena), 0)
+    ids = struct.pack(f'<{len(entities)}I', *entities)
+    return b'\x13' + variable8(96, payload + bytes([len(entities)]) + ids)
+
+
+def supply_pulse_message(arena, entity, position):
+    return b'\x13' + variable8(96, b'\x04TFS1SUPP' + struct.pack(
+        '<II', token(arena), entity) + b'\x03' + struct.pack('<3f', *position))
+
+
+def supply_bonus_message(arena, level):
+    return ability_slot_message(arena, 3, int(level is not None), 0)
 
 
 def target_ai_available(arena, account_id=None):
@@ -192,6 +212,9 @@ def target_ai_available(arena, account_id=None):
 
 def decode_boss_pick(number):
     """The first block is the legacy role-only request; later blocks specify the level."""
+    if big_boss.SUPPLIER_PICK <= number <= big_boss.SUPPLIER_PICK + big_boss.ROLE_LEVEL_COUNT:
+        level = number - big_boss.SUPPLIER_PICK
+        return big_boss.SUPPLIER, level - 1 if level else None
     if number < 1:
         raise ValueError('Invalid Big Boss role')
     block, index = divmod(number - 1, len(big_boss.PICKABLE_ROLES))

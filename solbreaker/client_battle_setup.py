@@ -80,19 +80,22 @@ def _lineup():
         _button('Enemies', _key('Enemies'), right, 49., column_width, 116, height=32.),
         picker._mark('AlliesSelected', 0., 83., column_width),
         picker._mark('EnemiesSelected', right, 83., column_width),
-        picker._module_text('YourTank', _key('Own'), 10., 94., column_width-10., 34.),
+        picker._module_text('YourTank', _key('Own'), 10., 92., 180., 34.),
+        _button('PrevPage', '‹', 254., 92., 45., 117, height=34.),
+        picker._module_text('Page', '1 / 1', 302., 92., 86., 34.),
+        _button('NextPage', '›', 391., 92., 45., 118, height=34.),
     ]
-    for index in range(14):
-        position = 0 if index == 13 else index+1 if index < 6 else index-6
+    controls[-2]['components']['UITextComponent']['align'] = ['HCENTER', 'VCENTER']
+    for index in range(8):
         controls.append(_button(f'Slot{index:02}', _key('Automatic'),
-                                right*(position%2), 94.+40.*(position//2),
+                                right*(index%2), 134.+40.*(index//2),
                                 column_width, 120+index, height=34.))
     controls.extend((
-        _button('FillAllies', _key('AllRandom'), 0., 260., column_width, 104, height=34.),
-        _button('FillEnemies', _key('AllRandom'), 0., 260., column_width, 105, height=34.),
-        _button('Close', _key('Back'), right, 260., column_width, 102, height=34.),
+        _button('FillAllies', _key('AllRandom'), 0., 300., column_width, 104, height=34.),
+        _button('FillEnemies', _key('AllRandom'), 0., 300., column_width, 105, height=34.),
+        _button('Close', _key('Back'), right, 300., column_width, 102, height=34.),
     ))
-    return picker._sandbox_panel('SolSetupRoster', 'SetupLineup', 305., controls, width=476.)
+    return picker._sandbox_panel('SolSetupRoster', 'SetupLineup', 345., controls, width=476.)
 
 
 def _slot():
@@ -169,7 +172,7 @@ def patch_form(document, root):
         path = '~res:/UI/Screens/'+name
         if path not in packages:
             packages.append(path)
-    from .client_battle_settings import _row, _walk
+    from .client_battle_settings import ROOM_BOT_VALUES, TEAM_VALUE, _walk
     container, = (node for node in _walk(root) if node.get('name') == 'scrollContainerControl')
     container['children'][:] = [node for node in container['children']
                                 if node.get('name') not in ('SolSetupLineupRow', 'SolSetupPresetRow', 'SolRoomLineupRow')]
@@ -197,11 +200,17 @@ def patch_form(document, root):
     search = next(n for n in target_panel if n.get('name') == 'Search')
     next(n for n in search['children'] if n.get('name') == 'Query')['size'][0] = 340.
     target_panel.append(_button('Find', _key('Find'), 399., 11., 121., 107))
+    values = {'SolSetupLarge': TEAM_VALUE,
+              'SolSetupAllies': f'(when localBotSetup -> localAllies, {ROOM_BOT_VALUES[1]})',
+              'SolSetupEnemies': f'(when localBotSetup -> localEnemies, {ROOM_BOT_VALUES[2]})'}
     for name in ('SolTargetPicker', 'SolTargetModules', 'SolSetupIdentity', 'SolSetupRoster',
-                 'SolSetupSlot', 'SolSetupPresets'):
+                 'SolSetupSlot', 'SolSetupPresets', *values):
         root['children'][:] = [node for node in root['children'] if node.get('name') != name]
     dialogs = [_lineup(), _slot(), _presets(), *panels]
     for dialog in dialogs:
         dialog['components']['IgnoreLayout'] = {}
+    fields = [_marker(0) | {'name': name, 'bindings': [['text', f'str({value})']],
+                            'components': {'IgnoreLayout': {}}}
+              for name, value in values.items()]
     root['children'].extend([{'class': 'UIControl', 'name': 'SolSetupIdentity', 'visible': False,
-                              'input': False, 'components': {'IgnoreLayout': {}}}, *dialogs])
+                              'input': False, 'components': {'IgnoreLayout': {}}}, *fields, *dialogs])

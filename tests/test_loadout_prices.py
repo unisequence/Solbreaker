@@ -6,13 +6,17 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
 
 from solbreaker.account import command_response, pickle_document
 from solbreaker.base import BaseEndpoint
 from solbreaker.catalog import SHOP_REVISION, _loadout_prices, equipment_slot_credits, supply_credits
 from solbreaker.garage import GarageStore
 from solbreaker.loadouts import COMPATIBLE, CONSUMABLE, OPTIONAL_DEVICE, PROVISION, ItemSpec, LoadoutCatalog
+from solbreaker.progression import ProgressionService, item_cd
 from solbreaker.storage import AccountStore
+from solbreaker.tech_tree import ModuleResearch, Unlock
+from solbreaker.vehicle_data import VehicleConfiguration, overlay, resolve_gun
 
 
 class LoadoutPricesTests(unittest.TestCase):
@@ -124,6 +128,48 @@ class LoadoutPricesTests(unittest.TestCase):
             self.assertEqual(garage.loadout(1, 1)['unlocked'], 1)
             self.assertEqual(garage.loadout(1, 1)['devices'][0], 'calibrated')
             self.assertEqual(store.get(1).progress['credits'], 200001 - equipment_slot_credits(8, 0))
+
+    def test_gun_unlocks_keep_repeated_xml_tags_in_native_order(self):
+        turret = ET.fromstring("""<turret><guns><D25>shared
+            <unlocks><gun>BL9S<cost>44000</cost></gun><gun>BL10<cost>75000</cost></gun>
+                <vehicle>Object704<cost>176500</cost></vehicle></unlocks>
+            <unlocks><gun>other<cost>100</cost></gun></unlocks>
+        </D25></guns></turret>""")
+        shared = ET.fromstring('<D25><unlocks><gun>inherited<cost>100</cost></gun></unlocks></D25>')
+        gun = resolve_gun(shared, overlay(None, turret).find('guns/D25'))
+        self.assertEqual([(row.tag, row.text, row.findtext('cost'))
+                          for row in gun.findall('unlocks/*')],
+                         [('gun', 'BL9S', '44000'), ('gun', 'BL10', '75000'),
+                          ('vehicle', 'Object704', '176500'), ('gun', 'other', '100')])
+
+    def test_gun_research_unlocks_its_fixed_mount_without_extra_xp(self):
+        mount = ModuleResearch('turret', 'alternate_mount', 2, 0)
+        stock = ModuleResearch('gun', 'stock_gun', 3, 0)
+        gun = ModuleResearch('gun', 'new_gun', 4, 0)
+        stock_cd, gun_cd = (item_cd('gun', part.ident, 0) for part in (stock, gun))
+        mount_cd = item_cd('turret', mount.ident, 0)
+        research = SimpleNamespace(
+            nation='fixture', nation_id=0, name='tank', modules=(mount, stock, gun), type_cd=1,
+            unlocks=(Unlock(('gun', stock.tag), ('gun', gun.tag), 100),),
+            unsupported_unlocks=(),
+        )
+        progression = ProgressionService.__new__(ProgressionService)
+        progression.game = Path('fixture')
+        current = VehicleConfiguration(turret='stock_mount', gun=stock.tag, shell='ap')
+        snapshot = dict(selected_id=1, vehicles=[dict(id=1, descriptor='fixture', shells=[10, 1])],
+                        researched=[stock_cd])
+        with (patch.object(progression, '_configuration', return_value=(research, current, b'')),
+              patch('solbreaker.progression._ap_shells',
+                    side_effect=lambda game, nation, tank, turret, gun: ('ap',) if turret == mount.tag else ()),
+              patch('solbreaker.progression.load_inventory_vehicle') as inventory):
+            for paired in (0, mount_cd):
+                with self.subTest(paired=paired):
+                    plan = progression._plan_install(snapshot, 1, 'gun', gun.tag,
+                                                     paired_cd=paired, research_modules=True)
+                    self.assertEqual(plan['steps'], [(gun_cd, 100, (stock_cd,)), (mount_cd, 0, (gun_cd,))])
+                    self.assertEqual(plan['credits_cost'], 0)
+                    chosen = inventory.call_args.args[2]
+                    self.assertEqual((chosen.turret, chosen.gun), (mount.tag, gun.tag))
 
     def test_paired_module_research_rolls_back_and_charges_once(self):
         temporary = TemporaryDirectory()

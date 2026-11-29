@@ -381,6 +381,22 @@ class SpottingFeedbackTests(unittest.TestCase):
         self.assertIn(shot_feedback(target.entity_id,'penetrated'),
                       event_messages(arena,arena.players[1],events))
 
+    def test_fire_voice_goes_only_to_the_shooter_and_respects_spotting(self):
+        from solbreaker.battle import VOICE_ENEMY_FIRE_STARTED, crew_voice_message, event_messages
+
+        arena = self.arena()
+        shooter, target = arena.vehicle_for(1), arena.vehicle_for(2)
+        cue = crew_voice_message(VOICE_ENEMY_FIRE_STARTED)
+        for hidden in (True, False):
+            with self.subTest(hidden=hidden):
+                target.mad_unspotted = hidden
+                arena.emit('fire_started', shooter.entity_id, target.entity_id)
+                events = arena.drain_events()
+                target.mad_unspotted = not hidden
+                self.assertEqual(event_messages(arena, arena.players[1], events).count(cue),
+                                 int(not hidden))
+                self.assertNotIn(cue, event_messages(arena, arena.players[2], events))
+
     def test_blind_damage_keeps_victim_notice_and_refreshes_hp_on_reveal(self):
         from solbreaker.battle import event_messages, health_changed, received_damage_message
         arena = self.arena()

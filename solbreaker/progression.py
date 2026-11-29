@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from .dvpl import read
 from .garage import GarageStore
-from .tech_tree import load_tech_tree, lookup_vehicle, load_inventory_catalog
+from .tech_tree import load_inventory_catalog, load_inventory_vehicle, load_tech_tree, lookup_vehicle
 from .vehicle_data import VehicleConfiguration, load_ammunition, load_vehicle, overlay, resolve_gun
 
 KINDS = dict(vehicle=1, chassis=2, turret=3, gun=4, engine=5, fuel_tank=6, radio=7)
@@ -507,6 +507,18 @@ class ProgressionService:
             expected_descriptor=vehicle['descriptor'], operation_id=operation_id)
 
     def _module_steps(self, research, modules, researched):
+        # Fixed mounts can be listed as turrets with no unlock or price of
+        # their own. Their compatible gun grants the mount as part of the pair.
+        mount_prerequisites = {}
+        if len(modules) == 2:
+            turret = next(m for m in modules if m.slot == 'turret')
+            gun = next(m for m in modules if m.slot == 'gun')
+            target = ('turret', turret.tag)
+            if (turret.credits == 0 and all(edge.target != target for edge in research.unlocks)
+                    and not any(entry.startswith(f'turret:{turret.tag}:')
+                                for entry in research.unsupported_unlocks)):
+                mount_prerequisites[turret] = item_cd('gun', gun.ident, research.nation_id)
+
         def steps(order):
             owned = set(researched)
             result = []
@@ -514,10 +526,15 @@ class ProgressionService:
                 cd = item_cd(module.slot, module.ident, research.nation_id)
                 if cd in owned:
                     result.append((cd, 0, ()))
+                    continue
+                if module in mount_prerequisites:
+                    cost, parent = 0, mount_prerequisites[module]
+                    if parent not in owned:
+                        raise ValueError('The compatible gun must be researched first')
                 else:
                     cost, parent = self._research_edge(research, owned, cd)
-                    result.append((cd, cost, (parent,)))
-                    owned.add(cd)
+                result.append((cd, cost, (parent,)))
+                owned.add(cd)
             return result
 
         try:
@@ -532,8 +549,9 @@ class ProgressionService:
             raise ValueError('Unknown module slot')
         if inventory_id is not None and type(inventory_id) is not int:
             raise ValueError('inventory_id must be an integer')
-        vehicle, current = self._vehicle_definition(snapshot, inventory_id)
-        research = self.resolve_type(vehicle['type_cd'])
+        wanted = snapshot['selected_id'] if inventory_id is None else inventory_id
+        vehicle = self._owned_vehicle(snapshot, wanted)
+        research, current, _ = self._configuration(vehicle['descriptor'], vehicle['shells'])
         module = next((m for m in research.modules if m.slot == slot and m.tag == tag), None)
         if module is None:
             raise ValueError('Module does not belong to the vehicle')
@@ -544,11 +562,11 @@ class ProgressionService:
             return _ap_shells(self.game, research.nation, research.name,
                               configuration.turret, configuration.gun)
 
-        configuration = replace(current.configuration, **{slot: tag})
+        configuration = replace(current, **{slot: tag})
         modules = (module,)
         request = dict(op='install_module', inventory_id=vehicle['id'], slot=slot, tag=tag)
+        opposite = {'gun': 'turret', 'turret': 'gun'}.get(slot)
         if paired_cd:
-            opposite = {'gun': 'turret', 'turret': 'gun'}.get(slot)
             paired = next((m for m in research.modules if m.slot == opposite
                            and item_cd(m.slot, m.ident, research.nation_id) == paired_cd), None)
             if paired is None or paired.credits is None:
@@ -558,20 +576,21 @@ class ProgressionService:
             request['paired_cd'] = paired_cd
         elif slot == 'gun' and research_modules and not shells(configuration):
             candidates = []
-            for turret in research.modules:
-                if turret.slot != 'turret' or turret.credits is None:
+            for companion in research.modules:
+                if companion.slot != opposite or companion.credits is None:
                     continue
-                candidate = replace(configuration, turret=turret.tag)
+                candidate = replace(configuration, **{opposite: companion.tag})
                 if not shells(candidate):
                     continue
-                pair = (turret, module)
+                pair = (companion, module)
                 try:
                     steps = self._module_steps(research, pair, snapshot['researched'])
                 except ValueError:
                     continue
-                candidates.append((sum(step[1] for step in steps), turret.credits, turret.ident, candidate, pair))
+                candidates.append((sum(step[1] for step in steps), companion.credits,
+                                   companion.ident, candidate, pair))
             if not candidates:
-                raise ValueError('Research the required turret prerequisites first')
+                raise ValueError(f'Research the required {opposite} prerequisites first')
             _, _, _, configuration, modules = min(candidates, key=lambda row: row[:3])
 
         if slot in ('gun', 'turret'):
@@ -581,12 +600,12 @@ class ProgressionService:
             if configuration.shell not in options:
                 configuration = replace(configuration, shell=options[0])
 
-        definition = load_vehicle(self.game, research.nation, research.name, configuration)
+        definition = load_inventory_vehicle(self.game, research, configuration)
         return dict(
             vehicle=vehicle, definition=definition,
             target_cd=item_cd(slot, module.ident, research.nation_id),
             steps=self._module_steps(research, modules, snapshot['researched']) if research_modules else (),
-            credits_cost=sum(m.credits for m in modules if m.tag != getattr(current.configuration, m.slot)),
+            credits_cost=sum(m.credits for m in modules if m.tag != getattr(current, m.slot)),
             operation_request=request)
 
     def install(self, account_id, inventory_id, slot, tag, operation_id=None):

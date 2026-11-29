@@ -159,34 +159,37 @@ def load_ammo_layout(game: Path, nation: str, name: str, configuration: VehicleC
     return _load_ammo_layout(Path(game), nation, name, configuration)
 
 
+def load_inventory_vehicle(game, research, configuration):
+    """Build a garage configuration from declared parts, independent of battle support."""
+    game = Path(game)
+    slots = ('chassis', 'engine', 'fuel_tank', 'radio', 'turret', 'gun')
+    kinds = dict(chassis=2, turret=3, gun=4, engine=5, fuel_tank=6, radio=7)
+    vehicle = ET.fromstring(read(game/'Data/XML/item_defs/vehicles'/research.nation/
+                                 (research.name+'.xml.dvpl')))
+    ids, ammo, shell, shell_cd, portions = _ammo_layout(
+        game, research.nation, research.nation_id, research.key, vehicle, configuration, research.stock)
+    by_tag = {(module.slot, module.tag): module for module in research.modules}
+    modules = [by_tag[slot, getattr(configuration, slot)] for slot in slots]
+    descriptor = struct.pack('<2B6HB', (research.nation_id<<4)|1, research.ident,
+                             *(module.ident for module in modules), 0)
+    installed = {research.type_cd} | {
+        (m.ident<<8)|(research.nation_id<<4)|kinds[m.slot] for m in modules}
+    return InventoryVehicle(research.key, research.type_cd, descriptor, shell_cd, ammo,
+                            replace(configuration, shell=shell), tuple(sorted(installed)), ids, portions)
+
+
 @lru_cache(maxsize=4)
 def load_inventory_catalog(game: Path):
-    """Every listed stock vehicle, including non-AP and tutorial variants.
-
-    Only module IDs, compatible ammunition and capacity are needed by the
-    native garage. Do not require collision meshes or invent battle stats.
-    """
+    """Every listed stock vehicle, including non-AP and tutorial variants."""
     game = Path(game)
     root = game/'Data/XML/item_defs/vehicles'
     nations = ET.fromstring(read(root/'common/nations.xml.dvpl'))
     result, seen = [], set()
-    slots = ('chassis', 'engine', 'fuel_tank', 'radio', 'turret', 'gun')
-    kinds = dict(vehicle=1, chassis=2, turret=3, gun=4, engine=5, fuel_tank=6, radio=7)
     for nation in nations:
         for research in load_tech_tree(game, nation.tag):
             if research.type_cd in seen:
                 raise ValueError('Duplicate vehicle type in inventory catalog')
-            vehicle = ET.fromstring(read(root/nation.tag/(research.name+'.xml.dvpl')))
-            shell_ids, ammo, shell_tag, shell_cd, portions = _ammo_layout(game, nation.tag, research.nation_id,
-                                                      research.key, vehicle, research.stock, research.stock)
-            modules = [next(m for m in research.modules
-                            if m.slot == slot and m.tag == getattr(research.stock, slot)) for slot in slots]
-            descriptor = struct.pack('<2B6HB', (research.nation_id<<4)|1, research.ident,
-                                     *(module.ident for module in modules), 0)
-            installed = {research.type_cd} | {
-                (m.ident<<8)|(research.nation_id<<4)|kinds[m.slot] for m in modules}
-            result.append(InventoryVehicle(research.key, research.type_cd, descriptor, shell_cd, ammo,
-                replace(research.stock, shell=shell_tag), tuple(sorted(installed)), shell_ids, portions))
+            result.append(load_inventory_vehicle(game, research, research.stock))
             seen.add(research.type_cd)
     return tuple(result)
 

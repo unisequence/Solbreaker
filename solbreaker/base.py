@@ -1620,8 +1620,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 identity = uuid.uuid4().hex
                 capacity = min(map(len, spec.team_spawns))
                 game = Path(self.server.manifest['game'])
-                if setup and setup.custom and not config.large_teams:
-                    recipe = custom_bot_roster(game, definition, setup, capacity=capacity, seed=identity)
+                if setup and setup.custom:
+                    large_counts = (config.allies, config.enemies) if config.large_teams else None
+                    recipe = custom_bot_roster(game, definition, setup, capacity=capacity,
+                                               seed=identity, large_counts=large_counts)
                     options['custom_bot_slots'] = True
                 else:
                     recipe = select_bot_roster(game, definition,
@@ -1763,7 +1765,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             human_definitions = tuple(definitions.get(account_id, definition) for account_id in account_ids)
             if room_lineup is not None:
                 roster = custom_room_bot_roster(self.game, human_definitions, teams, room_lineup,
-                                                capacity=capacity, seed=identity)
+                                                capacity=capacity, seed=identity, bot_counts=bot_counts)
             else:
                 roster = select_room_bot_roster(self.game, definition, teams=teams, bot_counts=bot_counts,
                                                seed=identity, human_definitions=human_definitions, capacity=capacity)

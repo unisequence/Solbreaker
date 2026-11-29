@@ -117,8 +117,8 @@ typedef struct { void *control, *hidden_row; } TeamPanel;
 typedef struct { uint32_t effect, entity, renderer; } ParticleIdentity;
 typedef struct { void **begin, **end; } ParticleVector;
 typedef struct {
-    void *row, *time, *dim, *key;
-    uint32_t state, ends, shown;
+    void *row, *time, *dim, *key, *icon, *reserved;
+    uint32_t state, ends, shown, reserved_flags;
 } AbilitySlot;
 enum { PICKER_RECORDS = 1024, PICKER_ROWS = 8, PICKER_MODULES = 8192, PICKER_SLOTS = 4, MODULE_COLUMNS = 5, TANK_STAT_COUNT = 11 };
 #define PICKER_MAGIC 0x33544253u  /* SBT3 */
@@ -150,16 +150,23 @@ typedef struct {
     const PickerEntry *module_entry;
     unsigned module_selected[PICKER_SLOTS];
 } TargetPicker;
+#define LEGACY_PROFILE_BYTES 102
+#define LEGACY_ROOM_BYTES 57
+#define EXTRA_TEAM_SLOTS 22u
+#define LINEUP_PAGE_SIZE 8u
+
 typedef struct __attribute__((packed)) {
     uint8_t custom, active;
     uint32_t slots[13];
     uint8_t values[4][TANK_STAT_COUNT+1];
+    uint32_t extra[2*EXTRA_TEAM_SLOTS];
 } SetupProfile;
 typedef struct __attribute__((packed)) {
     uint8_t custom;
     uint32_t slots[14];
+    uint32_t extra[2*EXTRA_TEAM_SLOTS];
 } RoomLineup;
-_Static_assert(sizeof(RoomLineup) == 57, "room lineup envelope");
+_Static_assert(__builtin_offsetof(RoomLineup, extra) == LEGACY_ROOM_BYTES, "legacy room lineup envelope");
 
 typedef struct {
     void *identity, *room_identity;
@@ -167,9 +174,18 @@ typedef struct {
     RoomLineup lineup;
     unsigned room;
     uint32_t slot, preset, tier, kind, received, team, stat_group;
+    unsigned page, large, limits[2];
     TargetPicker picker;
 } SetupEditor;
-_Static_assert(sizeof(SetupProfile) == 102, "prebattle setup envelope");
+_Static_assert(__builtin_offsetof(SetupProfile, extra) == LEGACY_PROFILE_BYTES, "legacy prebattle setup envelope");
+_Static_assert((sizeof(SetupProfile)+3)/4 == 70, "prebattle setup response range");
+#define SUPPLY_PULSES 30
+typedef struct {
+    uint32_t entity, started;
+    Vector position;
+    void *control, *opacity;
+} SupplyPulse;
+
 typedef struct {
     uint32_t thread, avatar, owner, scene, token, sequence, previous_keys;
     uint32_t toggles, last_report, missile_tick, shot, active_view, view_tick;
@@ -224,8 +240,14 @@ typedef struct {
     uint8_t stats[TANK_STAT_COUNT];
     TargetPicker picker;
     SetupEditor setup;
-    AbilitySlot abilities[3];
+    AbilitySlot abilities[4];
     uint32_t ability_token, pending_abilities;
+    unsigned supply_level, supply_displayed, supply_pulse_activity;
+    void *supply_badge, *supply_badge_level;
+    SupplyPulse supply_pulses[SUPPLY_PULSES];
+    unsigned supplier_count, supplier_drawn, supplier_time;
+    uint32_t supplier_entities[SUPPLY_PULSES], battle_layer;
+    void *supplier_controls[SUPPLY_PULSES];
 } Sandbox;
 
 extern uint32_t sandbox_delta(void);
@@ -365,7 +387,11 @@ void THISCALL sandbox_save_keyboard(void *layout) {
     typedef void (THISCALL *Save)(void *);
     uint32_t delta = sandbox_delta();
     ((Save)(0x0120ebe0u + delta))(layout);
-    save_keyboard(delta, layout);
+    /* Closing or rebuilding the settings page also invokes Save. Only an
+     * explicit rebind/reset should replace an existing local layout. */
+    KeyBinding saved[FIRST_SANDBOX_ACTION];
+    if (!read_setting(delta, keyboard_path, saved, sizeof(saved)))
+        save_keyboard(delta, layout);
 }
 
 static void seed_bindings(uint32_t delta, void *layout, int restore) {
@@ -384,18 +410,21 @@ static void seed_bindings(uint32_t delta, void *layout, int restore) {
     for (uint32_t index = 0; index < sizeof(visible_bindings); index++) {
         uint32_t binding = visible_bindings[index];
         uint32_t action = FIRST_SANDBOX_ACTION + binding;
-        if (!get_binding(delta, layout, action).device) {
-            /* Native keyboard device, Numpad 1 through 9 then 0. */
-            KeyBinding key = {0x400, binding == 10 ? 0x49 : 0x4a + binding - (binding > 4), 0, 9};
-            if (binding == 11) key = (KeyBinding){0x400, 0x53, 0, 9};
-            if (binding >= 13) key = (KeyBinding){0x400, 34 + binding - 13, 0, 9};
-            if (have_saved && saved.keys[binding].key && saved.keys[binding].key < 0x7f
-                    && saved.keys[binding].modifiers < 16) {
-                key.key = saved.keys[binding].key;
-                key.modifiers = saved.keys[binding].modifiers;
-            }
-            bind(layout, action, binding_names[binding], &key);
+        KeyBinding current = get_binding(delta, layout, action);
+        int saved_key = have_saved && saved.keys[binding].key && saved.keys[binding].key < 0x7f
+            && saved.keys[binding].modifiers < 16;
+        if (!saved_key && current.device) continue;
+        /* Native keyboard device, Numpad 1 through 9 then 0. */
+        KeyBinding key = {0x400, binding == 10 ? 0x49 : 0x4a + binding - (binding > 4), 0, 9};
+        if (binding == 11) key.key = 0x53;
+        if (binding >= 13) key.key = 34 + binding - 13;
+        if (saved_key) {
+            key.key = saved.keys[binding].key;
+            key.modifiers = saved.keys[binding].modifiers;
         }
+        if (current.device != key.device || current.key != key.key
+                || current.modifiers != key.modifiers || current.phase != key.phase)
+            bind(layout, action, binding_names[binding], &key);
     }
 }
 
@@ -464,6 +493,8 @@ static uint32_t binding_keys(uint32_t delta, Sandbox *s) {
     void *layout = keyboard_layout(delta);
     if (!layout) return 0;
     if (layout != s->bindings_layout) {
+        /* The battle input layout is attached after the account options reply. */
+        restore_keyboard(delta, layout);
         seed_bindings(delta, layout, 1);
         s->bindings_layout = layout;
     }
@@ -605,7 +636,7 @@ static void bind_stats(uint32_t delta, Sandbox *s, void *menu);
 static int setup_slider(uint32_t delta, void *slider, unsigned phase);
 static void setup_save_description(uint32_t delta, void *view, NativeString *description);
 static const char *setup_read_room_tag(const char *text, RoomLineup *lineup);
-static void setup_load_room(uint32_t delta, void *view, RoomLineup lineup, int bots1, int bots2);
+static void setup_load_room(uint32_t delta, void *view, const RoomLineup *lineup, int bots1, int bots2);
 static unsigned setup_room_tag(uint32_t delta, void *view, char *output);
 static void temporal_audio_gain(uint32_t delta, Sandbox *s, uint32_t percent);
 static void temporal_roster(uint32_t delta, Sandbox *s, uint32_t entity);
@@ -620,7 +651,11 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->previous_keys = s->toggles = s->last_report = s->sent_flags = s->shot = 0;
     s->pending_actions = s->allowed_keys = 0;
     s->ability_token = s->pending_abilities = 0;
-    for (unsigned slot = 0; slot < 3; slot++) s->abilities[slot].state = 0;
+    s->supply_level = 0;
+    s->supplier_count = 0;
+    s->supplier_time = s->battle_layer = 0;
+    for (unsigned i = 0; i < SUPPLY_PULSES; ++i) s->supply_pulses[i].started = 0;
+    for (unsigned slot = 0; slot < 4; slot++) s->abilities[slot].state = 0;
     __builtin_memset(s->stats, 0, sizeof(s->stats));
     s->picker.menu = 0;
     s->bindings_layout = 0;
@@ -1122,6 +1157,29 @@ static void update_recovery_warning(uint32_t delta, Sandbox *s) {
 }
 
 __attribute__((section(".late_sandbox"), noinline))
+static void supplier_pulse_message(uint32_t delta, const uint32_t *first, const uint32_t *position) {
+    Sandbox *s = state(delta, 0);
+    if (!s || !s->token || s->token != first[2] || s->thread != thread_id() || !first[3]) return;
+    Vector point;
+    __builtin_memcpy(&point, position, sizeof(point));
+    SupplyPulse *available = 0;
+    for (unsigned i = 0; i < SUPPLY_PULSES; ++i) {
+        SupplyPulse *pulse = &s->supply_pulses[i];
+        if (pulse->entity == first[3]) {
+            available = pulse;
+            break;
+        }
+        if (!available && !pulse->started) available = pulse;
+    }
+    if (available) {
+        s->supply_pulse_activity = 1;
+        available->entity = first[3];
+        available->started = clock_ms(delta);
+        available->position = (Vector){point.x, point.z, point.y + 4.f};
+    }
+}
+
+__attribute__((section(".late_sandbox"), noinline))
 int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     const uint32_t *second, const uint32_t *second_end) {
     typedef int (*Original)(uint32_t, const uint32_t *, const uint32_t *,
@@ -1163,6 +1221,22 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         }
         return 1;
     }
+    if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x44495253u) {
+        Sandbox *s = state(delta, 0);
+        unsigned count = second && second_end >= second ? second_end-second : 0;
+        if (s && s->token && s->token == first[2] && s->thread == thread_id()
+                && count <= SUPPLY_PULSES) {
+            if (count) __builtin_memcpy(s->supplier_entities, second, count*sizeof(uint32_t));
+            s->supplier_count = count;
+            s->supplier_time = clock_ms(delta);
+        }
+        return 1;
+    }
+    if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x50505553u
+            && second && second_end == second+3) {
+        supplier_pulse_message(delta, first, second);
+        return 1;
+    }
     if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x4c494241u) {
         range_ability_message(delta, first);
         return 1;
@@ -1195,9 +1269,10 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         return 1;
     }
     if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x43494f56u) {
-        /* Stock enemy/player sighted, kill and track-damage cues. */
-        if (first[2] == 2 || first[2] == 3 || first[2] == 0x22 || first[2] == 0x4f)
-            crew_voice(delta, state(delta, 0), first[2]);
+        uint32_t cue = first[2];
+        /* Stock spotting, fire, kill and track-damage cues. */
+        if (cue == 2 || cue == 3 || (cue >= 0x21 && cue <= 0x23) || cue == 0x4f)
+            crew_voice(delta, state(delta, 0), cue);
         return 1;
     }
     if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x54534f52u
@@ -1340,6 +1415,9 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         s->role_token = s->role_state = s->role_keys = 0;
         s->swap_token = 0;
         s->battle_controls_root = 0;
+        s->supply_badge = s->supply_badge_level = 0;
+        s->supply_displayed = 0;
+        __builtin_memset(s->supply_pulses, 0, sizeof(s->supply_pulses));
         __builtin_memset(s->abilities, 0, sizeof(s->abilities));
         s->aim_time_label = 0;
         s->temporal_panel = s->temporal_label = 0;
@@ -1454,9 +1532,10 @@ void sandbox_frame(uint32_t delta, uint32_t *rotator) {
     uint32_t now = clock_ms(delta);
     s->aim_frame_tick = now;
     uint32_t consumer = FIELD(rotator, 0x13c);
-    s->scene = 0;
+    s->scene = s->battle_layer = 0;
     if (consumer && FIELD(consumer, 0) == 0x0382efd8u + delta) {
         uint32_t battle_layer = consumer-0x160;
+        s->battle_layer = battle_layer;
         uint32_t link = FIELD(battle_layer, 0x144);
         if (link) s->scene = FIELD(link, 0xc);
         /* BattleUILayer -> BattleHUD -> Screen. The game can reuse this
@@ -1674,6 +1753,82 @@ static float temporal_project(uint32_t delta, uint32_t camera, Vector p, Point *
     if (!(x > -1.25f && x < 1.25f && y > -1.35f && y < 1.15f)) return 0;
     *point = (Point){.5f + .5f*x, .5f - .5f*y};
     return depth;
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void supplier_pulses(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t now) {
+    if (!s->supply_pulse_activity || !s->battle_controls_root || !camera) return;
+    s->supply_pulse_activity = 0;
+    typedef Rect *(THISCALL *GetRect)(void *, Rect *);
+    typedef void (THISCALL *SetPoint)(void *, const Point *);
+    typedef void (THISCALL *SetFloat)(void *, float);
+    Rect bounds;
+    ((GetRect)(0xcdf810u + delta))(s->battle_controls_root, &bounds);
+    for (unsigned i = 0; i < SUPPLY_PULSES; ++i) {
+        SupplyPulse *pulse = &s->supply_pulses[i];
+        if (!pulse->control) continue;
+        unsigned age = now - pulse->started;
+        if (!pulse->started || age >= 1100) {
+            pulse->started = 0;
+            if (*(uint8_t *)((uintptr_t)pulse->control + 0x4c) & 2u)
+                ((void (THISCALL *)(void *, uint32_t))(0xd05020u + delta))(pulse->control, 0);
+            continue;
+        }
+        s->supply_pulse_activity = 1;
+        Point point;
+        Vector origin = pulse->position;
+        origin.z += age * .0008f;
+        float depth = temporal_project(delta, camera, origin, &point, 180.f);
+        if (depth) {
+            point = (Point){point.x * bounds.width, point.y * bounds.height};
+            ((SetPoint)(0xcff4a0u + delta))(pulse->control, &point);
+            if (pulse->opacity) {
+                static const float fade = 1.f / 420.f;
+                float strength = age < 140 ? (float)age / 140.f :
+                                 age < 680 ? 1.f : (1100u - age) * fade;
+                ((SetFloat)(0x102ab30u + delta))(pulse->opacity, strength);
+            }
+        }
+        ((void (THISCALL *)(void *, uint32_t))(0xd05020u + delta))(pulse->control, !!depth);
+    }
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void supplier_team_hud(uint32_t delta, Sandbox *s, uint32_t camera, unsigned now) {
+    if (!s->battle_controls_root || (!s->supplier_count && !s->supplier_drawn)) return;
+    typedef Rect *(THISCALL *GetRect)(void *, Rect *);
+    typedef void (THISCALL *SetPoint)(void *, const Point *);
+    typedef void (THISCALL *Visible)(void *, uint32_t);
+    unsigned count = camera && s->battle_layer && now-s->supplier_time < 500
+        ? s->supplier_count : 0;
+    typedef void *(THISCALL *VehicleUI)(uint32_t, uint32_t);
+    Rect bounds;
+    ((GetRect)(0xcdf810u + delta))(s->battle_controls_root, &bounds);
+    unsigned limit = count > s->supplier_drawn ? count : s->supplier_drawn;
+    for (unsigned i = 0; i < limit; ++i) {
+        void *control = s->supplier_controls[i];
+        if (!control) continue;
+        Point point;
+        /* VehicleUIObject owns the scene entity used by the stock overhead marker. */
+        void *vehicle = i < count
+            ? ((VehicleUI)(0x1ba8450u + delta))(s->battle_layer, s->supplier_entities[i]) : 0;
+        uint32_t entity = vehicle ? FIELD(vehicle, 0x90) : 0;
+        uint32_t transform = entity ? FIELD(entity, 0x3c) : 0;
+        float depth = 0;
+        if (transform) {
+            Vector p = *(const Vector *)(transform+0x38);
+            if (p.x != -4096.f || p.y != -4096.f)
+                depth = temporal_project(delta, camera, p, &point, 540.f);
+        }
+        if (depth) {
+            /* The native tier rises farther above the anchor as the tank approaches. */
+            float lift = 82.f + 800.f / (depth + 8.f);
+            point = (Point){point.x*bounds.width, point.y*bounds.height-lift};
+            ((SetPoint)(0xcff4a0u + delta))(control, &point);
+        }
+        ((Visible)(0xd05020u + delta))(control, !!depth);
+    }
+    s->supplier_drawn = count;
 }
 
 /* The clock faces the camera and scales with its distance from the viewer. */
@@ -1927,6 +2082,8 @@ void THISCALL sandbox_draw(void *scene) {
     uint32_t now = clock_ms(delta);
     sample_temporal_glitch(delta, s, camera, now);
     if (camera && s->peer_started) temporal_clock(delta, s, camera, now);
+    supplier_pulses(delta, s, camera, now);
+    supplier_team_hud(delta, s, camera, now);
     draw(scene);
     if (missile_view) swap_pose(camera, previous);
 }
@@ -2077,7 +2234,7 @@ void THISCALL room_load_description(void *view, const NativeString *value) {
     RoomLineup lineup = {0};
     const char *encoded = room_text(value);
     int has_lineup = setup_read_room_tag(encoded, &lineup) != encoded;
-    setup_load_room(delta, view, lineup, has_lineup ? -1 : options.bots1, options.bots2);
+    setup_load_room(delta, view, &lineup, has_lineup ? -1 : options.bots1, options.bots2);
     NativeString clean;
     ((String)(0x69a7d0u + delta))(&clean, text);
     ((Set)(0x1e98000u + delta))(view, &clean);
@@ -2096,7 +2253,7 @@ void THISCALL room_header_description(void *view, const NativeString *value) {
     room_parameter(view, "roomHeaderDifficulty", options.difficulty);
     RoomLineup lineup;
     const char *encoded = room_text(value);
-    if (setup_read_room_tag(encoded, &lineup) != encoded && lineup.custom) {
+    if (!options.large_teams && setup_read_room_tag(encoded, &lineup) != encoded && lineup.custom) {
         options.bots1 = options.bots2 = 0;
         for (unsigned i = 0; i < 7; ++i) {
             options.bots1 += lineup.slots[i] != UINT32_MAX;
@@ -2204,12 +2361,16 @@ BOSS_UI static void boss_visible(void *control, uint32_t visible, uint32_t delta
 __attribute__((section(".late_sandbox"), noinline))
 static void range_ability_message(uint32_t delta, const uint32_t *words) {
     Sandbox *s = state(delta, 0);
-    unsigned slot = words[3] & 255u;
+    unsigned slot = words[3] & 127u;
     unsigned status = (words[3] >> 8) & 255u;
     unsigned remaining = words[3] >> 16;
-    if (!s || s->thread != thread_id() || !words[2] || slot >= 3 || status > 3) return;
+    if (!s || s->thread != thread_id() || !words[2] || slot > 4 || status > (slot == 4 ? 5u : 3u)) return;
     if (s->token && s->token != words[2]) return;
     s->ability_token = words[2];
+    if (slot == 4) {
+        s->supply_level = status;
+        return;
+    }
     AbilitySlot *item = &s->abilities[slot];
     item->state = status;
     item->ends = clock_ms(delta) + 1000u * remaining;
@@ -2217,12 +2378,36 @@ static void range_ability_message(uint32_t delta, const uint32_t *words) {
 }
 
 __attribute__((section(".late_sandbox"), noinline))
+static void supplier_hud(uint32_t delta, Sandbox *s, unsigned level) {
+    if (s->supply_badge && s->supply_displayed != level) {
+        typedef void (THISCALL *SetText)(void *, const NativeString *);
+        NativeString text = {{0}, 1, 15};
+        text.text[0] = '0' + level;
+        if (level && s->supply_badge_level)
+            ((SetText)(0xb8e900u + delta))(s->supply_badge_level, &text);
+        boss_visible(s->supply_badge, !!level, delta);
+    }
+    if (level && s->stock_boss_panel) boss_visible(s->stock_boss_panel, 0, delta);
+    if (s->battle_controls_root && (level || s->supply_displayed)) {
+        void *container = find_control(s->battle_controls_root,
+            "**/ConsumablesPanel/scalableContent/equipment3/iconContainer", delta);
+        void *supply = container ? find_control(container, "SolSupplyIcon", delta) : 0;
+        if (supply) {
+            boss_visible(find_control(container, "icon", delta), !level, delta);
+            boss_visible(supply, !!level, delta);
+        }
+    }
+    s->supply_displayed = level;
+}
+
+__attribute__((section(".late_sandbox"), noinline))
 static void range_ability_hud(uint32_t delta, Sandbox *s, uint32_t now) {
     typedef void (THISCALL *SetText)(void *, const NativeString *);
     SetText set_text = (SetText)(0xb8e900u + delta);
-    if (!s->abilities[0].row) return;
     unsigned active = s->token && s->ability_token == s->token;
-    for (unsigned slot = 0; slot < 3; slot++) {
+    supplier_hud(delta, s, active ? s->supply_level : 0);
+    if (!s->abilities[0].row) return;
+    for (unsigned slot = 0; slot < 4; slot++) {
         AbilitySlot *item = &s->abilities[slot];
         unsigned status = active ? item->state : 0;
         int32_t duration = item->ends-now;
@@ -2829,8 +3014,34 @@ BOSS_UI static void temporal_roster(uint32_t delta, Sandbox *s, uint32_t entity)
 BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root) {
     if (s->battle_controls_root == root) return;
     s->battle_controls_root = root;
+    s->supply_badge = find_control(root, "SolSupplierBadge", delta);
+    s->supply_badge_level = s->supply_badge ? find_control(s->supply_badge, "Level", delta) : 0;
+    s->supply_displayed = 0;
+    void *pulses = find_control(root, "SolSupplyPulses", delta);
+    void *suppliers = find_control(root, "SolSupplierTeam", delta);
+    s->supplier_drawn = 0;
+    for (unsigned i = 0; i < SUPPLY_PULSES; ++i) {
+        char mark[] = "Supplier00";
+        mark[8] += i / 10;
+        mark[9] += i % 10;
+        s->supplier_controls[i] = suppliers ? find_control(suppliers, mark, delta) : 0;
+        char name[] = "Pulse00";
+        name[5] += i / 10;
+        name[6] += i % 10;
+        SupplyPulse *pulse = &s->supply_pulses[i];
+        pulse->control = pulses ? find_control(pulses, name, delta) : 0;
+        pulse->opacity = 0;
+        if (pulse->control) {
+            const char *type = "UIOpacityComponent";
+            NativeString component_name = {{0}, 18, 18};
+            __builtin_memcpy(component_name.text, &type, sizeof(type));
+            typedef void *(THISCALL *Component)(void *, const NativeString *, uint32_t);
+            void *opacity = ((Component)(0xce0530u + delta))(pulse->control, &component_name, 0);
+            if (opacity && FIELD(opacity, 0) == 0x3781ee4u+delta) pulse->opacity = opacity;
+        }
+    }
     void *abilities = find_control(root, "SolRangeAbilities", delta);
-    for (unsigned slot = 0; slot < 3; slot++) {
+    for (unsigned slot = 0; slot < 4; slot++) {
         char name[] = "Slot0";
         name[4] += slot;
         AbilitySlot *item = &s->abilities[slot];
@@ -2838,6 +3049,7 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
         item->time = item->row ? find_control(item->row, "Time", delta) : 0;
         item->dim = item->row ? find_control(item->row, "Dim", delta) : 0;
         item->key = item->row ? find_control(item->row, "Key", delta) : 0;
+        item->icon = item->row ? find_control(item->row, "Icon", delta) : 0;
         item->shown = UINT32_MAX;
     }
     s->aim_time_label = find_control(root, "SolAimTime", delta);
@@ -2949,20 +3161,20 @@ BOSS_UI static void boss_picker_update(uint32_t delta, Sandbox *s) {
         uint32_t choice = value != s->role_sent ? value % 10 : 0;
         uint32_t keys = 0;
         Key key = (Key)s->key_state;
-        for (uint32_t number = 1; key && number <= 5; ++number) {
+        for (uint32_t number = 1; key && number <= 6; ++number) {
             uint32_t bit = 1u << number;
             if (key('0' + number) < 0) {
                 keys |= bit;
                 if (!choice && !(s->role_keys & bit)) choice = number;
             }
         }
-        uint32_t encoded = choice;
+        uint32_t encoded = choice == 6 ? 31 : choice;
         if (choice > 1 && s->role_picker) {
             void *field = find_control(s->role_picker, boss_level_path, delta);
             uint32_t level = field ? picker_value(field, delta) : 1;
-            if (level >= 1 && level <= 5) encoded += level * 5;
+            if (level >= 1 && level <= 5) encoded += choice == 6 ? level : level * 5;
         }
-        if (!choice || (choice <= 5 &&
+        if (!choice || (choice <= 6 &&
                 send_control_value(delta, s, BOSS_PICK_ROLE, (Vector){0, 0, 0}, encoded))) {
             s->role_keys = keys;
             s->role_sent = value;
@@ -3089,7 +3301,10 @@ static void setup_save_description(uint32_t delta, void *view, NativeString *des
     for (; length < description->size; ++length) output[length] = original[length];
     for (unsigned i = 0; i < sizeof(marker)-1; ++i) output[length++] = marker[i];
     const uint8_t *bytes = (const uint8_t *)&s->setup.profile;
-    for (unsigned i = 0; i < sizeof(SetupProfile); ++i) {
+    unsigned size = LEGACY_PROFILE_BYTES;
+    for (unsigned i = 0; i < 2*EXTRA_TEAM_SLOTS; ++i)
+        if (s->setup.profile.extra[i]) size = sizeof(SetupProfile);
+    for (unsigned i = 0; i < size; ++i) {
         output[length++] = hex[bytes[i] >> 4];
         output[length++] = hex[bytes[i] & 15];
     }
@@ -3106,8 +3321,10 @@ static const char *setup_read_room_tag(const char *text, RoomLineup *lineup) {
     if (!room_prefix(text, room_lineup_marker)) return text;
     const char *cursor = text + sizeof(room_lineup_marker)-1;
     RoomLineup decoded;
+    __builtin_memset(&decoded, 255, sizeof(decoded));
     uint8_t *bytes = (uint8_t *)&decoded;
-    for (unsigned i = 0; i < sizeof(decoded); ++i) {
+    unsigned i = 0;
+    for (; i < sizeof(decoded) && *cursor != ']'; ++i) {
         unsigned value = 0;
         for (unsigned digit = 0; digit < 2; ++digit) {
             unsigned j = 0;
@@ -3118,14 +3335,14 @@ static const char *setup_read_room_tag(const char *text, RoomLineup *lineup) {
         }
         bytes[i] = value;
     }
-    if (decoded.custom > 1 || *cursor != ']') return text;
+    if ((i != LEGACY_ROOM_BYTES && i != sizeof(decoded)) || decoded.custom > 1 || *cursor != ']') return text;
     if (lineup) *lineup = decoded;
     ++cursor;
     return *cursor == ' ' ? cursor+1 : cursor;
 }
 
 __attribute__((section(".late_sandbox"), noinline))
-static void setup_load_room(uint32_t delta, void *view, RoomLineup lineup, int bots1, int bots2) {
+static void setup_load_room(uint32_t delta, void *view, const RoomLineup *lineup, int bots1, int bots2) {
     void *form = (void *)FIELD(view, 4);
     void *identity = form ? find_control(form, "**/SolSetupIdentity", delta) : 0;
     if (!identity) return;
@@ -3134,13 +3351,13 @@ static void setup_load_room(uint32_t delta, void *view, RoomLineup lineup, int b
     SetupEditor *e = &s->setup;
     e->room_identity = identity;
     if (bots1 >= 0) {
-        lineup.custom = 0;
+        __builtin_memset(&e->lineup, 255, sizeof(e->lineup));
+        e->lineup.custom = 0;
         for (unsigned i = 0; i < 14; ++i) {
             unsigned count = i < 7 ? (unsigned)bots1 : (unsigned)bots2;
-            lineup.slots[i] = i%7 < count ? 0 : UINT32_MAX;
+            e->lineup.slots[i] = i%7 < count ? 0 : UINT32_MAX;
         }
-    }
-    e->lineup = lineup;
+    } else e->lineup = *lineup;
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -3153,7 +3370,10 @@ static unsigned setup_room_tag(uint32_t delta, void *view, char *output) {
     for (; length < sizeof(room_lineup_marker)-1; ++length)
         output[length] = room_lineup_marker[length];
     const uint8_t *bytes = (const uint8_t *)&s->setup.lineup;
-    for (unsigned i = 0; i < sizeof(RoomLineup); ++i) {
+    unsigned size = LEGACY_ROOM_BYTES;
+    for (unsigned i = 0; i < 2*EXTRA_TEAM_SLOTS; ++i)
+        if (s->setup.lineup.extra[i] != UINT32_MAX) size = sizeof(RoomLineup);
+    for (unsigned i = 0; i < size; ++i) {
         output[length++] = setup_hex_digits[bytes[i] >> 4];
         output[length++] = setup_hex_digits[bytes[i] & 15];
     }
@@ -3162,17 +3382,23 @@ static unsigned setup_room_tag(uint32_t delta, void *view, char *output) {
     return length;
 }
 
-static unsigned setup_slot_index(const SetupEditor *e, unsigned index) {
-    return !e->room ? index : index == 13 ? 0 : index+1;
+static unsigned setup_slot_index(const SetupEditor *e, unsigned team, unsigned index) {
+    unsigned split = e->room ? 7 : 6;
+    unsigned count = team ? 7 : split;
+    return index < count ? team*split + index : split+7 + team*EXTRA_TEAM_SLOTS + index-count;
 }
 
 static uint32_t setup_get_slot(const SetupEditor *e, unsigned index) {
-    return e->room ? e->lineup.slots[index] : e->profile.slots[index];
+    if (e->room) return index < 14 ? e->lineup.slots[index] : e->lineup.extra[index-14];
+    return index < 13 ? e->profile.slots[index] : e->profile.extra[index-13];
 }
 
 static void setup_set_slot(SetupEditor *e, unsigned index, uint32_t value) {
-    if (e->room) e->lineup.slots[index] = value;
-    else e->profile.slots[index] = value;
+    if (e->room) {
+        if (index < 14) e->lineup.slots[index] = value;
+        else e->lineup.extra[index-14] = value;
+    } else if (index < 13) e->profile.slots[index] = value;
+    else e->profile.extra[index-13] = value;
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -3196,8 +3422,9 @@ static void setup_roster_labels(uint32_t delta, void *form, SetupEditor *editor)
     boss_visible(find_control(body, "AlliesSelected", delta), !editor->team, delta);
     boss_visible(find_control(body, "EnemiesSelected", delta), editor->team, delta);
     boss_visible(find_control(body, "YourTank", delta), !editor->team && !editor->room, delta);
-    boss_visible(find_control(body, "FillAllies", delta), !editor->team, delta);
-    boss_visible(find_control(body, "FillEnemies", delta), editor->team, delta);
+    unsigned count = editor->limits[editor->team];
+    boss_visible(find_control(body, "FillAllies", delta), count && !editor->team, delta);
+    boss_visible(find_control(body, "FillEnemies", delta), count && editor->team, delta);
     target_text(delta, find_control(body, "Allies/Caption", delta),
                 editor->room ? "Local/SbSetupTeam1" : "Local/SbSetupAllies", 1);
     target_text(delta, find_control(body, "Enemies/Caption", delta),
@@ -3207,15 +3434,25 @@ static void setup_roster_labels(uint32_t delta, void *form, SetupEditor *editor)
                 custom ? "Local/SbSetupCustom" : "Local/SbSetupAuto", 1);
     TargetPicker *p = &editor->picker;
     int loaded = target_catalog(delta, p);
+    unsigned pages = count ? (count+LINEUP_PAGE_SIZE-1)/LINEUP_PAGE_SIZE : 1;
+    char page_label[] = "1 / 1";
+    page_label[0] += editor->page;
+    page_label[4] += pages-1;
+    void *label = find_control(body, "Page", delta);
+    boss_visible(label, pages > 1, delta);
+    if (pages > 1) target_text(delta, label, page_label, 0);
+    boss_visible(find_control(body, "PrevPage", delta), editor->page > 0, delta);
+    boss_visible(find_control(body, "NextPage", delta), editor->page+1 < pages, delta);
     char path[] = "Slot00";
-    for (unsigned i = 0; i < 14; ++i) {
-        path[4] = '0' + i/10;
+    for (unsigned i = 0; i < LINEUP_PAGE_SIZE; ++i) {
         path[5] = '0' + i%10;
         void *button = find_control(body, path, delta);
-        int show = ((i >= 6 && i < 13) == editor->team) && (i != 13 || editor->room);
+        unsigned slot = editor->page*LINEUP_PAGE_SIZE+i;
+        int show = slot < count;
         boss_visible(button, show, delta);
         if (!show || !button) continue;
-        uint32_t value = setup_get_slot(editor, setup_slot_index(editor, i));
+        uint32_t value = setup_get_slot(editor, setup_slot_index(editor, editor->team, slot));
+        if (editor->large && value == UINT32_MAX) value = 0;
         const char *key = value == UINT32_MAX ? "Local/SbSetupEmpty" :
             value == 0 ? "Local/SbSetupAutomatic" : "Local/SbSetupRandom";
         if (loaded && (value & 15) == 1) {
@@ -3235,6 +3472,7 @@ __attribute__((section(".late_sandbox"), noinline))
 static void setup_slot_labels(uint32_t delta, void *form, SetupEditor *editor) {
     void *body = setup_body(delta, form, "SolSetupSlot");
     if (!body) return;
+    boss_visible(find_control(body, "Empty", delta), !editor->large, delta);
     char kind[] = "Local/SbSetupClass0";
     kind[sizeof(kind)-2] += editor->kind;
     target_text(delta, find_control(body, "Class/Caption", delta), kind, 1);
@@ -3391,8 +3629,8 @@ static int setup_slider(uint32_t delta, void *slider, unsigned phase) {
         e->picker.module_entry = 0;
         if (e->room && e->room_identity != identity) {
             e->room_identity = identity;
+            __builtin_memset(&e->lineup, 255, sizeof(e->lineup));
             e->lineup.custom = 0;
-            for (unsigned i = 0; i < 14; ++i) e->lineup.slots[i] = UINT32_MAX;
         }
     }
     if (!e->room && e->identity != identity) {
@@ -3415,6 +3653,19 @@ static int setup_slider(uint32_t delta, void *slider, unsigned phase) {
     }
     if (phase != 3) return 1;
     if (action == 101 || action == 106) {
+        void *large = find_control(form, "SolSetupLarge", delta);
+        e->large = large && picker_value(large, delta) == 1;
+        e->limits[0] = e->room ? 7 : 6;
+        e->limits[1] = 7;
+        if (e->large) {
+            void *allies = find_control(form, "SolSetupAllies", delta);
+            void *enemies = find_control(form, "SolSetupEnemies", delta);
+            unsigned first = allies ? picker_value(allies, delta) : 0;
+            unsigned second = enemies ? picker_value(enemies, delta) : 0;
+            e->limits[0] = first <= 28u+e->room ? first : 28u+e->room;
+            e->limits[1] = second <= 29u ? second : 29u;
+        }
+        e->page = 0;
         setup_roster_labels(delta, form, e);
         setup_panel(delta, form, 1);
     } else if (action == 103) {
@@ -3427,18 +3678,26 @@ static int setup_slider(uint32_t delta, void *slider, unsigned phase) {
         else e->profile.custom ^= 1;
         setup_roster_labels(delta, form, e);
     } else if (action == 104 || action == 105) {
-        unsigned split = e->room ? 7 : 6;
-        unsigned start = action == 104 ? 0 : split;
-        unsigned end = action == 104 ? split : split+7;
-        for (unsigned i = start; i < end; ++i) setup_set_slot(e, i, 2);
+        unsigned team = action-104;
+        for (unsigned i = 0; i < e->limits[team]; ++i)
+            setup_set_slot(e, setup_slot_index(e, team, i), 2);
         if (e->room) e->lineup.custom = 1;
         else e->profile.custom = 1;
         setup_roster_labels(delta, form, e);
     } else if (action == 115 || action == 116) {
-        e->team = action-115;
+        if (e->team != action-115) {
+            e->team = action-115;
+            e->page = 0;
+        }
         setup_roster_labels(delta, form, e);
-    } else if (action >= 120 && action <= 132+(e->room != 0)) {
-        e->slot = setup_slot_index(e, action-120);
+    } else if (action == 117 || action == 118) {
+        if (action == 117 && e->page) --e->page;
+        if (action == 118 && (e->page+1)*LINEUP_PAGE_SIZE < e->limits[e->team]) ++e->page;
+        setup_roster_labels(delta, form, e);
+    } else if (action >= 120 && action < 120+LINEUP_PAGE_SIZE) {
+        unsigned slot = e->page*LINEUP_PAGE_SIZE+action-120;
+        if (slot >= e->limits[e->team]) return 1;
+        e->slot = setup_slot_index(e, e->team, slot);
         uint32_t value = setup_get_slot(e, e->slot);
         unsigned random = (value & 15) == 2;
         e->tier = random ? (value>>4)&15 : 0;
@@ -3464,6 +3723,7 @@ static int setup_slider(uint32_t delta, void *slider, unsigned phase) {
         else e->kind = (e->kind+1) % 5;
         setup_slot_labels(delta, form, e);
     } else if (action == 108 || action == 112 || action == 113) {
+        if (action == 113 && e->large) return 1;
         uint32_t value = action == 108 ? 0 : action == 113 ? UINT32_MAX :
                          2 | e->tier<<4 | e->kind<<8;
         setup_assign(delta, form, e, value);
@@ -3507,7 +3767,7 @@ static void setup_receive(void *view, uint32_t index, uint32_t word) {
     for (unsigned i = 0; i < 4 && offset+i < sizeof(SetupProfile); ++i)
         data[offset+i] = word >> (8*i);
     ++e->received;
-    if (e->received == (sizeof(SetupProfile)+3)/4) {
+    if (e->received == (LEGACY_PROFILE_BYTES+3)/4 || e->received == (sizeof(SetupProfile)+3)/4) {
         if (e->profile.active > 4 || e->profile.custom > 1)
             __builtin_memset(&e->profile, 0, sizeof(e->profile));
         e->preset = e->profile.active ? e->profile.active-1 : 0;
@@ -3521,7 +3781,7 @@ __asm__(
     "sandbox_setup_reply:\n"
     "cmpl $130, 12(%ebp)\n"
     "jb 1f\n"
-    "cmpl $155, 12(%ebp)\n"
+    "cmpl $199, 12(%ebp)\n"
     "ja 1f\n"
     "pushal\n"
     "movl 12(%ebp), %eax\n"
@@ -3639,6 +3899,34 @@ static int zoom_migrate(void *options) {
     return settings.valid & 1;
 }
 
+/* Account method 41 has finished notifying its native options listeners.
+ * Keep the local PC controls authoritative across a reconnect or server swap. */
+__attribute__((section(".late_sandbox"), used, noinline))
+static void restore_session_controls(void) {
+    uint32_t delta = sandbox_delta();
+    void *layout = keyboard_layout(delta);
+    if (layout) {
+        restore_keyboard(delta, layout);
+        seed_bindings(delta, layout, 1);
+    }
+    uint32_t game = FIELD(0x046d797cu + delta, 0);
+    uint32_t desktop = game ? FIELD(game, 0x48) : 0;
+    if (desktop && FIELD(desktop, 0) == 0x379b5fcu + delta)
+        zoom_migrate((void *)desktop);
+}
+
+__asm__(
+    ".section .late_sandbox,\"ax\"\n"
+    ".globl sandbox_options_loaded\n"
+    "sandbox_options_loaded:\n"
+    "pushal\n"
+    "call restore_session_controls\n"
+    "popal\n"
+    "movb $0x2e, -0x4(%ebp)\n"
+    "jmp 0x177c8ab\n"
+    ".text\n"
+);
+
 __asm__(
     ".section .late_sandbox,\"ax\"\n"
     ".globl sandbox_zoom_migration\n"
@@ -3699,3 +3987,43 @@ __asm__(
     "3: .float 1024.0, 1024.0\n"
     ".text\n"
 );
+
+
+/* Stock healing uses one per-vehicle list of particle nodes. Preparing the
+ * orange resource as a second entry uses the same scene and visibility
+ * lifecycle, while each source activates just its own node. */
+__attribute__((section(".late_sandbox"), noinline))
+static void start_boss_aura(void *logic, unsigned index) {
+    typedef void (THISCALL *StopEffects)(void *, int, int);
+    typedef void **(THISCALL *EffectList)(void *, const int *);
+    typedef void *(THISCALL *Component)(void *, uint32_t, int);
+    typedef uint8_t (THISCALL *IsReady)(void *);
+    typedef void (*StartEffect)(void *, int);
+    uint32_t delta = sandbox_delta();
+    void *vehicle = (void *)FIELD(logic, 0x74);
+    if (!vehicle)
+        return;
+    int category = 0x1c;
+    ((StopEffects)(0x7c4140u + delta))(vehicle, category, 1);
+    void *manager = (void *)FIELD(vehicle, 0x1b8);
+    if (!manager)
+        return;
+    void **entries = ((EffectList)(0x6fc550u + delta))(manager, &category);
+    const uint32_t *begin = entries[0], *end = entries[1];
+    if (!begin || end - begin < (int)(3 * (index + 1)))
+        return;
+    void *node = (void *)begin[3 * index];
+    void *component = ((Component)(0xd55cb0u + delta))(node, FIELD(delta, 0x4671f6c), 0);
+    if (component && ((IsReady)(0xe16d10u + delta))(component))
+        ((StartEffect)(0x6ecf30u + delta))(node, 0);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+void THISCALL sandbox_start_healing_aura(void *logic) {
+    start_boss_aura(logic, 0);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+void THISCALL sandbox_start_supply_aura(void *logic) {
+    start_boss_aura(logic, 1);
+}

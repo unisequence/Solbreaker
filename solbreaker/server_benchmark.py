@@ -22,9 +22,10 @@ from .bot_ai import TrainingBot
 from .cipher import PacketCipher, decrypt_packet, encrypt_packet
 from .datagram import open_datagram
 from .build_info import BUILD_ID
-from .map_catalog import map_team_capacity
+from .map_catalog import map_team_capacity, room_map_spec
 from .mercury import RELIABLE, encode_packet, parse_packet
 from .motion import SIMULATION_INTERVAL, UPDATE_HZ
+from .roster import LARGE_BATTLE_SIZE, LARGE_TEAM_SIZE, TEAM_SIZE
 from .server import LocalServer
 from .sim_native import runtime_status
 from .training_config import RoomBattleSettings, TrainingConfig
@@ -189,6 +190,12 @@ class MeasuredServer(LocalServer):
             if len(self.fault_reasons) < 20 or reason in self.fault_reasons:
                 self.fault_reasons[reason] += 1
 
+    def print_fault_reasons(self):
+        # Exception messages can contain local paths. Keep them out of reports.
+        for (name, stage, reason), occurrences in self.fault_reasons.most_common():
+            context = f'{name} {stage}'.rstrip()
+            print(f'  {occurrences} x {context}: {reason}', file=sys.stderr, flush=True)
+
 
 class Peer(asyncio.DatagramProtocol):
     """Valid synthetic battle traffic on loopback after session creation."""
@@ -321,6 +328,10 @@ class MeasuredEndpoint(BaseEndpoint):
 def tank_count(scenario, capacity, requested):
     if requested is None:
         return 2 if scenario == 'solo' else 2 * capacity
+    if requested == LARGE_BATTLE_SIZE and scenario != 'solo':
+        if capacity < TEAM_SIZE:
+            raise ValueError(f'A {LARGE_BATTLE_SIZE}-tank benchmark is unavailable on 5×5 maps')
+        return requested
     if (scenario == 'solo' and requested != 2) or requested > 2 * capacity:
         raise ValueError(f'{scenario} cannot field {requested} tanks on this map')
     return requested
@@ -330,6 +341,9 @@ def _arena(endpoint, scenario, number, seed, requested_tanks):
     spec, definition = endpoint.map_spec, endpoint.definition
     tanks = tank_count(scenario, map_team_capacity(spec.map_id), requested_tanks)
     capacity = tanks // 2
+    large_teams = tanks == LARGE_BATTLE_SIZE
+    if large_teams:
+        spec = room_map_spec(spec, LARGE_TEAM_SIZE)
     count = tanks if scenario == 'players' else 1
     accounts = []
     for seat in range(count):
@@ -338,20 +352,21 @@ def _arena(endpoint, scenario, number, seed, requested_tanks):
         account = endpoint.server.accounts.store.authenticate(f'{name}@example.test',
                                                                'local-benchmark', autocreate=True)
         accounts.append({'id': account.id, 'nickname': name, 'team': 1 + seat % 2})
-    options = dict(result_id=f'{(seed << 32) | (number + 1):032x}')
+    options = dict(result_id=f'{(seed << 32) | (number + 1):032x}', map_spec=spec)
     if scenario == 'players':
         options.update(solo=False, room_settings=RoomBattleSettings(
-            minutes=0, unlimited_lives=True, unlimited_ammo=True))
+            minutes=0, unlimited_lives=True, unlimited_ammo=True, large_teams=large_teams))
     else:
         options['training'] = TrainingConfig(
             mode='bots' if scenario == 'bots' else 'target',
             allies=capacity - 1 if scenario == 'bots' else 0,
             enemies=capacity if scenario == 'bots' else 1,
-            minutes=0, unlimited_lives=True, unlimited_ammo=True)
+            minutes=0, unlimited_lives=True, unlimited_ammo=True, large_teams=large_teams)
         if scenario == 'bots':
             from .bot_roster import select_bot_roster
             roster = select_bot_roster(endpoint.game, definition, enemies=capacity,
-                                       allies=capacity - 1, seed=options['result_id'])
+                                       allies=capacity - 1, seed=options['result_id'],
+                                       capacity=max(TEAM_SIZE, capacity))
             options.update(bot_roster=roster, bot_game=endpoint.game, bot_scene_settings=
                            endpoint.bot_scene_settings(roster, endpoint.collision_scene))
     arena = endpoint.arenas.create(accounts, build_world=not endpoint.arena_owners_enabled, **options)
@@ -725,6 +740,7 @@ async def _scenario(state, map_key, scenario, count, requested_tanks, seconds, w
                 control.check()
             for arena in arenas:
                 if arena.result_id not in endpoint.owner_service.jobs or arena.building:
+                    server.print_fault_reasons()
                     raise RuntimeError('Benchmark arena worker failed during setup')
             for _, _, client, peer in actors:
                 # Synthetic clients skip native entity construction after the real owner starts.
@@ -739,8 +755,7 @@ async def _scenario(state, map_key, scenario, count, requested_tanks, seconds, w
         try:
             await _wait_for_battle(endpoint, arenas, started + 60, control)
         except RuntimeError:
-            for (name, stage, reason), occurrences in server.fault_reasons.most_common():
-                print(f'  {occurrences} x {name} {stage}: {reason}', file=sys.stderr, flush=True)
+            server.print_fault_reasons()
             raise
         countdown = time.monotonic() - started
         if control is not None:
@@ -815,9 +830,7 @@ async def _scenario(state, map_key, scenario, count, requested_tanks, seconds, w
         owner_cpu = sum(owner_cpu_after[pid] - owner_cpu_before[pid] for pid in comparable_pids) / wall
         owner_rss = [value for pid in worker_pids if (value := process_memory(pid)[0]) is not None]
         faults = {name: server.counters[name] for name in FAULT_EVENTS if server.counters[name]}
-        for (name, stage, reason), occurrences in server.fault_reasons.most_common():
-            # The local console can contain paths in an exception message.
-            print(f'  {occurrences} x {name} {stage}: {reason}', file=sys.stderr, flush=True)
+        server.print_fault_reasons()
         server_drops_after = udp_receive_drops((transport,))
         peer_drops_after = udp_receive_drops(peers)
         bad_packets = sum(peer.invalid for _, _, _, peer in actors)
@@ -894,7 +907,8 @@ def run(args):
     tanks = [None] if args.tanks == 'auto' else [int(value) for value in args.tanks.split(',')]
     if (not maps or any(not key for key in maps) or set(scenarios) - set(SCENARIOS)
             or any(not 1 <= count <= 16 for count in counts)
-            or any(tank is not None and tank not in range(2, 15, 2) for tank in tanks)
+            or any(tank not in (None, LARGE_BATTLE_SIZE) and tank not in range(2, 2 * TEAM_SIZE + 1, 2)
+                   for tank in tanks)
             or not 5 <= args.seconds <= 3600 or not 0 <= args.warmup <= 120
             or not 1 <= args.repeat <= 10 or not 0 <= args.seed <= 2**63 - args.repeat):
         raise ValueError('Invalid benchmark ranges or scenario. See benchmark --help')

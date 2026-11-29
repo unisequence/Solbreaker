@@ -458,7 +458,15 @@ def overlay(shared, local):
     result.tag = local.tag
     if local.text and (local.text.strip() != 'shared' or shared is None):
         result.text = local.text
+    if local.find('unlocks') is not None:
+        for inherited in result.findall('unlocks'):
+            result.remove(inherited)
     for child in local:
+        if child.tag == 'unlocks':
+            # Ordered research edges may have the same XML tag but different
+            # targets. Keep every edge and its native index.
+            result.append(deepcopy(child))
+            continue
         previous = result.find(child.tag)
         merged = overlay(previous,child)
         if previous is not None:

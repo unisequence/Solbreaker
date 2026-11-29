@@ -309,6 +309,8 @@ solbreaker/arena_time_stop.py
 solbreaker/armor.py
 solbreaker/armor_native.py
 solbreaker/assets/auto-recovery.packed.webp
+solbreaker/assets/big-boss-supply.packed.webp
+solbreaker/assets/big-boss-supplier-hud.packed.webp
 solbreaker/assets/benchmark-report.html
 solbreaker/assets/build-11.21.0.1235_7376187-files.json.gz
 solbreaker/assets/icon-source.json
@@ -354,6 +356,7 @@ solbreaker/client_atmosphere.py
 solbreaker/client_atgm_aim.py
 solbreaker/client_battle_settings.py
 solbreaker/client_battle_setup.py
+solbreaker/client_boss_supply.py
 solbreaker/client_bot_mode.py
 solbreaker/client_branding.py
 solbreaker/client_lock.py

@@ -41,7 +41,7 @@ def main(argv=None):
     benchmark.add_argument('--arenas', default='1', help='comma-separated concurrent arena counts (1..16)')
     benchmark.add_argument('--input-pattern', choices=('burst', 'spread'), default='burst',
                            help='send controls together or evenly phase them across each 30 Hz interval')
-    benchmark.add_argument('--tanks', default='auto', help='comma-separated even tank counts per arena (2..14), or auto')
+    benchmark.add_argument('--tanks', default='auto', help='comma-separated tank counts per arena (even 2..14 or 30 for 15v15), or auto')
     benchmark.add_argument('--seconds', type=int, default=30, help='seconds per measured run (5..3600)')
     benchmark.add_argument('--warmup', type=int, default=8, help='seconds per warmup (0..120)')
     benchmark.add_argument('--repeat', type=int, default=1, help='repetitions per case (1..10)')

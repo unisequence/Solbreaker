@@ -524,10 +524,13 @@ class _PivotMapPairQueries:
 
 class CollisionWorld:
     collision_zone = None
+    _wall_pivot_retries = None
     # A private timeline can bound its active hull without modifying map assets.
     movement_circle = None  # (entity, center_x, center_z, radius)
     open_map_borders = frozenset()
     SKIN = .008
+    LARGE_BATTLE_PIVOT_RETRY = 7
+    LARGE_BATTLE_GLANCE_SPEED = .75
     STEP = .06
     GRAVITY = 9.81
     # Longest gap between support stations along one contact patch. The
@@ -634,7 +637,8 @@ class CollisionWorld:
     def __init__(self, assets, terrain, player_position=None, target_position=None, *, vehicles=None,
                  incremental=False, vehicle_assets=None, experimental_6dof=None,
                  experimental_ground_impacts=None, wall_trampoline=None,
-                 sprung_tracks=None, visibility=False, gravity=9.81, collision_zone=None):
+                 sprung_tracks=None, visibility=False, gravity=9.81, collision_zone=None,
+                 large_battle=False):
         self.collision_zone = collision_zone
         self._body_zones = {}
         self.assets, self.terrain = assets, terrain
@@ -672,6 +676,8 @@ class CollisionWorld:
         self.last_wall_recoil = None
         self._wall_recoil_latches = {}
         self._wall_glances = {}
+        if large_battle:
+            self._wall_pivot_retries = {}
         self.trace_dynamic_contacts = os.environ.get('SOLBREAKER_DRIVE_TRACE') == '1'
         self.dynamic_contact_trace = {}
         self.last_reject_reason = None
@@ -2559,6 +2565,8 @@ class CollisionWorld:
         self._drive_blocked.clear()
         self._wall_recoil_latches.clear()
         self._wall_glances.clear()
+        if self._wall_pivot_retries is not None:
+            self._wall_pivot_retries.clear()
         self.last_wall_recoil = None
         self._carrying_supported.clear()
         self._contact_support_cache.clear()
@@ -2650,6 +2658,8 @@ class CollisionWorld:
         self._drive_blocked.pop(entity, None)
         self._wall_recoil_latches.pop(entity, None)
         self._wall_glances.pop(entity, None)
+        if self._wall_pivot_retries is not None:
+            self._wall_pivot_retries.pop(entity, None)
         if state.grounded:
             self._seed_support_memory(entity, road, state.velocity[1])
             if lean is not None:
@@ -3679,6 +3689,8 @@ class CollisionWorld:
         self.object_health[key] -= self.object_health[key] if damage is None else damage
         if self.object_health[key] > 0:
             return False
+        if self._wall_pivot_retries is not None:
+            self._wall_pivot_retries.clear()
         obj = self.assets.destructibles[key]
         dx,dz = direction
         yaw = math.atan2(dx,dz)
@@ -3831,6 +3843,8 @@ class CollisionWorld:
         self.last_contact = None
         self.last_wall_recoil = None
         self.last_reject_reason = None
+        retries = self._wall_pivot_retries
+        retry = retries.pop(entity, None) if retries is not None else None
         if planar_displacement is not None:
             if (len(planar_displacement) != 2
                     or not all(math.isfinite(value) for value in planar_displacement)):
@@ -3907,9 +3921,15 @@ class CollisionWorld:
                                   else math.hypot(*planar_displacement))
                         if (travel <= 1.5*dt and abs(requested_yaw) > 1e-6
                                 and missing_yaw*yaw_delta > 0.):
-                            pose, pivoted = self._pivot_at_map_contact(entity,pose,requested_yaw)
+                            if retries is not None and self.last_contact == 'map':
+                                pose, pivoted = self._retry_wall_pivot(entity, pose, requested_yaw, retry)
+                            else:
+                                pose, pivoted = self._pivot_at_map_contact(entity, pose, requested_yaw)
                             moved |= pivoted
-                        if self.last_contact == 'map' or entity in self._wall_glances:
+                        # At crawl speed there is no impact to recover, and a
+                        # new wall glance would only pull a stalled hull sideways.
+                        if (entity in self._wall_glances or (self.last_contact == 'map'
+                                and (retries is None or travel >= self.LARGE_BATTLE_GLANCE_SPEED * dt))):
                             pose, slipped = self._map_contact_response(
                                 entity, start, pose, distance, yaw_delta, dt, state,
                                 incoming, pitching, planar_displacement)
@@ -3963,6 +3983,24 @@ class CollisionWorld:
                                        self.cid, player, self.SKIN,
                                        self.map_bodies, self.body_entities, None, entity, blocked)
 
+    def _retry_wall_pivot(self, entity, pose, turn, retry):
+        # A stalled hull may generate the same expensive set of rejected
+        # wall pivots every tick. Regular sweeps still run on every move.
+        # Retry on a new turn direction or pose, or once the retry limit expires.
+        if retry is not None:
+            previous, previous_turn, skipped_left = retry
+            if (skipped_left and turn * previous_turn > 0.
+                    and math.dist(previous.position, pose.position) < .04
+                    and abs(math.remainder(previous.yaw - pose.yaw, math.tau)) < .02
+                    and abs(previous.pitch - pose.pitch) < .02
+                    and abs(previous.roll - pose.roll) < .02):
+                self._wall_pivot_retries[entity] = (previous, previous_turn, skipped_left - 1)
+                return pose, False
+        result = self._pivot_at_map_contact(entity, pose, turn)
+        if not result[1]:
+            self._wall_pivot_retries[entity] = (pose, turn, self.LARGE_BATTLE_PIVOT_RETRY)
+        return result
+
     def _pivot_at_map_contact(self, entity, pose, turn):
         """A blocked low-speed turn can rotate about the corner touching the map."""
         origin = pose
@@ -4000,6 +4038,7 @@ class CollisionWorld:
                 break
             # Try the closest corners first. Rotating the centre around the
             # vehicle-side contact keeps that part of the hull at its fulcrum.
+            checked = set()
             for point in sorted(points,key=lambda p:p[8])[:4]:
                 ax,_,az = point[5]
                 dx,dz = ax+c*(x-ax)+s*(z-az)-x,az-s*(x-ax)+c*(z-az)-z
@@ -4010,6 +4049,9 @@ class CollisionWorld:
                     sx,sz = dx+clearance*nx,dz+clearance*nz
                     _,rise,_ = self._road_velocity(road,sx,sz)
                     candidate = Pose((x+sx,y+rise,z+sz),yaw,pose.pitch,pose.roll)
+                    if candidate in checked:
+                        continue
+                    checked.add(candidate)
                     if (self._clip_circle(entity,candidate)[0] is candidate
                             and self._valid(candidate,pose,entity=entity,suspension=True,
                                             **validation)[0]):

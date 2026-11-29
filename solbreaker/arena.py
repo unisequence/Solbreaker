@@ -599,6 +599,7 @@ class Arena:
                         vehicles={e:v.pose for e,v in self.vehicles.items()},incremental=incremental,
                         vehicle_assets=entity_assets,
                         gravity=2.5 if self.gravity_mode else CollisionWorld.GRAVITY,
+                        large_battle=self.large_teams,
                         collision_zone=proving_ground_rules.in_pvp if self.proving_ground else None)
                 self.building = True
                 if self.world.build_ready:
@@ -784,15 +785,21 @@ class Arena:
                               and vehicle.consumable_status.get(slot.spec.ident) == ACTIVE
                               for slot in vehicle.consumables)
         ability_specs = big_boss.ROLE_SPECS | {big_boss.BLAST_WAVE, big_boss.MEGASHOT}
-        previous = tuple(slot.spec.compact_id for slot in vehicle.consumables
+        previous = tuple(big_boss.hud_consumable_id(slot.spec.compact_id) for slot in vehicle.consumables
                          if slot and slot.spec in ability_specs)
+        supply = next((slot for slot in vehicle.consumables
+                       if slot and slot.spec in big_boss.SUPPLY_SPECS), None)
         slots = tuple(slot for slot in vehicle.consumables if slot is None or slot.spec not in ability_specs)
         abilities = ((big_boss.BLAST_WAVE, big_boss.MEGASHOT) if role is None else
                      (big_boss.ROLE_ACTIVE[role][level],))
         if role == big_boss.REGENERATOR:
             abilities += (big_boss.SHIELD_SPECS[level],)
-        vehicle.consumables = slots + (None,) * max(0, 3 - len(slots)) + tuple(
-            self._new_consumable(vehicle, spec) for spec in abilities)
+        replacement = tuple(self._new_consumable(vehicle, spec) for spec in abilities)
+        if role == big_boss.SUPPLIER and supply is not None:
+            upgrade, = replacement
+            upgrade.uses, upgrade.ready_at = supply.uses, supply.ready_at
+            upgrade.activated_at, upgrade.active_until = supply.activated_at, supply.active_until
+        vehicle.consumables = slots + (None,) * max(0, 3 - len(slots)) + replacement
         vehicle.aiming_time_factor = big_boss.CATALYST_AIM[level] if role == big_boss.CATALYST else 1.
         for spec in ability_specs:
             vehicle.consumable_status.pop(spec.ident, None)
@@ -802,7 +809,13 @@ class Arena:
 
     def _emit_boss_role(self, entity, previous):
         abilities = self.big_boss.abilities(entity)
+        supply = next((slot for slot in self.vehicles[entity].consumables
+                       if slot and slot.spec in big_boss.SUPPLY_SPECS), None)
+        view = supply.state_at(self.simulation_time) if supply is not None else None
+        supply_snapshot = (dict(state=view.state, remaining=view.remaining, total=view.total)
+                           if view is not None else None)
         self.emit('boss_role', entity, role=self.big_boss.roles.get(entity), level=self.big_boss.levels.get(entity, 0),
+                  supply=supply_snapshot,
                   progress=self.big_boss.role_progress(entity, self.vehicles[entity].max_health),
                   abilities=tuple((compact_id, 0) for compact_id in abilities),
                   previous=tuple(compact_id for compact_id in previous if compact_id not in abilities))
@@ -1040,6 +1053,8 @@ class Arena:
             wave = self.big_boss.heal_waves.get(vehicle.entity_id)
             if wave is not None:
                 modifiers.append(big_boss.HEAL_AURA_MODIFIERS[wave[2]])
+            if vehicle.entity_id in self.big_boss.supply_auras:
+                modifiers.append(big_boss.SUPPLY_AURA_MODIFIER)
             if self.big_boss.roles.get(vehicle.entity_id) == big_boss.CATALYST:
                 level = self.big_boss.levels[vehicle.entity_id]
                 spec = big_boss.ROLE_ACTIVE[big_boss.CATALYST][level]
@@ -1626,6 +1641,7 @@ class Arena:
         if sum(counts.values())>capacity:
             raise ValueError('Invalid vehicle ammunition loadout')
         vehicle.ammo_by_shell = counts
+        vehicle.starting_ammo = tuple(counts.items())
         vehicle.selected_shell = next((s.compact_id for s in shells
                                        if counts.get(s.compact_id,0)),default)
         vehicle.next_shell = 0
@@ -1700,7 +1716,7 @@ class Arena:
             self._emit_pump(vehicle,self.simulation_time)
 
     def emit(self, kind, actor=0, target=0, **data):
-        if kind in ('feedback', 'health') and target in self.vehicles:
+        if kind in ('feedback', 'health', 'fire_started') and target in self.vehicles:
             vehicle = self.vehicles[target]
             data.setdefault('hidden_from_team', 3-vehicle.team
                             if vehicle.mad_cloaked or vehicle.mad_unspotted else 0)
@@ -2162,9 +2178,13 @@ class Arena:
                 self._set_sandbox_stat(vehicle, *divmod(control.shot, 256))
             return
         if control.flags == sandbox.USE_ABILITY:
-            if 0 <= control.shot < len(self.range_abilities):
-                self.use_consumable(account_id, self.range_abilities[control.shot].ident,
-                                    now=self.simulation_time)
+            vehicle = self.vehicle_for(account_id)
+            if (control.shot == 0 and self.big_boss is not None
+                    and self.big_boss.roles.get(vehicle.entity_id) == big_boss.SUPPLIER):
+                spec = big_boss.ROLE_ACTIVE[big_boss.SUPPLIER][self.big_boss.levels[vehicle.entity_id]]
+                self.use_consumable(account_id, spec.ident, now=self.simulation_time)
+            elif 0 <= control.shot < len(self.range_abilities):
+                self.use_consumable(account_id, self.range_abilities[control.shot].ident, now=self.simulation_time)
             return
         if control.flags == sandbox.TOGGLE_MAP_BORDER:
             if self.sandbox_enabled and self.world is not None:
@@ -2428,6 +2448,10 @@ class Arena:
         elif role == big_boss.REGENERATOR:
             self.big_boss.heal_waves[entity] = (now+big_boss.HEAL_INTERVAL, level+2, level)
             self._publish_state_modifiers(vehicle)
+        elif role == big_boss.SUPPLIER:
+            self.big_boss.supply_auras[entity] = big_boss.SupplyAura(state.active_until, level, now)
+            self._publish_state_modifiers(vehicle)
+            self._advance_supply_auras(now)
         self._consumables(vehicle, now)
         return True
 
@@ -2483,6 +2507,68 @@ class Arena:
         if shield is not None and shield.activate(at):
             self._grant_regenerator_shield(target, self.big_boss.levels[shooter.entity_id], at)
 
+    def _supply_recipients(self, source):
+        return (target for target in self._mode_vehicles()
+                if target.alive and target.team == source.team and self._player_attached(target)
+                and math.dist(source.pose.position, target.pose.position) <= big_boss.SUPPLY_RADIUS)
+
+    def _resupply_ammo(self, vehicle, now):
+        changed = False
+        for shell, count in vehicle.starting_ammo:
+            if vehicle.ammo_by_shell[shell] < count:
+                vehicle.ammo_by_shell[shell] += 1
+                changed = True
+        if not changed:
+            return
+        vehicle.ammo = vehicle.ammo_by_shell[vehicle.shell_id]
+        self.emit('ammo', vehicle.entity_id)
+        if not vehicle.ammo or vehicle.burst_pending:
+            return
+        if vehicle.pump_times and not (vehicle.pump_at or vehicle.pump_waiting or vehicle.reload_at):
+            self._pump_segment(vehicle, now)
+            if not vehicle.clip:
+                self._emit_pump_gate(vehicle, now)
+            self._emit_pump(vehicle, now)
+        elif not vehicle.pump_times and not vehicle.clip and not vehicle.reload_at:
+            vehicle.reload_kind = 'reload'
+            vehicle.reload_total = self._magazine_duration(vehicle, 'reload')
+            vehicle.reload_at = now + vehicle.reload_total
+            self.emit('reload', vehicle.entity_id, delay=vehicle.reload_total, total=vehicle.reload_total)
+
+    def _advance_supply_auras(self, now):
+        boss = self.big_boss
+        if not (boss.supply_auras or boss.supply_bonuses):
+            return
+        bonuses = {}
+        refill = {}
+        for entity, aura in tuple(boss.supply_auras.items()):
+            source = self.vehicles[entity]
+            if now >= aura.ends or not source.alive or boss.roles.get(entity) != big_boss.SUPPLIER:
+                del boss.supply_auras[entity]
+                self._publish_state_modifiers(source)
+                continue
+            pulse = now >= aura.next_pulse
+            if pulse:
+                elapsed = (now - aura.next_pulse) // big_boss.SUPPLY_INTERVAL
+                aura.next_pulse += (elapsed + 1) * big_boss.SUPPLY_INTERVAL
+            if not self._player_attached(source):
+                continue
+            for target in self._supply_recipients(source):
+                bonuses[target.entity_id] = max(aura.level, bonuses.get(target.entity_id, -1))
+                if pulse:
+                    refill[target.entity_id] = target
+        previous = boss.supply_bonuses
+        boss.supply_bonuses = bonuses
+        for entity in previous.keys() | bonuses.keys():
+            if previous.get(entity) != bonuses.get(entity):
+                target = self.vehicles[entity]
+                self.emit('supply_bonus', entity, level=bonuses.get(entity))
+                if target.alive and self._player_attached(target):
+                    self._consumables(target, now)
+        for target in refill.values():
+            self._resupply_ammo(target, now)
+            self.emit('supply_pulse', target.entity_id, position=target.pose.position)
+
     def _boss_poison(self, shooter, target, level, at):
         effects = self.big_boss.poison.setdefault(target.entity_id, {})
         previous = effects.get(shooter.entity_id)
@@ -2495,23 +2581,35 @@ class Arena:
 
     def _advance_boss_roles(self, now):
         boss = self.big_boss
+        self._advance_supply_auras(now)
         for entity, (due, count, level) in tuple(boss.heal_waves.items()):
             if now < due:
                 continue
             source = self.vehicles[entity]
+            if not source.alive or entity not in boss.heal_waves:
+                continue
             if count == 1:
                 del boss.heal_waves[entity]
                 self._publish_state_modifiers(source)
             else:
                 boss.heal_waves[entity] = (due+big_boss.HEAL_INTERVAL, count-1, level)
-            for target in self.vehicles.values():
-                if (target.alive and target.team == source.team and self._player_attached(target)
-                        and math.dist(source.pose.position, target.pose.position) <= big_boss.HEAL_RADIUS):
+            for target in self._mode_vehicles():
+                if (not target.alive or not self._player_attached(target)
+                        or math.dist(source.pose.position, target.pose.position) > big_boss.HEAL_RADIUS):
+                    continue
+                if target.team == source.team:
                     fraction = big_boss.HEAL_FRACTION * (.5 if target is source else 1.)
                     if target.health < target.max_health:
                         self.emit('boss_role_effect', target.entity_id,
                                   compact_id=big_boss.HEAL_SHOT_EFFECTS[boss.levels[source.entity_id]])
                     self._boss_heal(source, target, target.max_health*fraction)
+                elif not target.sandbox_god_mode:
+                    self._damage_health(target, round(target.max_health*big_boss.HEAL_ENEMY_FRACTION),
+                                        source.entity_id, now, shell_hit=False)
+                    if self.finished_at or not source.alive:
+                        break
+            if self.finished_at:
+                return
         for entity, shield in tuple(boss.shields.items()):
             if now >= shield.expires:
                 del boss.shields[entity]
@@ -4157,7 +4255,9 @@ class Arena:
         if hidden != was_hidden:
             if hidden:
                 self._lose_target(vehicle.entity_id, include_owner=False)
-            self.emit('mad_cloak', vehicle.entity_id, enabled=hidden, pose=vehicle.pose, health=vehicle.health)
+            supply = self.big_boss is not None and vehicle.entity_id in self.big_boss.supply_auras
+            self.emit('mad_cloak', vehicle.entity_id, enabled=hidden, pose=vehicle.pose, health=vehicle.health,
+                      supply_modifiers=self.state_modifiers(vehicle) if supply else None)
         ghost = self.uprising is not None and self.uprising.has(vehicle.entity_id, uprising.GHOST)
         if not self.team_spotting:
             return
@@ -4454,6 +4554,8 @@ class Arena:
         role_rate = big_boss.RELOAD_RATE if boss else 1.
         if self.big_boss is not None and self.big_boss.roles.get(vehicle.entity_id) == big_boss.CATALYST:
             role_rate = 1. / big_boss.CATALYST_RELOAD[self.big_boss.levels[vehicle.entity_id]]
+        if self.big_boss is not None and vehicle.entity_id in self.big_boss.supply_bonuses:
+            role_rate /= big_boss.SUPPLY_RELOAD[self.big_boss.supply_bonuses[vehicle.entity_id]]
         if vehicle.mad_coordinator_allies:
             role_rate *= 1. + vehicle.mad_coordinator_allies * mad_games.COORDINATOR_BONUS
         engine_bonus, speed_bonus = 1., 0.
@@ -4746,6 +4848,12 @@ class Arena:
         for entity in tuple(self.mad_irradiated):
             self._clear_mad_irradiator(self.vehicles[entity])
         if self.big_boss is not None:
+            for entity in tuple(self.big_boss.supply_auras):
+                del self.big_boss.supply_auras[entity]
+                self._publish_state_modifiers(self.vehicles[entity])
+            for entity in self.big_boss.supply_bonuses:
+                self.emit('supply_bonus', entity, level=None)
+            self.big_boss.supply_bonuses.clear()
             for entity in tuple(self.big_boss.heal_waves):
                 del self.big_boss.heal_waves[entity]
                 self._publish_state_modifiers(self.vehicles[entity])
@@ -5089,7 +5197,8 @@ class Arena:
             if not scenario_target and result.outcome=='penetrated':
                 shooter.piercings += 1
                 target.piercings_received += 1
-            self.emit('feedback',event.shooter,target.entity_id,outcome=result.outcome)
+            self.emit('feedback', event.shooter, target.entity_id, outcome=result.outcome,
+                      damage=damage, direct_he=direct and he)
         if damage:
             damage = self._damage_health(target, damage, event.shooter, fire_at, shell_hit=True,
                                          hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect))
@@ -5280,6 +5389,8 @@ class Arena:
             self._stop_fire(target, at, 'death')
             self._stop_consumables(target)
             if self.big_boss is not None:
+                if self.big_boss.supply_auras.pop(target.entity_id, None) is not None:
+                    self._publish_state_modifiers(target)
                 if self.big_boss.heal_waves.pop(target.entity_id, None):
                     self._publish_state_modifiers(target)
                 shield = self.big_boss.shields.pop(target.entity_id, None)

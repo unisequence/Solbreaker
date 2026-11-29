@@ -225,6 +225,7 @@ struct World {
     collision_zone: Option<[f64; 3]>,
     inside_zone: BTreeSet<i32>,
     static_triangles: Option<static_triangles::Tree>,
+    static_meshes: BTreeMap<i32, static_triangles::Tree>,
     last_probe: std::cell::Cell<Option<(i32, [f64; 3], [f64; 4])>>,
     terrain_bodies: BTreeSet<i32>,
     breakables: BTreeMap<String, Vec<i32>>,
@@ -288,6 +289,7 @@ impl World {
             collision_zone: fixture.get("zone").map(vector::<3>).transpose()?,
             inside_zone: BTreeSet::new(),
             static_triangles: None,
+            static_meshes: BTreeMap::new(),
             last_probe: std::cell::Cell::new(None),
             terrain_bodies: BTreeSet::new(),
             breakables: BTreeMap::new(),
@@ -312,8 +314,12 @@ impl World {
             if kind != "terrain" && kind != "breakable" {
                 match (kind, entry.get("center"), entry["path"].as_str()) {
                     ("map", None, Some(path)) => {
+                        let path = std::path::Path::new(path);
+                        if let Some(tree) = static_triangles::Tree::from_paths(std::iter::once(path)) {
+                            world.static_meshes.insert(original, tree);
+                        }
                         if let Some(paths) = &mut static_paths {
-                            paths.push(std::path::Path::new(path));
+                            paths.push(path);
                         }
                     }
                     _ => static_paths = None,
@@ -406,6 +412,7 @@ impl World {
         let body = &self.bodies[&original];
         let mut low = [f64::INFINITY; 3];
         let mut high = [f64::NEG_INFINITY; 3];
+        let mut link_bounds = Vec::with_capacity((body.links + 1) as usize);
         unsafe {
             let status = self.client.execute((self.client.api.collision_info)(
                 self.client.handle,
@@ -419,6 +426,7 @@ impl World {
                 {
                     return Err("Bullet did not return a body AABB".into());
                 }
+                link_bounds.push((minimum.map(|v| v - skin), maximum.map(|v| v + skin)));
                 for axis in 0..3 {
                     low[axis] = low[axis].min(minimum[axis] - skin);
                     high[axis] = high[axis].max(maximum[axis] + skin);
@@ -449,6 +457,13 @@ impl World {
         let mut points = Vec::new();
         for other in candidates {
             if self.terrain_bodies.contains(&other) {
+                continue;
+            }
+            // A map chunk's broadphase box may overlap several hull links
+            // even when every actual triangle is clear of the sensor.
+            if self.static_meshes.get(&other).is_some_and(|tree|
+                !link_bounds.iter().any(|&(low, high)| tree.may_intersect(low, high)))
+            {
                 continue;
             }
             // Probes in the same Bullet world can reuse exact contacts against

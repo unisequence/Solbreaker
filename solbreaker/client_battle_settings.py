@@ -38,13 +38,19 @@ BOSS_CARDS = (
     )),
     ('healer', 'Regenerator', 'Регенератор', 'Healing Aura · Shield', 'Аура лечения · Щит', (
         ('Heal radius', 'Радиус лечения', f'{big_boss.HEAL_RADIUS:g}', 'm', 'м'),
-        ('Ally HP / pulse', 'Лечение за тик', '+' + _percent(big_boss.HEAL_FRACTION)),
+        ('Ally / enemy HP', 'HP своим / врагам',
+         '+' + _percent(big_boss.HEAL_FRACTION) + ' / −' + _percent(big_boss.HEAL_ENEMY_FRACTION)),
         ('Shield duration', 'Действие щита', tuple(f'{value:g}' for value in big_boss.SHIELD_DURATION), 's', 'с'),
     )),
     ('killer', 'Catalyst', 'Катализатор', 'Poisoned Shells', 'Ядовитые снаряды', (
         ('Damage bonus', 'Бонус урона', tuple('+' + _percent(value - 1) for value in big_boss.CATALYST_DAMAGE)),
         ('Poison per tick', 'Урон яда за тик', tuple(map(_percent, big_boss.POISON_DAMAGE))),
         ('Poison ticks', 'Импульсы яда', str(big_boss.POISON_TICKS)),
+    )),
+    ('supply', 'Quartermaster', 'Снабженец', 'Inspiration', 'Воодушевление', (
+        ('Aura radius', 'Радиус ауры', f'{big_boss.SUPPLY_RADIUS:g}', 'm', 'м'),
+        ('Reload time', 'Перезарядка', tuple('−' + _percent(1 - value) for value in big_boss.SUPPLY_RELOAD)),
+        ('Duration', 'Действие', f'{big_boss.SUPPLY_DURATION:g}', 's', 'с'),
     )),
 )
 
@@ -748,7 +754,8 @@ action LocalRoomBots{team}More() {{ ChangeData(roomBots{team}Override, min({ROOM
 """
     actions += ''.join(f'action LocalPreviewMode{i}() {{ ChangeData(modePreview, {i}); }}\n'
                        for i in range(len(MODE_KEYS)))
-    boss_actions = ''.join(f'action SolPick{i}() {{ ChangeData(solRole, solRole + 10 - solRole % 10 + {i}); }}\n' for i in range(1, 6))
+    boss_actions = ''.join(f'action SolPick{i}() {{ ChangeData(solRole, solRole + 10 - solRole % 10 + {i}); }}\n'
+                           for i in range(1, len(BOSS_CARDS) + 1))
     boss_actions += ''.join(f'action SolLevel{i}() {{ ChangeData(solRoleLevel, {i}); }}\n'
                             for i in range(1, big_boss.ROLE_LEVEL_COUNT + 1))
     boss_actions += 'action SolRespawn() { ChangeData(solRespawn, solRespawn + 1); }\n'
@@ -913,7 +920,8 @@ def patch_boss_screen(document):
         cards.append({
             'prototype': 'BossmodeAbility/Ability', 'name': f'Role{index}', 'size': [170., 226.],
             'components': {
-                'SizePolicy': {'horizontalPolicy': 'Formula', 'horizontalFormula': '(parent - 32) / 5',
+                'SizePolicy': {'horizontalPolicy': 'Formula',
+                               'horizontalFormula': f'(parent - {8 * (len(BOSS_CARDS) - 1)}) / {len(BOSS_CARDS)}',
                                'verticalPolicy': 'FixedSize', 'verticalValue': 226.},
             },
             'children': [
@@ -936,7 +944,8 @@ def patch_boss_screen(document):
                                    'verticalValue': 123.}}},
                 {'path': detail + '/icon', 'components': {
                     'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
-                                   'sprite': f'~res:/Gfx/Shared/HUD/bossmode/icon_role-{icon}_s'},
+                                   'sprite': ('~res:/SolbreakerSupply/role' if icon == 'supply' else
+                                              f'~res:/Gfx/Shared/HUD/bossmode/icon_role-{icon}_s')},
                     'SizePolicy': {'horizontalValue': 70., 'verticalValue': 70.}}},
                 {'path': detail + '/Spacer', 'components': {
                     'SizePolicy': {'verticalValue': 4.}}},
@@ -960,10 +969,10 @@ def patch_boss_screen(document):
                                '"button button-color-orange", "button button-color-gray"']]
         levels.append(button)
     panel = {
-        'class': 'UIControl', 'name': 'RoleSelection', 'input': False, 'size': [882., 325.],
+        'class': 'UIControl', 'name': 'RoleSelection', 'input': False, 'size': [1060., 325.],
         'components': {
             'Anchor': dict(centered, vCenterAnchorEnabled=True, vCenterAnchor=59.),
-            'SizePolicy': {'horizontalPolicy': 'Formula', 'horizontalFormula': 'min(parent - 24, 882)'},
+            'SizePolicy': {'horizontalPolicy': 'Formula', 'horizontalFormula': 'min(parent - 24, 1060)'},
         },
         'children': [
             _boss_label('Title', 'BossRoleTitle', 'header0 text-color-white', 0., height=30.),
@@ -1059,7 +1068,7 @@ def patch_room(document):
     }
     header['children'].append(summary)
 
-BATTLE_SETTINGS_UI_VERSION = 73
+BATTLE_SETTINGS_UI_VERSION = 75
 
 
 def upgrade_form(lab, manifest):

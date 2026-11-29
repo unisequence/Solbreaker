@@ -344,15 +344,23 @@ def select_room_bot_roster(game, player_definition, *, teams, bot_counts, seed, 
     return _balanced_roster(game, humans, bot_counts, seed)
 
 
-def custom_bot_roster(game, player, setup, *, capacity, seed):
-    slots = {1: setup.slots[:capacity-1], 2: setup.slots[6:6+capacity]}
+def custom_bot_roster(game, player, setup, *, capacity, seed, large_counts=None):
+    from .battle_setup import AUTOMATIC, EMPTY
+    if large_counts is None:
+        slots = {1: setup.slots[:capacity-1], 2: setup.slots[6:6+capacity]}
+    else:
+        slots = {team: tuple(AUTOMATIC if slot == EMPTY else slot
+                             for slot in setup.team_slots(team)[:count])
+                 for team, count in zip(TEAMS, large_counts)}
     return _custom_roster(game, {1: (player,), 2: ()}, slots, seed)
 
 
-def custom_room_bot_roster(game, human_definitions, teams, lineup, *, capacity, seed):
+def custom_room_bot_roster(game, human_definitions, teams, lineup, *, capacity, seed, bot_counts=None):
     humans = {team: tuple(tank for side, tank in zip(teams, human_definitions) if side == team)
               for team in TEAMS}
-    slots = {team: lineup.team_slots(team, capacity-len(humans[team])) for team in TEAMS}
+    limits = bot_counts if bot_counts is not None else tuple(capacity-len(humans[team]) for team in TEAMS)
+    slots = {team: lineup.team_slots(team, limit, fixed=capacity > TEAM_SIZE)
+             for team, limit in zip(TEAMS, limits)}
     return _custom_roster(game, humans, slots, seed)
 
 

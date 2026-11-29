@@ -96,7 +96,8 @@ class ArenaOwnerService:
             custom_bot_slots=arena.custom_bot_slots,
             prebattle_seconds=arena.prebattle_seconds,
             sandbox_enabled=arena.sandbox_enabled,
-            scenario_editor_accounts=tuple(sorted(arena.scenario_editor_accounts)),
+            scenario_editor_accounts=(tuple(sorted(arena.scenario_editor_accounts))
+                                      if arena.sandbox_enabled else None),
             room_mode=arena.room_mode, room_settings=arena.room_settings,
             map_cache=getattr(self.endpoint, 'map_cache', None))
 
@@ -177,8 +178,12 @@ class ArenaOwnerService:
                 client.queue_pending = False
                 client.phase = 'battle_pending'
                 client.load_grace_until = time.monotonic() + self.endpoint.ENTITY_LOAD_GRACE
-            job.transport.start_ticker(SIMULATION_INTERVAL,
-                                       step_budget=self.endpoint.SIMULATION_BUDGET)
+            step_budget = self.endpoint.SIMULATION_BUDGET
+            if arena.large_teams:
+                # The deadline includes queued inputs. Give a large arena
+                # more of its 16.7 ms interval to start a step after a burst.
+                step_budget = max(step_budget, .016)
+            job.transport.start_ticker(SIMULATION_INTERVAL, step_budget=step_budget)
             for addr, client in job.selected:
                 self.endpoint.send(addr, client, b'\x04\0')
             detail = getattr(job.owner, 'startup_metrics', {})

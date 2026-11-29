@@ -134,6 +134,11 @@ class ServerBenchmarkTests(unittest.TestCase):
         self.assertEqual(tank_count('solo', 7, None), 2)
         self.assertEqual(tank_count('bots', 5, None), 10)
         self.assertEqual(tank_count('players', 7, 6), 6)
+        self.assertEqual(tank_count('players', 7, None), 14)
+        self.assertEqual(tank_count('players', 7, 30), 30)
+        self.assertEqual(tank_count('bots', 7, 30), 30)
+        with self.assertRaisesRegex(ValueError, '5×5'):
+            tank_count('players', 5, 30)
         with self.assertRaises(ValueError):
             tank_count('bots', 5, 14)
         with self.assertRaises(ValueError):

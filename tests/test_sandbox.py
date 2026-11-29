@@ -1,4 +1,6 @@
 """Sandbox negotiation and flight controls through the arena owner."""
+from collections import Counter
+import json
 import math
 import struct
 from types import SimpleNamespace
@@ -15,9 +17,10 @@ from solbreaker.arena import Arena
 from solbreaker.consumables import ACTIVE, COOLDOWN, GRAVITY_JUMP_SPEC, READY, ConsumableSpec, ConsumableState
 from solbreaker.arena_owner import Command
 from solbreaker.arena_owner_game import GameArenaHandler
-from solbreaker.battle import (VOICE_ENEMY_KILLED, VOICE_TRACK_DESTROYED, aim_time_message, arena_update, avatar_method,
+from solbreaker.battle import (VOICE_ENEMY_KILLED, VOICE_TRACK_DESTROYED,
+                               aim_time_message, arena_update, avatar_method,
                                crew_voice_message, event_messages, health_changed, initial_messages, pb_blob, pb_int,
-                               present_vehicles, provision_effect_message, reconnect_message_parts, team_kill_score,
+                               present_vehicles, provision_effect_message, reconnect_message_parts, shot_feedback, state_modifiers_message, team_kill_score,
                                vehicle_info, vehicle_property)
 from solbreaker.collision import CollisionWorld, GroundMotion, Motion, Pose
 from solbreaker.modules import TrackSpec, TrackState
@@ -874,6 +877,31 @@ class SandboxTests(TestCase):
                 feedback = [row.data['outcome'] for row in arena.events if row.kind == 'feedback']
                 self.assertEqual(feedback, ['not_penetrated' if enabled else 'penetrated'])
 
+    def test_penetrating_hit_without_hp_loss_uses_no_damage_voice(self):
+        from solbreaker.armor import ShotResult
+
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='One'), dict(id=2, nickname='Two')],
+                      b'', terrain, now=1., solo=False)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.)
+        arena.ready(2, 1.)
+        shooter, target = (arena.vehicle_for(i) for i in (1, 2))
+        event = SimpleNamespace(shooter=shooter.entity_id, target=target.entity_id,
+                                shot=1, at=1., point=(0., 0., 0.), target_state=None)
+        hit = SimpleNamespace(external=False)
+        shell = SimpleNamespace(kind='ARMOR_PIERCING', damage=100, missile=None, poison_level=None)
+        health = target.health
+        with patch.object(arena, '_shield_factor', return_value=0.):
+            arena._apply_impact(event, ShotResult('penetrated', hit, 100), target.entity_id,
+                                direct=True, shell=shell)
+        self.assertEqual(target.health, health)
+        wire = event_messages(arena, arena.players[1], arena.drain_events())
+        self.assertIn(avatar_method(38, struct.pack('<II', target.entity_id, 0x20) + b'\0\0'), wire)
+        self.assertNotIn(shot_feedback(target.entity_id, 'penetrated'), wire)
+        self.assertEqual(shot_feedback(target.entity_id, 'splash', damage=20, direct_he=True),
+                         avatar_method(38, struct.pack('<II', target.entity_id, 0x1000) + b'\0\0'))
+
     def test_fast_reload_rescales_equipment_and_boss_cooldowns(self):
         from solbreaker import big_boss
 
@@ -946,6 +974,23 @@ class SandboxTests(TestCase):
         cue = crew_voice_message(VOICE_TRACK_DESTROYED)
         self.assertEqual(event_messages(arena, arena.players[1], events).count(cue), 1)
         self.assertNotIn(cue, event_messages(arena, arena.players[2], events))
+
+    def test_ally_death_does_not_play_teamkill_voice(self):
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        accounts = [dict(id=i, nickname=str(i), team=team)
+                    for i, team in ((1, 1), (2, 2), (3, 2), (4, 1))]
+        for source in (1, 3, None):
+            with self.subTest(source=source):
+                arena = Arena(accounts, b'', terrain, now=1., solo=False,
+                              room_settings=RoomBattleSettings(unlimited_lives=True))
+                self.addCleanup(arena.close)
+                victim = arena.vehicle_for(2)
+                killer = arena.vehicle_for(source).entity_id if source is not None else None
+                arena._damage_health(victim, victim.health, killer, 2., shell_hit=False)
+                events = arena.drain_events()
+                cue = crew_voice_message(0x23)
+                for player in arena.players.values():
+                    self.assertNotIn(cue, event_messages(arena, player, events))
 
     def test_negotiation_uses_current_arena_and_rejects_replayed_input(self):
         arena = Mock(unique_id=123, sandbox_enabled=False, owner_backed=True)
@@ -1329,7 +1374,8 @@ class SandboxTests(TestCase):
         self.assertNotIn(player.vehicle_id, arena.big_boss.bosses)
         self.assertEqual(arena.big_boss.levels[player.vehicle_id], 4)
         self.assertEqual(tank.consumables[-1].spec, big_boss.ROLE_ACTIVE[big_boss.GRAVITON][4])
-        for invalid in (0, 6, 31):
+        self.assertEqual(sandbox.decode_boss_pick(big_boss.SUPPLIER_PICK + 5), (big_boss.SUPPLIER, 4))
+        for invalid in (0, 6, 37):
             with self.assertRaises(ValueError):
                 sandbox.decode_boss_pick(invalid)
 
@@ -1455,7 +1501,7 @@ class SandboxTests(TestCase):
         self.assertIn(big_boss.HEAL_AURA_MODIFIERS[0], arena.state_modifiers(healer))
         arena._boss_poison(enemy, ally, 0, 2.)
         arena._advance_boss_roles(4.)
-        self.assertEqual((healer.health, ally.health, enemy.health), (520, 540, 500))
+        self.assertEqual((healer.health, ally.health, enemy.health), (520, 540, 480))
         healed, = (e for e in arena.events if e.kind == 'health' and e.target == ally.entity_id)
         payload = b'TFS1HEAL' + struct.pack('<I', 40)
         self.assertIn(payload, event_messages(arena, arena.players[healer.account_id], (healed,)))
@@ -1476,6 +1522,152 @@ class SandboxTests(TestCase):
         self.assertFalse(arena._consume_boss_shield(ally, 6.))
         arena._advance_boss_roles(7.)
         self.assertNotIn(big_boss.HEAL_AURA_MODIFIERS[0], arena.state_modifiers(healer))
+
+    def test_supplier_uses_the_native_role_slot_and_restores_its_level(self):
+        from solbreaker import big_boss
+        from solbreaker.base import BaseEndpoint
+        from solbreaker.server import LocalServer
+        from solbreaker.battle import consumable_message, initial_messages
+        from solbreaker.consumables import ACTIVE, READY
+
+        arena = Arena([dict(id=1, team=1, nickname='Ally'), dict(id=2, team=2, nickname='Enemy')],
+                      b'', SimpleNamespace(height=lambda x, z: 0.), now=1., solo=False, room_mode='big_boss')
+        self.addCleanup(arena.close)
+        player, enemy = arena.players[1], arena.players[2]
+        source = arena.vehicle_for(1)
+        previous = arena._pin_boss_role(source, big_boss.SUPPLIER, 2)
+        arena._emit_boss_role(source.entity_id, previous)
+        for account in arena.players:
+            arena.ready(account, 1.)
+        marker = sandbox.ability_slot_message(arena, 4, 3, 0)
+        ready = consumable_message(big_boss.SUPPLY_HUD_ID, READY)
+        events = arena.drain_events()
+        own = event_messages(arena, player, events)
+        self.assertIn(marker, own)
+        self.assertIn(ready, own)
+        self.assertNotIn(marker, event_messages(arena, enemy, events))
+        self.assertIn(struct.pack('<IB', big_boss.SUPPLY_HUD_ID, 0), initial_messages(arena, player))
+        reconnect = b''.join(reconnect_message_parts(arena, player))
+        self.assertIn(marker, reconnect)
+        self.assertIn(ready, reconnect)
+        arena.started = 1.
+        arena.world = Mock()
+        arena.step = Mock()
+        self.assertTrue(arena.use_consumable(1, big_boss.SUPPLY_HUD_ID >> 8, now=1.))
+        events = arena.drain_events()
+        active = consumable_message(big_boss.SUPPLY_HUD_ID, ACTIVE, 12, 12)
+        self.assertIn(active, event_messages(arena, player, events))
+        self.assertFalse(arena.use_consumable(1, big_boss.SUPPLY_HUD_ID >> 8, now=1.1))
+        previous = arena._pin_boss_role(source, big_boss.SUPPLIER, 3)
+        arena._emit_boss_role(source.entity_id, previous)
+        role_event, = (event for event in arena.drain_events() if event.kind == 'boss_role')
+        server = LocalServer.__new__(LocalServer)
+        server.counters = Counter()
+        with self.assertLogs('solbreaker', 'INFO') as log:
+            BaseEndpoint.log_arena_events(SimpleNamespace(server=server), arena, (role_event,))
+        logged = json.loads(log.records[0].getMessage())
+        self.assertEqual(logged['event'], 'training_boss_role')
+        self.assertEqual(logged['level'], 3)
+        self.assertEqual(logged['supply'], {'state': ACTIVE, 'remaining': 12, 'total': 12})
+        self.assertIn(active, event_messages(arena, player, (role_event,)))
+        arena.world = None
+        previous = arena._pin_boss_role(source, big_boss.CATALYST, 0)
+        arena._emit_boss_role(source.entity_id, previous)
+        own = event_messages(arena, player, arena.drain_events())
+        self.assertIn(sandbox.ability_slot_message(arena, 4, 0, 0), own)
+        self.assertIn(consumable_message(big_boss.SUPPLY_HUD_ID, 255), own)
+
+    def test_white_supplier_markers_only_include_other_live_allies(self):
+        from solbreaker import big_boss
+        from solbreaker.battle import motion_messages, vehicle_wire_id
+
+        accounts = [dict(id=i, team=team, nickname=str(i))
+                    for i, team in ((1, 1), (2, 1), (3, 1), (4, 2))]
+        arena = Arena(accounts, b'', SimpleNamespace(height=lambda x, z: 0.),
+                      now=1., solo=False, room_mode='big_boss')
+        self.addCleanup(arena.close)
+        for i in range(1, 5):
+            vehicle = arena.vehicle_for(i)
+            arena._pin_boss_role(vehicle, big_boss.SUPPLIER, 0)
+            vehicle.pose = Pose((float(i), 0., float(i)), 0.)
+        arena.vehicle_for(3).health = 0
+        packet = motion_messages(arena, arena.players[1], world_messages=b'')
+        self.assertEqual(packet.count(b'TFS1SRID'), 1)
+        entity = vehicle_wire_id(arena, arena.vehicle_for(2).entity_id)
+        self.assertIn(sandbox.supplier_team_markers(arena, [entity]), packet)
+
+    def test_supplier_refills_reserve_and_only_strongest_nearby_aura_affects_reload(self):
+        from solbreaker import big_boss
+
+        accounts = [dict(id=i, nickname=str(i), team=team, ammo=10)
+                    for i, team in enumerate((1, 1, 1, 2), 1)]
+        arena = Arena(accounts, b'', SimpleNamespace(height=lambda x, z: 0.),
+                      now=1., solo=False, room_mode='big_boss')
+        self.addCleanup(arena.close)
+        arena.world = Mock()
+        source, strong, ally, enemy = (arena.vehicle_for(i) for i in range(1, 5))
+        for v in (source, strong, ally, enemy):
+            v.pose = Pose((0., 0., 0.), 0.)
+            v.ammo_by_shell[v.shell_id] = v.ammo = 2
+            v.clip = 0
+        arena._pin_boss_role(source, big_boss.SUPPLIER, 0)
+        arena._pin_boss_role(strong, big_boss.SUPPLIER, 4)
+        viewer = arena.players[enemy.account_id]
+        source.mad_unspotted = True
+        for vehicle, reserve in ((source, (10, 2)), (ally, (10, 2, 1)), (enemy, (10, 2, 1))):
+            shells = (vehicle.shell_id, 101, 102)[:len(reserve)]
+            vehicle.starting_ammo = tuple(zip(shells, reserve))
+            for shell, count in zip(shells[1:], (0, 1)):
+                vehicle.ammo_by_shell[shell] = count
+        ally.pose = Pose((50., 0., 0.), 0.)
+        self.assertTrue(arena._activate_boss_role_ability(source, source.consumables[-1], 1.))
+        self.assertEqual((source.ammo, ally.ammo, enemy.ammo), (3, 3, 2))
+        self.assertEqual([source.ammo_by_shell[shell] for shell, _ in source.starting_ammo], [3, 1])
+        self.assertEqual([ally.ammo_by_shell[shell] for shell, _ in ally.starting_ammo], [3, 1, 1])
+        self.assertEqual([enemy.ammo_by_shell[shell] for shell, _ in enemy.starting_ammo], [2, 0, 1])
+        self.assertEqual(ally.clip, 0)
+        self.assertGreater(ally.reload_at, 1.)
+        self.assertIn(source.entity_id, arena.big_boss.supply_auras)
+        self.assertIn(big_boss.SUPPLY_AURA_MODIFIER, arena.state_modifiers(source))
+        self.assertFalse(set(arena.state_modifiers(source)) & set(big_boss.HEAL_AURA_MODIFIERS))
+        bonus = sandbox.supply_bonus_message(arena, 0)
+        events = arena.drain_events()
+        pulse = sandbox.supply_pulse_message(arena, ally.entity_id, ally.pose.position)
+        show = state_modifiers_message(source.entity_id, (big_boss.SUPPLY_AURA_MODIFIER,))
+        hide = state_modifiers_message(source.entity_id, ())
+        ally_messages = event_messages(arena, arena.players[ally.account_id], events)
+        enemy_messages = event_messages(arena, viewer, events)
+        self.assertIn(show, ally_messages)
+        self.assertIn(bonus, ally_messages)
+        self.assertIn(pulse, ally_messages)
+        self.assertNotIn(pulse, enemy_messages)
+        self.assertNotIn(show, enemy_messages)
+        self.assertNotIn(bonus, enemy_messages)
+        arena._set_mad_spotted(source, True, 1.1)
+        self.assertIn(show, event_messages(arena, viewer, arena.drain_events()))
+        arena._set_mad_spotted(source, False, 1.2)
+        self.assertIn(hide, event_messages(arena, viewer, arena.drain_events()))
+        baseline = ally.reload_speed_factor * .85
+        ally.pose = Pose((50.01, 0., 0.), 0.)
+        arena._advance_supply_auras(1.3)
+        self.assertAlmostEqual(ally.reload_speed_factor, baseline)
+        ally.pose = Pose((0., 0., 0.), 0.)
+        self.assertTrue(arena._activate_boss_role_ability(strong, strong.consumables[-1], 2.))
+        self.assertAlmostEqual(ally.reload_speed_factor, baseline / .65)
+        strong.pose = Pose((75., 0., 0.), 0.)
+        arena._advance_supply_auras(3.)
+        self.assertEqual(ally.ammo, 4)
+        arena._advance_supply_auras(4.)
+        arena._advance_supply_auras(4.1)
+        self.assertEqual([ally.ammo_by_shell[shell] for shell, _ in ally.starting_ammo], [5, 2, 1])
+        self.assertAlmostEqual(ally.reload_speed_factor, baseline / .85)
+        arena._advance_supply_auras(13.)
+        self.assertAlmostEqual(ally.reload_speed_factor, baseline)
+        self.assertNotIn(source.entity_id, arena.big_boss.supply_auras)
+        self.assertIn(hide, event_messages(arena, arena.players[ally.account_id], arena.drain_events()))
+        arena.big_boss.levels[source.entity_id] = 1
+        arena._set_boss_role_ability(source)
+        self.assertEqual(source.consumables[-1].ready_at, 41.)
 
     def test_catalyst_active_extra_and_role_progress_wire(self):
         from solbreaker import big_boss

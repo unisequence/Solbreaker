@@ -8,6 +8,7 @@ LOADED_RESULT = 128
 GET_TITLE = 'SolbreakerBotGet'
 GET_TITLE_V2 = 'SolbreakerBotV2!'
 GET_TITLE_V3 = 'SolbreakerBotV3!'
+GET_TITLE_V4 = 'SolbreakerBotV4!'
 SETUP_RESPONSE = 130
 ROOM_OPTIONS_PREFIX = '[room-options]'
 ROOM_FORM_PREFIX = '[room-form]'

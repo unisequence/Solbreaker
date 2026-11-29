@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.2
+
+- Big Boss adds the Quartermaster. Its orange aura refills one round of each
+  equipped shell type per pulse and speeds up reloads for the Quartermaster
+  and nearby allies by up to 35%. The Regenerator's aura damages enemies
+  at half its healing rate.
+- The team lineup editor can configure every tank slot in a 30-tank battle.
+- Fixed control settings being reset on server restart and module research
+  with combat XP on affected tanks, including the ISU-152.
+- Fixed an arena startup failure in the benchmark and added a 15×15 option
+  for bots and network players on full-size maps.
+- Reduced repeated wall contact probes in 30-tank battles and adjusted
+  the arena worker budget for bursts of player input.
+
+### Русский
+
+- В «Большом боссе» появилась роль «Снабженец». С каждым импульсом оранжевая
+  аура возвращает по одному снаряду каждого снаряжённого типа и ускоряет
+  перезарядку себе и союзникам в радиусе действия. На максимальном уровне
+  бонус составляет 35%.
+  Аура регенератора наносит противникам половину от объёма её лечения.
+- Редактор состава команд позволяет настроить все места в бою на 30 танков.
+- Исправлены сброс управления при перезапуске сервера и исследование модулей
+  за боевой опыт на ряде танков, включая ИСУ-152.
+- Исправлен сбой при запуске арены в бенчмарке. На полноразмерных картах
+  доступен формат 15×15 с ботами и сетевыми игроками.
+- В боях на 30 танков сократили повторные проверки контактов у стен
+  и скорректировали бюджет тика при массовой отправке команд.
+
 ## 0.4.1
 
 - In Bot Battle, **Battle Settings** opens directly from the mode selector.

@@ -1,5 +1,5 @@
 """Big Boss roles, tickets and Blast Wave tuning."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import math
 import random
 from typing import NamedTuple
@@ -27,7 +27,10 @@ CLIENT_GAME_MODE = 27
 # Vehicle.publicStateModifiers key. The client maps this to particle extra 23.
 BOSS_AURA_MODIFIER = 129
 # Per-level public vehicle extras. 128 is the Megashot charger.
-HEAL_AURA_MODIFIERS = tuple(range(118, 123))
+# All five native healing modifiers use the same visual callbacks.
+# Reuse the fourth visual for a level-five healer and reserve 122 for Supply.
+HEAL_AURA_MODIFIERS = (118, 119, 120, 121, 121)
+SUPPLY_AURA_MODIFIER = 122
 POISONED_SHELL_MODIFIERS = tuple(range(123, 128))
 BLAST_WAVE = ConsumableSpec('gravityBurst', 46, (46 << 8) | 0xfb, 0., 40.)
 MEGASHOT = ConsumableSpec('railgunCharger', 47, (47 << 8) | 0xfb, 0., 40.)
@@ -39,9 +42,16 @@ MEGASHOT_EFFECT = 22
 BOSS_BOOST = (47 << 8) | 0xfd
 GRAVITON, BOMBER = 'graviton', 'bomber'
 REGENERATOR, CATALYST = 'regenerator', 'catalyst'
+SUPPLIER = 'supplier'
 HEAL_RADIUS = 50.
 HEAL_INTERVAL = 3.
 HEAL_FRACTION = .04
+HEAL_ENEMY_FRACTION = HEAL_FRACTION / 2
+SUPPLY_RADIUS = 50.
+SUPPLY_DURATION = 12.
+SUPPLY_INTERVAL = 3.
+SUPPLY_COOLDOWN = 40.
+SUPPLY_RELOAD = (.85, .80, .75, .70, .65)
 HEAL_SHOT = (.40, .50, .50, .50, .60)
 SHIELD_DURATION = (10., 15., 20., 25., 30.)
 POISON_DAMAGE = (.05, .07, .07, .07, .10)
@@ -73,16 +83,22 @@ ROLE_ACTIVE = {
         (BOMBER, 'kamikazeAbility', 58, (0.,)*5, (40., 40., 35., 35., 30.)),
         (REGENERATOR, 'healingAura', 48, (6., 9., 12., 15., 18.), (45., 45., 40., 40., 35.)),
         (CATALYST, 'poisonedShell', 63, (10., 10., 10., 15., 20.), (35., 35., 30., 30., 25.)),
+        (SUPPLIER, 'supplyAura', 240, (SUPPLY_DURATION,)*5, (SUPPLY_COOLDOWN,)*5),
     )
 }
 SHIELD_SPECS = tuple(ConsumableSpec(f'shieldGiverAbilityL{level+1}', 53+level,
                                     ((53+level) << 8) | 0xfb, 0., cooldown)
                      for level, cooldown in enumerate((40., 35., 35., 30., 30.)))
 ROLE_PROVISION = {GRAVITON: 48, BOMBER: 63, REGENERATOR: 53, CATALYST: 58}
-ROLE_HUD = {GRAVITON: 6, BOMBER: 5, REGENERATOR: 2, CATALYST: 4}
+ROLE_HUD = {GRAVITON: 6, BOMBER: 5, REGENERATOR: 2, CATALYST: 4, SUPPLIER: 3}
 BOSS = 'boss'
 PICKABLE_ROLES = (BOSS, GRAVITON, BOMBER, REGENERATOR, CATALYST)
 ROLE_LEVEL_COUNT = len(ROLE_ACTIVE[GRAVITON])
+SUPPLY_SPECS = frozenset(ROLE_ACTIVE[SUPPLIER])
+SUPPLY_LEVELS = {spec.compact_id: level for level, spec in enumerate(ROLE_ACTIVE[SUPPLIER], 1)}
+# Registered native card for the equipment slot. The server keeps separate Supply state.
+SUPPLY_HUD_ID = ROLE_ACTIVE[REGENERATOR][0].compact_id
+SUPPLIER_PICK = len(PICKABLE_ROLES) * (ROLE_LEVEL_COUNT + 1) + 1
 ACTIVE_SPECS = frozenset(spec for specs in ROLE_ACTIVE.values() for spec in specs)
 ROLE_SPECS = ACTIVE_SPECS.union(SHIELD_SPECS)
 ROLE_INPUT_IDS = frozenset(spec.ident for spec in ACTIVE_SPECS)
@@ -90,6 +106,10 @@ GRAVITON_INPUT_IDS = frozenset(spec.ident for spec in ROLE_ACTIVE[GRAVITON])
 ROLE_EFFECTS = frozenset(spec.compact_id for role in (BOMBER, REGENERATOR)
                          for spec in ROLE_ACTIVE[role])
 HEAL_SHOT_EFFECTS = tuple(((53+level) << 8) | 0xfd for level in range(5))
+
+
+def hud_consumable_id(compact_id):
+    return SUPPLY_HUD_ID if compact_id in SUPPLY_LEVELS else compact_id
 
 
 def role_shell(shell, role, level, *, poisoned=False):
@@ -129,6 +149,13 @@ class GravityTrap(NamedTuple):
     expires_at: float
 
 
+@dataclass(slots=True)
+class SupplyAura:
+    ends: float
+    level: int
+    next_pulse: float
+
+
 class BigBoss:
     def __init__(self, vehicles, seed, *, endless=False, bosses_per_team=1):
         if type(bosses_per_team) is not int or bosses_per_team < 1:
@@ -155,6 +182,8 @@ class BigBoss:
         self.traps = []
         self.next_trap = 1
         self.heal_waves = {}
+        self.supply_auras = {}
+        self.supply_bonuses = {}
         self.shields = {}
         self.next_shield = 1
         self.poison = {}
@@ -192,6 +221,8 @@ class BigBoss:
         if entity in self.bosses:
             return BOSS_BOOST, BLAST_WAVE.compact_id, MEGASHOT.compact_id
         role, level = self.roles[entity], self.levels[entity]
+        if role == SUPPLIER:
+            return (SUPPLY_HUD_ID,)
         cards = (((ROLE_PROVISION[role] + level) << 8) | 0xfd, ROLE_ACTIVE[role][level].compact_id)
         return (*cards, SHIELD_SPECS[level].compact_id) if role == REGENERATOR else cards
 

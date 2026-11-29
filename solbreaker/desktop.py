@@ -22,6 +22,7 @@ from .connection import atomic_write
 from .replay_inspector import ReplayError, load_replay
 from .replay_viewer import ViewerError, build_viewer_html, resolve_map
 from .desktop_i18n import tr
+from .roster import LARGE_BATTLE_SIZE, TEAM_SIZE
 
 ASSETS = Path(__file__).with_name('assets')
 
@@ -725,8 +726,10 @@ class BenchmarkDialog(QDialog):
             ('solo,bots', 'Один игрок и боты'), ('solo', 'Один игрок'),
             ('bots', 'Боты'), ('players', 'Сетевые игроки')))
         self.arenas = self.spin(form, 'Одновременные арены', 1, 16, 1)
+        per_team = LARGE_BATTLE_SIZE // 2
         self.tanks = self.combo(form, 'Танков на арену', (
-            ('auto', 'Авто'), *((str(n), str(n)) for n in range(2, 15, 2))))
+            ('auto', 'Авто'), *((str(n), str(n)) for n in range(2, 2 * TEAM_SIZE + 1, 2)),
+            (str(LARGE_BATTLE_SIZE), f'{LARGE_BATTLE_SIZE} ({per_team} × {per_team})')))
         self.seconds = self.spin(form, 'Замер, сек.', 5, 3600, 30)
         self.warmup = self.spin(form, 'Прогрев, сек.', 0, 120, 8)
         self.repeat = self.spin(form, 'Повторы', 1, 10, 1)

@@ -15,7 +15,7 @@ import yaml
 from solbreaker import dvpl
 from solbreaker import battle_setup, bot_roster
 from solbreaker.bot_roster import select_room_bot_roster
-from solbreaker.client_battle_setup import settings_rows
+from solbreaker.client_battle_setup import _lineup, settings_rows
 from solbreaker.client_battle_settings import (ACTIONS, FORM, _counter_row, _difficulty_row,
                                                _order_settings_rows, extra_resources, upgrade_form)
 from solbreaker.client_ui import STRINGS_EN, STRINGS_RU
@@ -76,6 +76,18 @@ class TrainingRoomBotsTests(unittest.TestCase):
         self.assertEqual(presets['bindings'], [['visible', 'true']])
         self.assertEqual(solo_lineup['bindings'], [['visible', 'localBotSetup']])
         self.assertEqual(room_lineup['bindings'], [['visible', 'not localBotSetup']])
+
+    def test_lineup_page_has_eight_slots_and_clickable_navigation(self):
+        dialog = _lineup()
+        controls = {node['name']: node for node in dialog['children'][1]['children']}
+        self.assertEqual([name for name in controls if name.startswith('Slot')],
+                         [f'Slot{index:02}' for index in range(8)])
+        for name, command in (('PrevPage', '117'), ('NextPage', '118')):
+            action, = (node for node in controls[name]['children'] if node.get('name') == 'Action')
+            self.assertTrue(action['input'])
+            self.assertEqual(action['children'][-1]['text'], command)
+        self.assertLess(controls['Slot07']['position'][1] + controls['Slot07']['size'][1],
+                        controls['Close']['position'][1])
 
     def test_room_and_solo_common_tiles_have_one_order(self):
         names = ['Password', 'LocalRoomTeams', 'Map', 'LocalRoomAmmo', 'LocalRules',
@@ -404,6 +416,41 @@ class TrainingRoomBotsTests(unittest.TestCase):
             store.save_training_config(account_id, config, setup=setup)
             store.save_training_config(account_id, config)
             self.assertEqual(store.battle_setup(account_id), setup)
+
+    def test_large_room_transmits_last_slot_and_uses_the_configured_counts(self):
+        slots = (battle_setup.EMPTY,) * (2 * battle_setup.EXTRA_PER_TEAM - 2) + (0x43211, battle_setup.EMPTY)
+        lineup = battle_setup.RoomLineup(True, extra=slots)
+        room = self.create(lineup.tag().encode() + b'[room-form] [teams 15] [bots 1:28] [notes] Room')
+        self.assertEqual(room.lineup, lineup)
+        self.assertEqual(room.active_bot_counts, (1, 28))
+        self.assertEqual(room.lineup.team_slots(2, 28, fixed=True), (battle_setup.AUTOMATIC,)*27 + (0x43211,))
+        self.assertEqual(battle_setup.split_room_lineup(self.native.settings(room)['comment'])[1], lineup)
+        self.endpoint.rooms.ready(1, True)
+        self.endpoint.rooms.start(1)
+        self.assertEqual(self.endpoint.start_shared.call_args.kwargs['bot_counts'], (1, 28))
+
+    def test_large_solo_uses_the_last_page_and_keeps_the_battle_full(self):
+        from solbreaker.storage import AccountStore
+        from solbreaker.training_config import TrainingConfig
+
+        extra = (battle_setup.EMPTY,) * (2 * battle_setup.EXTRA_PER_TEAM - 2) + (0x43211, battle_setup.EMPTY)
+        profile = battle_setup.BattleSetup(custom=True, extra=extra)
+        config = TrainingConfig(mode='bots', allies=1, enemies=28, large_teams=True)
+        player = self._tank('player', 8)
+        with tempfile.TemporaryDirectory() as directory, patch.object(bot_roster, '_custom_roster') as custom:
+            store = AccountStore(Path(directory))
+            self.addCleanup(store.close)
+            account = store.db.execute('SELECT id FROM accounts LIMIT 1').fetchone()['id']
+            store.save_training_config(account, config, setup=profile)
+            loaded = store.battle_setup(account)
+            prefix = 'SolbreakerBots/2/1/28/1/1/0/-1/0/1/custom1/'
+            from solbreaker.native_rooms import room_text
+            safe_text = room_text(b'SolbreakerBotSetup', (prefix + loaded.encode().hex()).encode())[1]
+            _, decoded = battle_setup.split_description(safe_text)
+            bot_roster.custom_bot_roster('/unused', player, decoded, capacity=29, seed=8,
+                                         large_counts=(1, 28))
+            self.assertEqual(loaded, profile)
+            self.assertEqual(custom.call_args.args[2], {1: (0,), 2: (0,)*27 + (0x43211,)})
 
     def test_custom_lineup_leaves_empty_slots_unfilled(self):
         player = self._tank('player', 8)

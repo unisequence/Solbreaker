@@ -13,7 +13,8 @@ from .destructibles import DestructibleState
 from .consumables import ACTIVE, READY, COOLDOWN, GRAVITY_JUMP_SPEC
 from .sandbox import (BRANCH_SHOT_BASE, reload_limit, HP_RESTORED, PRACTICE_NOTICE,
                       TARGET_PLACED, TARGET_SELECTED, TARGET_UNAVAILABLE, TELEPORTED,
-                      ability_slot_message, ability_slot_snapshot, advertisement as sandbox_advertisement,
+                      ability_slot_message, ability_slot_snapshot, supply_bonus_message, supply_pulse_message,
+                      advertisement as sandbox_advertisement,
                       boss_picker_message, training_roster_refresh, vehicle_wire_id)
 
 
@@ -330,10 +331,16 @@ def restore_turret_message(entity):
     return b'\x13' + variable8(96, b'\x03TFS1TRRT' + struct.pack('<I', entity) + b'\0')
 
 
-def shot_feedback(entity_id, outcome):
+def shot_feedback(entity_id, outcome, *, damage=None, direct_he=False):
     # Avatar method 38: PrivateShotResult {entity, flags, u16[], u32[]}.
-    # Verified on native 11.21: 8=ricochet, 0=not pierced, 16=HP damage.
-    flags = {'penetrated':16, 'splash':16, 'ricochet':8}.get(outcome,0)
+    # The native handler distinguishes hull damage, a direct HE hit,
+    # and a penetration attempt that took no HP.
+    if damage is None:
+        damage = outcome in ('penetrated', 'splash')
+    if damage:
+        flags = 0x1000 if direct_he else 0x10
+    else:
+        flags = {'ricochet': 8, 'penetrated': 0x20, 'splash': 0x40}.get(outcome, 0)
     return avatar_method(38,struct.pack('<II',entity_id,flags)+b'\0\0')
 
 
@@ -439,6 +446,7 @@ def team_points_message(team, score):
 
 SOUND_ENEMY_SIGHTED = 2
 SOUND_PLAYER_SIGHTED = 3
+VOICE_ENEMY_FIRE_STARTED = 0x21
 VOICE_ENEMY_KILLED = 0x22
 VOICE_TRACK_DESTROYED = 0x4f
 
@@ -625,7 +633,7 @@ def vehicle_spawn_parts(arena, vehicle, alias, *, pose=None, health=None):
         # The client's particle tree is still being built for new entities.
         # Apply the boss aura at battle start or in the reconnect snapshot.
         state_modifiers=tuple(modifier for modifier in getattr(arena, 'state_modifiers', lambda _: ())(vehicle)
-                              if modifier != big_boss.BOSS_AURA_MODIFIER))
+                              if modifier not in (big_boss.BOSS_AURA_MODIFIER, big_boss.SUPPLY_AURA_MODIFIER)))
     armor_state = movable_armor_states_message(vehicle, entity_id=entity)
     if armor_state:
         # Dynamic property16 is applied only after the Vehicle exists.
@@ -965,6 +973,17 @@ MODULE_DEVICES = (ENGINE_DEVICE, AMMO_RACK_DEVICE, FUEL_TANK_DEVICE, *TRACK_DEVI
 MODULE_REASONS = (0, 1, 18, 19)  # critical, destroyed, autorepair, full repair
 
 
+def _visible_modifiers(arena, player, vehicle, modifiers=None, *, hidden=None):
+    if modifiers is None:
+        modifiers = arena.state_modifiers(vehicle)
+    if big_boss.SUPPLY_AURA_MODIFIER in modifiers:
+        if hidden is None:
+            hidden = mad_games.concealed(vehicle, player.team)
+        if hidden:
+            return tuple(modifier for modifier in modifiers if modifier != big_boss.SUPPLY_AURA_MODIFIER)
+    return modifiers
+
+
 def state_modifiers_message(entity_id, modifiers):
     """Full Vehicle publicStateModifiers snapshot (property7), not device HP.
 
@@ -1104,6 +1123,16 @@ def motion_messages(arena, player, frame=None, *, world_messages=None):
                 aim_factor=own.effective_aiming_time_factor, movement_factor=own.gun.movement_dispersion)
         result += aim_time_message(aiming, own.effective_aiming_time_factor, own.gun.aim_progress,
                                    remaining=remaining)
+    boss = getattr(arena, 'big_boss', None)
+    if boss is not None and (frame is None or frame.tick % 6 == 0):
+        from .sandbox import supplier_team_markers
+        suppliers = [
+            vehicle_wire_id(arena, entity)
+            for entity, role in boss.roles.items()
+            if role == big_boss.SUPPLIER and entity != own.entity_id
+            and (vehicle := arena.vehicles[entity]).team == own.team and vehicle.alive
+        ]
+        result += supplier_team_markers(arena, suppliers)
     if own.alive:
         if sample is None:
             result += marker_message(arena,own)
@@ -1287,7 +1316,7 @@ def event_messages(arena, player, events):
             else:
                 result += time_stop_roster_message(0)
                 result += module_state_messages(event.actor, *module_snapshot(arena, actor))
-                result += state_modifiers_message(event.actor, arena.state_modifiers(actor))
+                result += state_modifiers_message(event.actor, _visible_modifiers(arena, player, actor))
                 result += active_equipment_message(arena, actor)
             pose = actor.pose
             result += b'\x14'+struct.pack('<III6f', event.actor, arena.space_id, 0,
@@ -1327,7 +1356,7 @@ def event_messages(arena, player, events):
                 # Native equipment input consults the arena's player record.
                 result += arena_update(11, pb_blob(10, pb_blob(1, info)))
                 result += arena_update(20, pb_blob(6, pb_int(1, entity)))
-                result += state_modifiers_message(entity, arena.state_modifiers(actor))
+                result += state_modifiers_message(entity, _visible_modifiers(arena, player, actor))
             if d.get('placed_by') == player.vehicle_id:
                 result += sandbox_advertisement(arena, account_id=player.account_id, notice=TARGET_PLACED)
         elif event.kind == 'practice_clear':
@@ -1378,6 +1407,9 @@ def event_messages(arena, player, events):
                     # Native equipment state 255 removes its indexed slot. State 0
                     # leaves its icon in the slot and only clears its activity.
                     result += consumable_message(compact_id, 255)
+                if supply := d.get('supply'):
+                    result += consumable_message(big_boss.SUPPLY_HUD_ID, **supply)
+                result += ability_slot_message(arena, 4, d['level'] + 1 if d['role'] == big_boss.SUPPLIER else 0, 0)
         elif event.kind=='ready' and own:
             boss = getattr(arena, 'big_boss', None)
             if boss is not None or getattr(arena, 'mad_games_mode', False):
@@ -1404,7 +1436,8 @@ def event_messages(arena, player, events):
                     continue
                 if state:
                     view = state.state_at(arena.simulation_time)
-                    result += consumable_message(state.spec.compact_id, view.state, view.remaining, view.total)
+                    result += consumable_message(big_boss.hud_consumable_id(state.spec.compact_id),
+                                                 view.state, view.remaining, view.total)
                 elif not d.get('respawn'):
                     # Preserve empty slot positions: CD0 increments the native
                     # consumable slot cursor at AvatarGameLogic+0x5b4.
@@ -1436,7 +1469,7 @@ def event_messages(arena, player, events):
             # Existing team panels cache the tank name and icon separately
             # from the updated ClientArena record.
             result += training_roster_refresh(arena, entity)
-            result += state_modifiers_message(entity, arena.state_modifiers(actor))
+            result += state_modifiers_message(entity, _visible_modifiers(arena, player, actor))
             if getattr(arena, 'big_boss', None) is not None:
                 boss = arena.big_boss
                 result += boss_role_message(entity, boss.roles.get(entity), boss.levels.get(entity, 0),
@@ -1563,7 +1596,12 @@ def event_messages(arena, player, events):
             if actor.team != player.team:
                 viewer = arena.vehicles[player.vehicle_id]
                 update_revenge_targets |= (event.actor, actor.generation) in viewer.mad_revenge
-                pose = chameleon_pose(d['pose']) if d['enabled'] else d['pose']
+                hidden = d['enabled']
+                supply_modifiers = d.get('supply_modifiers')
+                if supply_modifiers is not None and hidden:
+                    result += state_modifiers_message(client_actor,
+                        _visible_modifiers(arena, player, actor, supply_modifiers, hidden=True))
+                pose = chameleon_pose(d['pose']) if hidden else d['pose']
                 result += b'\x14' + struct.pack('<III6f', client_actor, arena.space_id, 0,
                                                 *pose.position, pose.roll, pose.pitch, pose.yaw)
                 enemy_sighted |= not d['enabled'] and actor.alive
@@ -1571,7 +1609,9 @@ def event_messages(arena, player, events):
                     health = d.get('health', actor.health)
                     result += vehicle_property(client_actor, 3, struct.pack('<h', health))
                     result += health_changed(client_actor, health, 0)
-                if not d['enabled'] and _can_view_reload(arena, player, actor):
+                if supply_modifiers is not None and not hidden:
+                    result += state_modifiers_message(client_actor, supply_modifiers)
+                if not hidden and _can_view_reload(arena, player, actor):
                     allied_reload.add(event.actor)
         elif event.kind == 'uprising_cloak_fx' and actor.team == player.team:
             result += provision_effect_message(event.actor, d['compact_id'], argument=int(d['active']))
@@ -1599,12 +1639,19 @@ def event_messages(arena, player, events):
                 # and the healer's entity ID for a heal on another vehicle.
                 result += provision_effect_message(event.actor, mad_games.REGENERATOR_EFFECT,
                                                    argument=0 if actor is healer else healer.entity_id)
+        elif event.kind == 'supply_bonus' and own:
+            result += supply_bonus_message(arena, d['level'])
+        elif event.kind == 'supply_pulse' and actor.team == player.team:
+            result += supply_pulse_message(arena, client_actor, d['position'])
         elif event.kind=='consumable_state':
             if own:
+                if level := big_boss.SUPPLY_LEVELS.get(d['compact_id']):
+                    result += ability_slot_message(arena, 4, level, 0)
                 slot = next((i for i, spec in enumerate(getattr(arena, 'range_abilities', ()))
                              if spec.ident == d['ident']), None)
                 if slot is None:
-                    result += consumable_message(d['compact_id'], d['state'], d['remaining'], d['total'])
+                    result += consumable_message(big_boss.hud_consumable_id(d['compact_id']),
+                                                 d['state'], d['remaining'], d['total'])
                 else:
                     result += ability_slot_message(arena, slot, d['state'], d['remaining'])
             equipment = d['equipment']
@@ -1624,7 +1671,8 @@ def event_messages(arena, player, events):
         elif event.kind=='module_repair' and own:
             result += module_repair_message(event.actor, d['extra'], d['progress'], d['duration'])
         elif event.kind=='state_modifiers':
-            result += state_modifiers_message(client_actor, d['modifiers'])
+            result += state_modifiers_message(client_actor,
+                _visible_modifiers(arena, player, actor, d['modifiers']))
         elif event.kind=='armor_states':
             # Arena stores a complete immutable snapshot on the event.  Every
             # observer needs it because property16 controls public geometry.
@@ -1695,12 +1743,16 @@ def event_messages(arena, player, events):
                 result += received_damage_message(client_target,client_actor,0,
                     outcome=outcome,blocked_damage=min(0xffff, blocked_damage),
                     hit_effect=d.get('hit_effect'), reflector_hit=reflector_hit)
-        elif event.kind=='feedback' and own:
+        elif event.kind in ('feedback', 'fire_started') and own:
             victim = arena.vehicles.get(event.target)
             hidden = (d['hidden_from_team'] == player.team if 'hidden_from_team' in d
                       else victim is not None and mad_games.concealed(victim, player.team))
             if not hidden:
-                result += shot_feedback(client_target,d['outcome'])
+                if event.kind == 'feedback':
+                    result += shot_feedback(client_target, d['outcome'], damage=d.get('damage'),
+                                            direct_he=d.get('direct_he', False))
+                elif victim is not None and victim.team != player.team:
+                    result += crew_voice_message(VOICE_ENEMY_FIRE_STARTED)
         elif event.kind=='damage_statistics' and own:
             # Avatar cell property 10 (+0x118): cumulative damage dealt.
             result += b'\x13\xa8'+struct.pack('<I',d['damage'])
@@ -1861,7 +1913,8 @@ def reconnect_message_parts(arena, player, *, refresh_period=True):
             continue
         if state:
             view = state.state_at(arena.simulation_time)
-            parts.append(consumable_message(state.spec.compact_id, view.state, view.remaining, view.total))
+            parts.append(consumable_message(big_boss.hud_consumable_id(state.spec.compact_id),
+                                                 view.state, view.remaining, view.total))
         else:
             parts.append(consumable_message(0, 0))
     parts.append(ability_slot_snapshot(arena, own))
@@ -1885,8 +1938,8 @@ def reconnect_message_parts(arena, player, *, refresh_period=True):
         parts.append(vehicle_property(entity, 3, struct.pack('<h', health)))
         critical, destroyed = module_snapshot(arena, vehicle)
         parts.append(module_state_messages(entity, critical, destroyed))
-        parts.append(state_modifiers_message(entity,
-                     getattr(arena, 'state_modifiers', lambda _: ())(vehicle)))
+        parts.append(state_modifiers_message(entity, _visible_modifiers(
+            arena, player, vehicle, getattr(arena, 'state_modifiers', lambda _: ())(vehicle))))
         if vehicle is own:
             # A reconnect creates new TrackHealth extras; let property7
             # register them before the owner-only Avatar19 lookup by index.

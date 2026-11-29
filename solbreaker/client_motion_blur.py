@@ -6,15 +6,20 @@ from pathlib import Path
 import yaml
 
 from . import dvpl
-from .client_battle_settings import _walk, patch_boss_screen
+from .client_battle_settings import STRINGS, _walk, patch_boss_screen
 
 SHADER = Path('Materials/Shaders/2d/scene-blit-fp.sl.dvpl')
 SHADER_SHA256 = '42f1c765ab13bf23d1ba8ab598dc70cd6916e5b08acb99943cc89a25d0a8d5e8'
 GRAPHICS = Path('UI/Screens/Options/GraphicsOptions/GraphicsOptionsPage.yaml.dvpl')
 BATTLE = Path('UI/Screens3/Battle/BattleScreen.yaml.dvpl')
+HUD_LAYER = Path('UI/Screens/Battle/HUDLayer.yaml.dvpl')
+CONSUMABLES = Path('UI/Screens/Battle/ConsumablesPanel.yaml.dvpl')
 RECEIPT = 'motion_blur_shader_sha256'
 LABEL_KEY = '#solbreaker:MotionBlur'
 RECOVERY_KEY = '#solbreaker:Battle/AutoRecovery'
+SUPPLIER_KEY = '#solbreaker:Battle/Supplier'
+SUPPLY_HP_ANCHOR = 'SolbreakerSupplyHealth'
+SUPPLY_STATS_ANCHOR = 'SolbreakerSupplyStats'
 
 
 def _range_ability_hud():
@@ -48,10 +53,38 @@ def _range_ability_hud():
                          label('Time', [0., 0.], [48., 48.], 23.),
                          label('Key', [0., 48.], [48., 15.], 13., text=str(7 + i)),
                      ]})
+    rows.append(_supply_bonus_icon())
     return {'class': 'UIControl', 'name': 'SolRangeAbilities', 'input': False, 'size': [154., 63.],
             'components': {'Anchor': {'rightAnchorEnabled': True, 'rightAnchor': 15.,
                                       'bottomAnchorEnabled': True, 'bottomAnchor': 100.}},
             'children': rows}
+
+
+def _supply_bonus_icon():
+    return {'class': 'UIControl', 'name': 'Slot3', 'input': False, 'visible': False,
+            'size': [20., 20.], 'components': {
+                'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
+                               'sprite': '~res:/SolbreakerSupply/ammo'},
+                'UIAttachLayoutSlaveComponent': {
+                    'attachId': SUPPLY_HP_ANCHOR, 'masterAlign': 'RightCenter',
+                    'slaveAlign': 'LeftCenter', 'additionalOffset': [8., 0.],
+                },
+            }}
+
+
+def supply_hud_anchors(source):
+    document = yaml.safe_load(dvpl.decode(source))
+    nodes = [node for root in document['Prototypes'] for node in _walk(root)]
+    changed = False
+    for control, attach_id in (('HealthBarContainer', SUPPLY_HP_ANCHOR),
+                               ('DamageStatisticsContainer', SUPPLY_STATS_ANCHOR)):
+        target, = (node for node in nodes if node.get('name') == control)
+        components = target.setdefault('components', {})
+        attach = {'attachId': attach_id}
+        if components.get('UIAttachLayoutMasterComponent') != attach:
+            components['UIAttachLayoutMasterComponent'] = attach
+            changed = True
+    return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode()) if changed else source
 
 
 RECOVERY_ATLAS = 'auto-recovery.packed.webp'
@@ -111,6 +144,78 @@ def _install_recovery_art(data):
             atomic_write(target, encoded, replace_symlink=True)
 
 
+def _supplier_badge():
+    def label(name, text, position, size, *, centered=False):
+        return {'class': 'UIStaticText', 'name': name, 'input': False,
+                'position': position, 'size': size,
+                'components': {'UITextComponent': {
+                    'text': text, 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': 16.,
+                    'fitting': 'FITTING_REDUCE', 'colorInheritType': 'COLOR_IGNORE_PARENT',
+                    'align': ['HCENTER' if centered else 'LEFT', 'VCENTER'],
+                    'color': [.96, .96, .96, 1.],
+                    'shadowColor': [0., 0., 0., .9], 'shadowOffset': [1., 1.],
+                }}}
+
+    return {'class': 'UIControl', 'name': 'SolSupplierBadge', 'input': False, 'visible': False,
+            'position': [26., 248.], 'size': [172., 62.],
+            'components': {'UIAttachLayoutSlaveComponent': {
+                'attachId': SUPPLY_STATS_ANCHOR, 'masterAlign': 'TopLeft',
+                'slaveAlign': 'BottomLeft', 'additionalOffset': [16., -8.],
+            }},
+            'children': [
+                {'class': 'UIControl', 'name': 'Caption', 'input': False,
+                 'position': [32., 25.], 'size': [144., 26.],
+                 'components': {'Background': {'drawType': 'DRAW_SCALE_TO_RECT',
+                                               'sprite': '~res:/SolbreakerSupply/role-caption'}}},
+                {'class': 'UIControl', 'name': 'Emblem', 'input': False,
+                 'position': [-1., -3.], 'size': [64., 64.], 'components': {'Background': {
+                     'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE', 'sprite': '~res:/SolbreakerSupply/role'}}},
+                label('Role', SUPPLIER_KEY, [68., 25.], [95., 26.]),
+                label('Level', '', [23., 46.], [18., 18.], centered=True),
+            ]}
+
+
+def _supply_pulse_hud():
+    return {'class': 'UIControl', 'name': 'SolSupplyPulses', 'input': False,
+            'children': [
+                {'class': 'UIControl', 'name': f'Pulse{index:02}', 'input': False, 'visible': False,
+                 'pivot': [.5, .5], 'size': [30., 30.], 'components': {
+                     'UIOpacityComponent': {},
+                     'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
+                                    'sprite': '~res:/SolbreakerSupply/ammo'}}}
+                for index in range(30)
+            ]}
+
+
+def _supplier_team_hud():
+    from .client_boss_supply import MARKER_SPRITE
+
+    return {'class': 'UIControl', 'name': 'SolSupplierTeam', 'input': False,
+            'children': [
+                {'class': 'UIControl', 'name': f'Supplier{index:02}', 'input': False,
+                 'visible': False, 'pivot': [.5, .5], 'size': [24., 22.],
+                 'components': {'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
+                                               'sprite': f'~res:/SolbreakerSupply/{MARKER_SPRITE}'}}}
+                for index in range(30)
+            ]}
+
+
+def supply_consumables(source):
+    document = yaml.safe_load(dvpl.decode(source))
+    slot, = (node for node in _walk(document['Prototypes'][0]) if node.get('name') == 'equipment3')
+    overrides = slot.setdefault('children', [])
+    if any(node.get('path') == 'iconContainer' for node in overrides):
+        return source
+    overrides.append({'path': 'iconContainer', 'children': [
+        {'class': 'UIControl', 'name': 'SolSupplyIcon', 'input': False, 'visible': False,
+         'components': {'Background': {
+             'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE', 'sprite': '~res:/SolbreakerSupply/ability'},
+             'Anchor': {f'{edge}Anchor{suffix}': value for edge in ('left', 'right', 'top', 'bottom')
+                        for suffix, value in (('Enabled', True), ('', 8.))}}}
+    ]})
+    return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
+
+
 def battle_framebuffer(source):
     from .client_time_stop import patch_hud
 
@@ -118,14 +223,47 @@ def battle_framebuffer(source):
     root, = document['Prototypes']
     names = {node.get('name') for node in root['children']}
     if 'SolAimTime' in names:
-        if 'SolAutoRecovery' in names:
-            return source
-        root['children'].insert(-1, _recovery_warning_hud())
+        picker = next((node for node in root['children'] if node.get('name') == 'SolBossPicker'), {})
+        supplier = next((node for node in _walk(picker) if node.get('name') == 'Role6'), None)
+        badge = next((node for node in root['children'] if node.get('name') == 'SolSupplierBadge'), None)
+        badge_current = badge == _supplier_badge()
+        ability_hud = next((node for node in root['children'] if node.get('name') == 'SolRangeAbilities'), None)
+        bonus = next((node for node in ability_hud['children'] if node.get('name') == 'Slot3'), None) if ability_hud else None
+        bonus_current = bonus == _supply_bonus_icon()
+        if supplier is not None:
+            artwork, = (node['components']['Background'] for node in supplier['children']
+                        if node.get('path', '').endswith('/icon'))
+            artwork_current = artwork['sprite'] == '~res:/SolbreakerSupply/role'
+            if artwork_current and badge_current and bonus_current and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam'} <= names:
+                return source
+            artwork['sprite'] = '~res:/SolbreakerSupply/role'
+            if ability_hud is None:
+                root['children'].insert(-1, _range_ability_hud())
+            elif not bonus_current:
+                ability_hud['children'] = [node for node in ability_hud['children']
+                                           if node.get('name') != 'Slot3'] + [_supply_bonus_icon()]
+        else:
+            root['children'][:] = [node for node in root['children']
+                                   if node.get('name') not in ('SolBossPicker', 'SolRangeAbilities')]
+            patch_boss_screen(document)
+            root['children'].insert(-1, _range_ability_hud())
+        if 'SolAutoRecovery' not in names:
+            root['children'].insert(-1, _recovery_warning_hud())
+        if not badge_current:
+            root['children'][:] = [node for node in root['children'] if node.get('name') != 'SolSupplierBadge']
+            root['children'].insert(-1, _supplier_badge())
+        if 'SolSupplyPulses' not in names:
+            root['children'].insert(-1, _supply_pulse_hud())
+        if 'SolSupplierTeam' not in names:
+            root['children'].insert(-1, _supplier_team_hud())
         return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
     patch_boss_screen(document)
     patch_hud(root)
     root['children'].insert(-1, _range_ability_hud())
     root['children'].insert(-1, _recovery_warning_hud())
+    root['children'].insert(-1, _supplier_badge())
+    root['children'].insert(-1, _supply_pulse_hud())
+    root['children'].insert(-1, _supplier_team_hud())
     root['children'].insert(-1, {
         'class': 'UIStaticText', 'name': 'SolAimTime', 'input': False, 'visible': False,
         'size': [64., 26.],
@@ -234,6 +372,7 @@ def graphics_slider(source):
 
 
 def install_motion_blur(lab, manifest, *, copied=False):
+    from .client_boss_supply import install as install_supply
     from .client_ui import STRINGS_EN, STRINGS_RU, _StringsLoader, local_directory
     from .connection import atomic_write
 
@@ -244,7 +383,8 @@ def install_motion_blur(lab, manifest, *, copied=False):
     changes = {}
     overrides = dict(manifest.get('ui_overrides', {}))
     for relative, patch in ((SHADER, motion_blur_shader), (BATTLE, battle_framebuffer),
-                            (GRAPHICS, graphics_slider)):
+                            (GRAPHICS, graphics_slider), (CONSUMABLES, supply_consumables),
+                            (HUD_LAYER, supply_hud_anchors)):
         original = (source/'Data'/relative).read_bytes()
         recorded = previous if isinstance(previous, str) and relative == SHADER else (
             previous.get(relative.as_posix()) if isinstance(previous, dict) else None)
@@ -262,16 +402,20 @@ def install_motion_blur(lab, manifest, *, copied=False):
             raise ValueError('A motion blur resource already has a different local modification')
         changes[relative] = (target, current, modified)
     _install_recovery_art(data)
+    install_supply(data)
     manifest_path = lab/'manifest.json'
     manifest = dict(manifest)
     receipts = {key.as_posix(): hashlib.sha256(row[2]).hexdigest()
                 for key, row in changes.items()}
     if BATTLE.as_posix() in overrides:
         overrides[BATTLE.as_posix()] = receipts[BATTLE.as_posix()]
-    for relative, labels in (
-        (STRINGS_EN, {LABEL_KEY: 'MOTION BLUR', RECOVERY_KEY: 'Auto-righting'}),
-        (STRINGS_RU, {LABEL_KEY: 'РАЗМЫТИЕ В ДВИЖЕНИИ', RECOVERY_KEY: 'Автопереворот'}),
+    for relative, locale, labels in (
+        (STRINGS_EN, 'en', {SUPPLIER_KEY: 'Quartermaster', LABEL_KEY: 'MOTION BLUR', RECOVERY_KEY: 'Auto-righting'}),
+        (STRINGS_RU, 'ru', {SUPPLIER_KEY: 'Снабженец', LABEL_KEY: 'РАЗМЫТИЕ В ДВИЖЕНИИ', RECOVERY_KEY: 'Автопереворот'}),
     ):
+        # Standalone upgrades refresh these strings without rebuilding the battle settings UI.
+        labels.update({f'Local/BattleSettings/{key}': value for key, value in STRINGS[locale].items()
+                       if key.startswith('BossRole6Value2L')})
         target = data/relative
         document = yaml.load(dvpl.read(target), Loader=_StringsLoader)
         if any(document.get(key) != value for key, value in labels.items()):

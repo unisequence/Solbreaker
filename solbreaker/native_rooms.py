@@ -12,8 +12,11 @@ import time
 
 from . import big_boss
 from .account import account_method, command_response, pickle_document, resource_response
-from .battle_settings_wire import GET_TITLE, GET_TITLE_V2, GET_TITLE_V3, SETUP_RESPONSE, ROOM_FORM_PREFIX, ROOM_OPTIONS_PREFIX
-from .battle_setup import ROOM_MARKER, ROOM_HEADER, RoomLineup, split_room_lineup
+from .battle_settings_wire import (GET_TITLE, GET_TITLE_V2, GET_TITLE_V3, GET_TITLE_V4,
+                                  SETUP_RESPONSE, ROOM_FORM_PREFIX, ROOM_OPTIONS_PREFIX, TITLE)
+from .battle_setup import EXTRA, MARKER, PROFILE_SIZE, ROOM_MARKER, ROOM_HEADER, RoomLineup, split_room_lineup
+
+SETTINGS_TITLES = (GET_TITLE, GET_TITLE_V2, GET_TITLE_V3, GET_TITLE_V4)
 from .mercury import packed_blob
 from .training_config import PROVING_GROUND_ID
 from .roster import TEAMS
@@ -63,7 +66,11 @@ def read_blob(body,offset):
 
 def room_text(title,description):
     title=title.decode('utf-8').strip();description=description.decode('utf-8')
-    allowance = len(ROOM_MARKER) + 2 * ROOM_HEADER.size + 2 if description.startswith(ROOM_MARKER) else 0
+    allowance = 0
+    if description.startswith(ROOM_MARKER):
+        allowance = len(ROOM_MARKER) + 2 * (ROOM_HEADER.size + EXTRA.size) + 2
+    elif title == TITLE and MARKER in description:
+        allowance = len(MARKER) + 2 * (PROFILE_SIZE + EXTRA.size)
     if not 1<=len(title)<=64 or len(description)>512+allowance or '\0' in title+description:
         raise ValueError('Invalid room text length or NUL character')
     return title,description
@@ -194,7 +201,7 @@ def create_request(body,*,with_vehicle=False,with_map=False,with_mode=False,conf
     if map_id != 0 and map_id not in allowed:
         raise ValueError('Room map is not available in this lab')
     from .battle_settings_wire import TITLE
-    settings_get = title in (GET_TITLE.encode(), GET_TITLE_V2.encode(), GET_TITLE_V3.encode())
+    settings_get = title in tuple(name.encode() for name in SETTINGS_TITLES)
     bot_setup = title == TITLE.encode()
     invalid_options = ((battle_type not in (0, 1) or teamkill not in (0, 1)) if bot_setup
                        else (battle_type not in (0, 1, 2) or bool(teamkill)))
@@ -383,17 +390,19 @@ class NativeRooms:
                     available_map_ids=self.map_ids)
                 self.manager.hangar(account)
                 if self.manager.current(account):raise ValueError('Already in a room')
-                if title not in (GET_TITLE, GET_TITLE_V2, GET_TITLE_V3) and not any(v['id']==vehicle for v in self.progression.prepare(account)['vehicles']):
+                if title not in SETTINGS_TITLES and not any(v['id']==vehicle for v in self.progression.prepare(account)['vehicles']):
                     raise ValueError('Vehicle is not in the garage')
             from .battle_settings import decode, packed_recipe
             from .battle_settings_wire import TITLE, SAVED_RESULT, LEGACY_PREFIX, LOADED_RESULT
-            if title in (GET_TITLE, GET_TITLE_V2, GET_TITLE_V3):
+            if title in SETTINGS_TITLES:
                 from .training_config import TrainingConfig
                 fallback = getattr(self.endpoint.server, 'training_config', None) or TrainingConfig()
                 config = self.endpoint.server.accounts.store.training_config(account, fallback).for_game_mode(7)
                 messages = []
-                if title == GET_TITLE_V3:
-                    setup = self.endpoint.server.accounts.store.battle_setup(account).encode()
+                if title in (GET_TITLE_V3, GET_TITLE_V4):
+                    setup = self.endpoint.server.accounts.store.battle_setup(account).encode(extended=title == GET_TITLE_V4)
+                    if title == GET_TITLE_V3:
+                        setup = setup[:PROFILE_SIZE]
                     for index, offset in enumerate(range(0, len(setup), 4)):
                         word = setup[offset:offset+4].ljust(4, b'\0')
                         messages.append(account_method(19, word + bytes([SETUP_RESPONSE + index])))

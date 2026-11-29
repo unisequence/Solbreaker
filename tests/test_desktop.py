@@ -46,7 +46,7 @@ class DesktopTests(unittest.TestCase):
 
         dialog = BenchmarkDialog(self.window)
         dialog.scenarios.setCurrentIndex(dialog.scenarios.findData('players'))
-        dialog.tanks.setCurrentIndex(dialog.tanks.findData('8'))
+        dialog.tanks.setCurrentIndex(dialog.tanks.findData('30'))
         dialog.seconds.setValue(20)
         dialog.arenas.setValue(3)
         dialog.maps.setText('rudniki, canal')
@@ -61,7 +61,7 @@ class DesktopTests(unittest.TestCase):
         action, = run.call_args.args
         argv = command(action, self.window.manager.settings, **run.call_args.kwargs)
         for name, value in (('output', str(target.with_suffix('.json'))), ('game', str(game)),
-                            ('scenarios', 'players'), ('arenas', '3'), ('tanks', '8'),
+                            ('scenarios', 'players'), ('arenas', '3'), ('tanks', '30'),
                             ('seconds', '20'), ('maps', 'rudniki,canal')):
             self.assertEqual(argv[argv.index(f'--{name}')+1], value)
 

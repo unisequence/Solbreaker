@@ -26,9 +26,9 @@ class ClientRepairs(unittest.TestCase):
         # a JNE directly, so the swapped operands preserve the branch.
         normalized = bytearray(blob)
         for offset, ubuntu, reference in (
-            (0x1cba, '3b037525', '39037525'),
-            (0xa1d1, '39d80f853e060000', '39c30f853e060000'),
-            (0xa285, '39c80f858a050000', '39c10f858a050000'),
+            (0x1d35, '3b037525', '39037525'),
+            (0xa528, '39d80f853e060000', '39c30f853e060000'),
+            (0xa5dc, '39c80f858a050000', '39c10f858a050000'),
         ):
             expected = bytes.fromhex(reference)
             window = slice(offset, offset + len(expected))
@@ -40,6 +40,8 @@ class ClientRepairs(unittest.TestCase):
                       client_sandbox.PREVIOUS_ENTRIES)
         self.assertIn(client_sandbox.PREVIOUS_CONTROLS_SHA256,
                       client_sandbox.PREVIOUS_ENTRIES)
+        self.assertTrue(client_sandbox.recognizes(client_sandbox.OUTPUT_SHA256,
+                                                  client_sandbox.PREVIOUS_SUPPLY_SHA256))
 
     def test_battle_settings_adapters_match_assembly(self):
         from solbreaker import client_battle_settings

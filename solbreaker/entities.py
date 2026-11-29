@@ -86,6 +86,7 @@ class Vehicle:
     loadout_ammo: int | None = None
     loadout_shells: tuple | None = None
     ammo_by_shell: dict[int,int] = field(default_factory=dict)
+    starting_ammo: tuple[tuple[int, int], ...] = ()
     selected_shell: int = 0
     next_shell: int = 0
     consumables: tuple[ConsumableState | None, ...] = ()

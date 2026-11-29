@@ -59,7 +59,7 @@ class Room:
         capacity = self.team_capacity
         humans = tuple(sum(m.team == team for m in self.members.values()) for team in TEAMS)
         free = tuple(capacity-count for count in humans)
-        if self.lineup.custom:
+        if self.lineup.custom and not self.battle_settings.large_teams:
             counts = [len(self.lineup.team_slots(team, available))
                       for team, available in zip(TEAMS, free)]
         else:

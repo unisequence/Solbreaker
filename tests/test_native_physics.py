@@ -151,7 +151,7 @@ class NativePhysicsTests(unittest.TestCase):
         offset = matrix(pose.yaw, pose.pitch, pose.roll) @ world.dynamic_bodies[entity].center_of_mass
         return world._center_velocity(world.motion[entity].velocity, world.flight_spin(entity), offset)
 
-    def world(self, assets, enabled=None, *, gravity=CollisionWorld.GRAVITY):
+    def world(self, assets, enabled=None, *, gravity=CollisionWorld.GRAVITY, large_battle=False):
         with patch.dict(os.environ):
             if enabled is None:
                 os.environ.pop('SOLBREAKER_NATIVE_PHYSICS', None)
@@ -160,7 +160,7 @@ class NativePhysicsTests(unittest.TestCase):
             result = CollisionWorld(assets, terrain(),
                 vehicles={200:Pose((0.,0.,0.),0.), 201:Pose((15.,0.,10.),0.)},
                 experimental_6dof=True, experimental_ground_impacts=True,
-                sprung_tracks=True, wall_trampoline=False, gravity=gravity)
+                sprung_tracks=True, wall_trampoline=False, gravity=gravity, large_battle=large_battle)
         self.addCleanup(result.close)
         return result
 
@@ -625,6 +625,24 @@ class NativePhysicsTests(unittest.TestCase):
         self.assertLess(pose.position[2],start.position[2]-.10)
         self.assertTrue(all(point[8] > -.03
                             for point in world._contacts(pose,200,suspension=True)))
+
+    def test_large_battle_retries_a_rejected_wall_pivot(self):
+        world = self.world(self.assets('wall'), large_battle=True)
+        entity = 200
+        pose = world.poses[entity]
+        turn = math.radians(.65)
+        with patch.object(world, '_pivot_at_map_contact', return_value=(pose, False)) as pivot:
+            world._retry_wall_pivot(entity, pose, turn, None)
+            for _ in range(world.LARGE_BATTLE_PIVOT_RETRY):
+                self.assertEqual(world._retry_wall_pivot(
+                    entity, pose, turn, world._wall_pivot_retries.pop(entity)), (pose, False))
+            pivot.assert_called_once_with(entity, pose, turn)
+            world._retry_wall_pivot(entity, pose, turn, world._wall_pivot_retries.pop(entity))
+            world._retry_wall_pivot(entity, pose, -turn, world._wall_pivot_retries.pop(entity))
+            self.assertEqual(pivot.call_count, 3)
+            pivot.assert_called_with(entity, pose, -turn)
+            world.relocate_training_body(entity, pose)
+            self.assertNotIn(entity, world._wall_pivot_retries)
 
     @unittest.skipUnless(getattr(collision._contact_queries, 'API_VERSION', None) == 2,
                          'requires contact collector API 2')
