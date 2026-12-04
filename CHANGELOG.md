@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.5.0
+
+- Added the **Sense Leakage** free-for-all mode with random ability draws on
+  respawn (41 abilities across Mad Games, Uprising, Big Boss, Gravity Force
+  and level-5 Time Stop), custom melee items (Clapper, Fish with a finisher
+  cutscene, Banhammer, Plunger, Banana, Megaphone, Swapper), a 37-map rotation
+  with in-arena lobby voting, and training room support with sandbox controls.
+- Replaced on-disk patching of `wotblitz.exe` with a Win32 `d3d11.dll` proxy
+  that applies runtime hooks in memory on an unmodified game executable,
+  migrating existing 0.4.x labs automatically. Also includes a DX11 shader pack
+  (ACES Filmic, Bloom, Depth SSAO, cutscene framing and shader overrides).
+- Added procedural internal module and crew hitboxes for tanks missing
+  hand-authored geometry, and routed module, crew and fire state changes
+  through non-silent native damage reasons so the stock commander voice lines
+  play on hits, repairs and fires.
+- Replaced Time Stop audio with mechanical clock ticking (played only for the
+  activator), fixed melee items blocking main-gun fire during Time Stop, and
+  updated God Mode to block all damage sources, crits, fires and track breaks.
+- Added a 1.5 s activation delay and edge-speed scaling to Graviton traps,
+  increased steering grip to reduce light/medium tank drift, prevented sideways
+  landing flips, and softened the Himmelsdorf railway dock bevels.
+- Fixed fire and Reflector FX leaking across respawns and widened slot-8
+  targeted ability reticle assist.
+
+### Русский
+
+- Добавлен режим **«Утечка смысла»** (каждый сам за себя): случайные наборы
+  способностей при возрождении (41 способность из Mad Games, «Возрождения»,
+  «Большого босса», «Гравитации» и Time Stop 5-го уровня), кастомные предметы
+  ближнего боя (Хлопушка, Рыба с добиванием, Банхаммер, Вантуз, Банан,
+  Мегафон, Сваппер), ротация из 37 карт с голосованием в лобби, а также запуск
+  в тренировочных комнатах с разделом песочницы.
+- Патчинг `wotblitz.exe` на диске заменён на Win32-прокси `d3d11.dll`: все
+  хуки ставятся в памяти поверх стокового исполняемого файла, старые лабы
+  0.4.x мигрируют автоматически. Туда же встроен DX11-шейдерпак (ACES Filmic,
+  Bloom, Depth SSAO, кинорамка добиваний и оверрайды шейдеров).
+- Добавлена процедурная генерация внутренних модулей и экипажа для танков без
+  ручной геометрии, а события повреждения модулей, контузии и пожара переведены
+  на не-тихие родные коды клиента — командир снова озвучивает криты, починку и
+  пожары.
+- Обновлён звук Time Stop (механические часы с замедлением тиков, слышны только
+  инициатору), исправлена стрельба из орудия в Time Stop при экипированном
+  предмете ближнего боя, а годмод теперь блокирует любой урон, криты, пожары и
+  сбитие гусениц.
+- Ловушке гравитона добавлена задержка активации 1.5 с и плавное затягивание,
+  усилено сцепление при поворотах для ЛТ/СТ, убраны перевороты при боковом
+  приземлении и сглажены скосы железнодорожных платформ на Химмельсдорфе.
+- Исправлены перенос пожара и визуала «Отражателя» через респавн и доводка
+  прицельных способностей в 8-м слоте.
+
 ## 0.4.2
 
 - Big Boss adds the Quartermaster. Its orange aura refills one round of each

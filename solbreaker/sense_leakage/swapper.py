@@ -63,7 +63,7 @@ def _place(arena, vehicle, pose, source_motion, source_speed):
         world.poses[entity] = placed
         world.motion[entity] = motion
     if not grounded and hasattr(world, 'set_flight_velocity'):
-        world.set_flight_velocity(entity, velocity)
+        world.set_flight_velocity(entity, velocity, (0., 0., 0.))
     vehicle.pose = placed
     vehicle.speed = source_speed
     _clear_transient(arena, vehicle)

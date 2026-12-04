@@ -35,6 +35,7 @@ class Activation:
     state: ConsumableState
     now: float
     target: Vehicle | None = None
+    aim_ray: tuple | None = None
 
     def distance(self):
         return math.dist(self.vehicle.pose.position, self.target.pose.position)

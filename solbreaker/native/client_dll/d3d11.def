@@ -1,0 +1,10 @@
+LIBRARY d3d11.dll
+EXPORTS
+  D3D11CreateDevice=_sb_D3D11CreateDevice@40
+  D3D11CreateDeviceAndSwapChain=_sb_D3D11CreateDeviceAndSwapChain@48
+  D3D11CoreCreateDevice=_sb_D3D11CoreCreateDevice@36
+  D3D11CoreCreateLayeredDevice=_sb_D3D11CoreCreateLayeredDevice@20
+  D3D11CoreGetLayeredDeviceSize=_sb_D3D11CoreGetLayeredDeviceSize@8
+  D3D11CoreRegisterLayers=_sb_D3D11CoreRegisterLayers@8
+  CreateDirect3D11DeviceFromDXGIDevice=_sb_CreateDirect3D11DeviceFromDXGIDevice@8
+  CreateDirect3D11SurfaceFromDXGISurface=_sb_CreateDirect3D11SurfaceFromDXGISurface@8

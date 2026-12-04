@@ -201,6 +201,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
     # static friction, without changing inertia, impulses or ordinary driving.
     DYNAMIC_TRACK_FRICTION = .8
     DYNAMIC_HULL_FRICTION = .35
+    DYNAMIC_SLIP_FRICTION = .20
     DYNAMIC_GRIP_BLEND_RATE = 16.
     DYNAMIC_STUCK_RADIUS = .5
     GROUND_YAW_DAMPING = 1.5

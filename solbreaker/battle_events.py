@@ -10,7 +10,7 @@ from .sandbox import (BRANCH_SHOT_BASE, HP_RESTORED, PRACTICE_FEEDBACK, PRACTICE
                       TARGET_AI_CHANGED, TARGET_AI_MISSING, TARGET_PLACED, TARGET_SELECTED,
                       TARGET_UNAVAILABLE, TELEPORTED, ability_slot_message, ability_slot_snapshot,
                       ability_specs, assigned_ability_message, boss_picker_message,
-                      clear_ability_slots, reload_limit, advertisement as sandbox_advertisement,
+                      clear_ability_slots, cutscene_message, reload_limit, advertisement as sandbox_advertisement,
                       sense_draw_message, sense_item_message, sense_item_notice_message,
                       supply_bonus_message, supply_pulse_message, training_roster_refresh,
                       vehicle_wire_id)
@@ -166,7 +166,7 @@ def _handle_time_stop(w, ctx, event, actor, own, client_actor, d, media):
             result += w.module_state_messages(event.actor, *w.module_snapshot(arena, actor))
             result += w.state_modifiers_message(event.actor, w._visible_modifiers(arena, player, actor))
             result += w.active_equipment_message(arena, actor)
-        pose = actor.pose
+        pose = w.chameleon_pose(actor.pose) if not own and mad_games.concealed(actor, player.team) else actor.pose
         result += b'\x14' + struct.pack('<III6f', event.actor, arena.space_id, 0,
                                         *pose.position, pose.roll, pose.pitch, pose.yaw)
 
@@ -197,7 +197,8 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
         if d['first']:
             result += w.arena_update(2, w.pb_blob(2, w.pb_blob(1, info)))
             alias = tuple(arena.vehicles).index(actor.entity_id)
-            result += b''.join(w.vehicle_spawn_parts(arena, actor, alias, viewer=player))
+            pose = w.chameleon_pose(actor.pose) if mad_games.concealed(actor, player.team) else None
+            result += b''.join(w.vehicle_spawn_parts(arena, actor, alias, pose=pose, viewer=player))
             result += w.health_changed(entity, actor.health, 0)
         else:
             pose = w.chameleon_pose(actor.pose) if mad_games.concealed(actor, player.team) else actor.pose
@@ -220,6 +221,10 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
             result += w.arena_update(11, w.pb_blob(10, w.pb_blob(1, info)))
             result += w.arena_update(20, w.pb_blob(6, w.pb_int(1, entity)))
             result += w.state_modifiers_message(entity, w._visible_modifiers(arena, player, actor))
+            if getattr(arena, 'sense_abilities', None) is not None:
+                result += w.vehicle_client_effects_message(arena, entity, w._sense_effects(arena, actor.entity_id))
+            elif getattr(arena, 'boss_effects', None) is not None or getattr(arena, 'hell_effects', None) is not None:
+                result += w.vehicle_client_effects_message(arena, entity, ())
         if d.get('placed_by') == player.vehicle_id:
             result += sandbox_advertisement(arena, account_id=player.account_id, notice=TARGET_PLACED)
     elif kind == 'practice_clear':
@@ -396,7 +401,7 @@ _WEAPON_DAMAGE_KINDS = frozenset((
     'module_state', 'module_repair', 'state_modifiers', 'armor_states',
     'ram_detonated', 'ram_shockwave', 'ram_turret_created', 'ram_turret_restored',
     'ram_turret_removed', 'explosion', 'impact', 'shot_end', 'splash',
-    'feedback', 'fire_started', 'damage_statistics', 'blocked_statistics',
+    'feedback', 'fire_started', 'fire_stopped', 'damage_statistics', 'blocked_statistics',
     'assisted_statistics', 'health', 'killed',
 ))
 
@@ -465,7 +470,7 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         result += w.module_state_messages(client_actor, d['critical'], d['destroyed'])
         if own:
             result += w.module_damage_message(event.actor, d['reason'], d['extra'])
-            if d.get('track_just_broke'):
+            if d.get('track_just_broke') and d['reason'] in (0, 1):
                 result += w.crew_voice_message(w.VOICE_TRACK_DESTROYED)
     elif kind == 'module_repair' and own:
         result += w.module_repair_message(event.actor, d['extra'], d['progress'], d['duration'])
@@ -511,15 +516,21 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
             result += w.received_damage_message(client_target, client_actor, 0,
                 outcome=outcome, blocked_damage=min(0xffff, blocked_damage),
                 hit_effect=d.get('hit_effect'), reflector_hit=reflector_hit)
-    elif kind in ('feedback', 'fire_started') and own:
+    elif kind in ('feedback', 'fire_started', 'fire_stopped'):
         victim = arena.vehicles.get(event.target)
-        hidden = _event_target_hidden(d, victim, player.team)
-        if not hidden:
-            if kind == 'feedback':
-                result += w.shot_feedback(client_target, d['outcome'], damage=d.get('damage'),
-                                          direct_he=d.get('direct_he', False))
-            elif victim is not None and victim.team != player.team:
-                result += w.crew_voice_message(w.VOICE_ENEMY_FIRE_STARTED)
+        if kind == 'fire_started' and event.target == player.vehicle_id:
+            result += w.module_damage_message(client_target, 8, w.ENGINE_DEVICE)
+        elif (kind == 'fire_stopped' and event.target == player.vehicle_id
+              and d.get('reason') != 'death' and victim is not None and victim.alive):
+            result += w.module_damage_message(client_target, 32, w.ENGINE_DEVICE)
+        if own and kind in ('feedback', 'fire_started'):
+            hidden = _event_target_hidden(d, victim, player.team)
+            if not hidden:
+                if kind == 'feedback':
+                    result += w.shot_feedback(client_target, d['outcome'], damage=d.get('damage'),
+                                              direct_he=d.get('direct_he', False))
+                elif victim is not None and victim.team != player.team:
+                    result += w.crew_voice_message(w.VOICE_ENEMY_FIRE_STARTED)
     elif kind == 'damage_statistics' and own:
         # Avatar cell property 10 (+0x118): cumulative damage dealt.
         result += b'\x13\xa8' + struct.pack('<I', d['damage'])
@@ -572,7 +583,7 @@ _BOSS_SENSE_KINDS = frozenset((
     'supply_bonus', 'supply_pulse', 'sense_item', 'sense_item_notice', 'sense_respawn',
     'consumable_state', 'provision_effect', 'gravity_jump',
     'boss_vehicle_effects', 'mad_vehicle_effects', 'uprising_mark_fx',
-    'sense_timed_ability_fx', 'gravitrap', 'gravitrap_expired', 'gravitrap_visual_change',
+    'sense_timed_ability_fx', 'sense_cutscene', 'gravitrap', 'gravitrap_expired', 'gravitrap_visual_change',
     'hazard_warning',
 ))
 
@@ -657,6 +668,11 @@ def _handle_boss_and_sense(w, ctx, event, actor, own, client_actor, d):
         if (not own or not d.get('skip_owner')) and (
                 not d['active'] or not mad_games.concealed(actor, player.team)):
             result += w.sense_timed_ability_fx_message(client_actor, d['compact_id'], d['active'])
+    elif kind == 'sense_cutscene':
+        if player.vehicle_id in (event.actor, event.target):
+            result += cutscene_message(
+                arena, d['cutscene_kind'], d['duration_ms'], d['attacker_pos'], d['target_pos'],
+                launch_yaw=d.get('launch_yaw', 0.))
     elif kind in ('gravitrap', 'gravitrap_expired', 'gravitrap_visual_change'):
         ctx.update_gravity_traps = True
 

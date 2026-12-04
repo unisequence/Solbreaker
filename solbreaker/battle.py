@@ -1085,7 +1085,11 @@ GUN_DEVICE = 36  # gunHealth; native 0x847300/0x847340/0x847590 branches are gen
 CREW_DEVICES = (39, 40, 41, 42, 43, 44)
 MODULE_DEVICES = (ENGINE_DEVICE, AMMO_RACK_DEVICE, FUEL_TANK_DEVICE, *TRACK_DEVICES, GUN_DEVICE,
                   *CREW_DEVICES)
-MODULE_REASONS = (0, 1, 18, 19)  # critical, destroyed, autorepair, full repair
+# 0/1: silent reconnect snapshots; 4/5: shot critical/destroyed;
+# 6/7: fire critical/destroyed; 8/9: fire started; 12/13: ramming;
+# 14/15: world collision; 18: autorepair to critical; 19: full repair;
+# 28/29: fire extinguished/started banner; 32: fire stopped.
+MODULE_REASONS = (0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 18, 19, 28, 29, 32)
 
 
 def _visible_modifiers(arena, player, vehicle, modifiers=None, *, hidden=None):

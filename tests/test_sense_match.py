@@ -19,13 +19,13 @@ from solbreaker.modules import TrackSpec, TrackState
 
 
 class SenseMatchTests(TestCase):
-    def arena(self, humans, *, autopilot=False, sandbox_enabled=False):
+    def arena(self, humans, *, autopilot=False, sandbox_enabled=False, map_spec=None):
         accounts = [dict(id=i+1, nickname=f'Pilot{i}', team=i%2+1, sense_autopilot=autopilot)
                     for i in range(humans)]
         bots = tuple(BotVehicle(team, slot, None, None) for team in (2, 1)
                      for slot in range(sum(a['team'] == team for a in accounts), match.CAPACITY // 2))
         arena = Arena(accounts, b'', SimpleNamespace(height=lambda x,z: 0.),
-                      map_spec=SimpleNamespace(key=PROVING_GROUND_KEY, map_id=107),
+                      map_spec=map_spec or SimpleNamespace(key=PROVING_GROUND_KEY, map_id=107),
                       now=1., solo=False, room_mode=match.MODE, bot_roster=bots,
                       result_id='1234567890abcdef'*2, room_settings=RoomBattleSettings(),
                       sandbox_enabled=sandbox_enabled)
@@ -302,3 +302,58 @@ class SenseMatchTests(TestCase):
         picked = arena._sense_placement(vehicle)
         self.assertIsNotNone(picked)
         self.assertNotEqual((picked.position[0], picked.position[2]), first_pad[:2])
+
+    def test_sense_match_publishes_recon_visibility_for_cloaked_and_time_stop_enemies(self):
+        import struct
+        from solbreaker.arena_owner import Command
+        from solbreaker.arena_owner_game import GameArenaHandler
+        from solbreaker.base import ClientSession
+        from solbreaker.recon_transport import HELLO_PREFIX, ReconTransport
+        from solbreaker.recon_wire import decode as decode_snapshot
+
+        arena = self.arena(4, map_spec=SimpleNamespace(
+            key='savanna', map_id=11, bounds=(-300., -300., 300., 300.),
+            team_spawns=(((0., 0.),), ((10., 10.),))))
+        self.assertFalse(arena.team_spotting)
+        observer = arena.vehicle_for(1)
+        cloaked = arena.vehicle_for(2)
+        unspotted = arena.vehicle_for(3)
+        phased = arena.vehicle_for(4)
+        addr = ('127.0.0.1', 21000)
+        client = ClientSession(b'', 1, account_created=True, account_id=1,
+                               arena_id=arena.result_id, phase='battle', battle_spawned=True)
+        endpoint = SimpleNamespace(send=Mock(), clients={addr: client},
+                                   arenas={arena.result_id: arena})
+        bridge = ReconTransport(endpoint, clock=lambda: 2.)
+        hello = HELLO_PREFIX + struct.pack('<IB', 9, 1)
+        self.assertTrue(bridge.receive(addr, client, hello, 2.))
+        delivery = bridge._deliveries[id(client)]
+        handler = GameArenaHandler(arena, None)
+
+        cloaked.mad_cloaked = True
+        unspotted.mad_unspotted = True
+        arena.time_stop = SimpleNamespace(entity=phased.entity_id, account=phased.account_id,
+                                          recon_snapshot=lambda *args: None, abort=lambda: True)
+        local = decode_snapshot(bridge.bindings.snapshot(delivery.token))
+        remote = decode_snapshot(handler.apply(
+            Command('recon_snapshot', 2., 1, struct.pack('<I', local.sequence))).recon)
+        self.assertEqual(local, remote)
+        self.assertNotIn(cloaked.entity_id, local.markers)
+        self.assertNotIn(unspotted.entity_id, local.markers)
+        self.assertNotIn(phased.entity_id, local.markers)
+        # Other live, visible enemies remain on the minimap/marker roster.
+        visible_enemy = next(v.entity_id for v in arena.vehicles.values()
+                             if v.entity_id not in (observer.entity_id, cloaked.entity_id,
+                                                    unspotted.entity_id, phased.entity_id))
+        self.assertIn(visible_enemy, local.markers)
+
+        # Ending time stop while cloaked keeps the concealed enemy parked on wire.
+        phased.mad_cloaked = True
+        phased.pose = Pose((55., 2., 77.), .4)
+        arena.emit('time_stop_end', phased.entity_id, position=phased.pose.position,
+                   aborted=False, retired_traces=(), live_traces=(), missed_destructions=())
+        wire = battle.event_messages(arena, arena.players[1], arena.drain_events())
+        parked = battle.chameleon_pose(phased.pose)
+        expected = b'\x14' + struct.pack('<III6f', phased.entity_id, arena.space_id, 0,
+                                         *parked.position, parked.roll, parked.pitch, parked.yaw)
+        self.assertIn(expected, wire)

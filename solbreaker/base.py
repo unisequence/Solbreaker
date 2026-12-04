@@ -443,6 +443,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         from .internal_geometry import load_experimental_models
         self.internal_module_models = load_experimental_models(server.manifest['game'], server.lab,
             server.manifest.get('experimental_internal_modules', []))
+        self.procedural_internal_modules = bool(server.manifest.get('procedural_internal_modules', True))
         # The official burn curve is not present in the pinned resources.
         # Enabling fire therefore requires an explicit, acknowledged LOCAL
         # sandbox policy; there are no implicit damage or duration defaults.
@@ -468,7 +469,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 policy[name] = value
             if not 0 < policy['hp_fraction_per_second'] <= 1 or not .5 <= policy['duration'] <= 2048:
                 raise ValueError('Experimental fire requires a positive HP fraction and duration .5..2048 seconds')
-            if not self.internal_module_models:
+            if not self.internal_module_models and not self.procedural_internal_modules:
                 raise ValueError('Experimental fire requires selected internal module models')
             from .fire import FirePolicy
             FirePolicy(policy['hp_fraction_per_second'], policy['module_damage_per_second'], policy['duration'])
@@ -687,11 +688,34 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         self.configure_internal_modules(scene)
         return scene
 
+    def _resolve_internal_model(self, definition, *, metadata=None):
+        """Return ``(model, procedural, metadata)`` for a vehicle definition."""
+        from .internal_geometry import GeometryConfiguration
+        models = getattr(self, 'internal_module_models', None)
+        model = models.get(GeometryConfiguration.from_definition(definition)) if models else None
+        if model is not None:
+            return model, False, metadata
+        if not getattr(self, 'procedural_internal_modules', False):
+            return None, False, metadata
+        server = getattr(self, 'server', None)
+        manifest = getattr(server, 'manifest', None) if server is not None else None
+        game = manifest.get('game') if isinstance(manifest, dict) else None
+        if not game or getattr(definition, 'collision_asset', None) is None:
+            return None, False, metadata
+        from .module_data import load_module_metadata
+        from .procedural_internals import procedural_internal_geometry
+        try:
+            if metadata is None:
+                metadata = load_module_metadata(Path(game), definition.nation,
+                                                definition.name, definition.configuration)
+            return procedural_internal_geometry(game, definition, metadata), True, metadata
+        except (OSError, ValueError):
+            return None, False, metadata
+
     def configure_internal_modules(self, scene):
         """Attach only immutable specs/geometry; mutable HP belongs to the arena."""
-        from .internal_geometry import GeometryConfiguration
         definition = scene.definition
-        model = self.internal_module_models.get(GeometryConfiguration.from_definition(definition))
+        model, procedural, metadata = self._resolve_internal_model(definition)
         # for_vehicle copies a scene dictionary. Always clear inherited model
         # and spec before selecting this vehicle's exact turret/gun layout.
         scene.internal_geometry = model
@@ -709,14 +733,18 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             raise ValueError('Experimental internal module pivots do not match selected vehicle')
         from .module_data import load_module_metadata
         from .modules import engine_spec_from_metadata, ammo_rack_spec_from_metadata, fuel_tank_spec_from_metadata
-        metadata = load_module_metadata(Path(self.server.manifest['game']),
-            definition.nation, definition.name, definition.configuration)
+        if metadata is None:
+            metadata = load_module_metadata(Path(self.server.manifest['game']),
+                definition.nation, definition.name, definition.configuration)
         scene.engine_spec = engine_spec_from_metadata(metadata)
         scene.ammo_rack_spec = ammo_rack_spec_from_metadata(metadata)
         scene.fuel_tank_spec = fuel_tank_spec_from_metadata(metadata)
         crew = _crew_metadata(model, metadata)
         scene.crew_specs, scene.crew_bindings = crew['crew_specs'], crew['crew_bindings']
         policy = getattr(self, 'experimental_fire', None)
+        if policy is None and procedural:
+            from .procedural_internals import DEFAULT_PROCEDURAL_FIRE
+            policy = DEFAULT_PROCEDURAL_FIRE
         if policy is not None:
             from .fire import FirePolicy
             scene.fire_policy = FirePolicy(
@@ -725,7 +753,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 duration=policy['duration'])
             minimum = metadata.min_fire_starting_damage.value
             if minimum is None or not math.isfinite(minimum) or minimum <= 0:
-                raise ValueError('Missing experimental engine ignition threshold metadata')
+                if procedural:
+                    minimum = 1.0
+                else:
+                    raise ValueError('Missing experimental engine ignition threshold metadata')
             # Using this XML value as a minimum *applied engine damage* is a
             # local ignition rule, not a recovered official comparison.
             scene.fire_min_damage = minimum
@@ -753,18 +784,18 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         """resolve_loadout crew keywords for this definition's acknowledged geometry.
 
         Reads only the selected vehicle's module XML, and only when its exact
-        experimental model has crew volumes; no collision scene or map loads.
+        experimental or procedural model has crew volumes; no map loads.
         """
-        from .internal_geometry import GeometryConfiguration
-        models = getattr(self, 'internal_module_models', None)
-        model = models.get(GeometryConfiguration.from_definition(definition)) if models else None
+        model, _, metadata = self._resolve_internal_model(definition)
         if (model is None or model.geometry.turret_position != tuple(definition.aiming.turret_position)
                 or model.geometry.gun_position != tuple(definition.aiming.gun_position)
                 or not any(mesh.name.startswith('crew_') for mesh in model.geometry.meshes)):
             return dict(crew_specs=None, crew_bindings=None)
-        from .module_data import load_module_metadata
-        return _crew_metadata(model, load_module_metadata(Path(self.server.manifest['game']),
-            definition.nation, definition.name, definition.configuration))
+        if metadata is None:
+            from .module_data import load_module_metadata
+            metadata = load_module_metadata(Path(self.server.manifest['game']),
+                definition.nation, definition.name, definition.configuration)
+        return _crew_metadata(model, metadata)
 
     def _reconnects(self):
         """Compatibility for focused endpoints constructed with ``__new__``."""
@@ -1868,8 +1899,6 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             raise ValueError('Choose a supported room battle mode')
         spec = self.selected_map(map_id)
         sense = room_mode == SENSE_MODE
-        if sense and sense_members is None and spec.key != PROVING_GROUND_KEY:
-            raise ValueError('Choose the proving ground for sense leakage')
         practice = spec.key == PROVING_GROUND_KEY and not sense
         if practice:
             room_mode = 'encounter'

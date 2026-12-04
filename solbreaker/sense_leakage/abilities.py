@@ -230,7 +230,7 @@ class AbilityLoadouts:
         ability = self.by_id.get(ident)
         return bool(ability and ability.passive)
 
-    def activate(self, arena, vehicle, slot, now):
+    def activate(self, arena, vehicle, slot, now, *, aim_ray=None):
         if (type(slot) is not int or not 0 <= slot < ACTIVE_COUNT or not vehicle.alive
                 or not arena.started or arena.finished_at or slot + 3 >= len(vehicle.consumables)):
             return False
@@ -241,14 +241,16 @@ class AbilityLoadouts:
         branch = getattr(arena, 'time_stop', None)
         if ability.item is not None:
             if branch and branch.entity == vehicle.entity_id:
+                if arena.sense_equipment.equipped(vehicle) is ability.item:
+                    return arena.sense_equipment.toggle(arena, vehicle, ability.item, now)
                 arena.emit('sense_item_notice', vehicle.entity_id, reason=int(Notice.BUSY))
                 return False
             return arena.sense_equipment.toggle(arena, vehicle, ability.item, now)
         if branch and branch.entity == vehicle.entity_id:
-            return branch.request_ability(state.spec.ident)
+            return branch.request_ability(state.spec.ident, aim_ray=aim_ray)
         if ability.invoke is None or state.state_at(now).state != READY:
             return False
-        return ability.invoke(Activation(arena, vehicle, state, now))
+        return ability.invoke(Activation(arena, vehicle, state, now, aim_ray=aim_ray))
 
     def think(self, arena, vehicle, target, now):
         if not vehicle.alive or target is None or not target.alive:

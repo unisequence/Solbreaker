@@ -732,7 +732,7 @@ class TimeStopTests(TestCase):
         self.assertEqual(self.owner.hits, 0)
         self.assertFalse(duplicate.merge(self.arena).applied)
 
-    def test_god_mode_blocks_shells_but_not_area_abilities_in_time_stop(self):
+    def test_god_mode_blocks_shells_and_area_abilities_in_time_stop(self):
         shockwave = big_boss.BLAST_WAVE
         bomber = big_boss.ROLE_ACTIVE[big_boss.BOMBER][0]
         self.owner.consumables = ConsumableState(shockwave), ConsumableState(bomber)
@@ -754,7 +754,7 @@ class TimeStopTests(TestCase):
                           (2, 'damage', Entity.of(self.enemy)),
                           (3, 'damage', Entity.of(self.enemy))])
         branch.ledger.merge(self.arena)
-        self.assertEqual(self.enemy.health, self.enemy.max_health - 84)
+        self.assertEqual(self.enemy.health, self.enemy.max_health)
         self.assertEqual(self.owner.hits, 0)
 
     def test_deferred_impulse_caps_velocity_at_live_pose(self):

@@ -8,6 +8,7 @@ import struct
 
 from .mercury import variable8
 from .recon_binding import BindingUnavailable, ReconBindings
+from .recon_snapshot import uses_team_spotting_snapshots
 from .recon_wire import MAGIC, decode
 
 HELLO_PREFIX = b'TFS-LAB-H'
@@ -62,7 +63,7 @@ class ReconTransport:
             except BindingUnavailable:
                 pass
             else:
-                if not getattr(bound.arena, 'team_spotting', False):
+                if not uses_team_spotting_snapshots(bound.arena):
                     bound.arena.recon_client_clear(client.account_id)
             del self._deliveries[id(client)]
         self.bindings.revoke_session(client)
@@ -83,7 +84,7 @@ class ReconTransport:
             self.bindings.accept_incoming(delivery.token, sequence)
         except BindingUnavailable:
             return True
-        if getattr(bound.arena, 'team_spotting', False):
+        if uses_team_spotting_snapshots(bound.arena):
             return True
         if delivery.last_aim is not None and now - delivery.last_aim >= .35:
             bound.arena.recon_aim(client.account_id, None)
@@ -118,7 +119,7 @@ class ReconTransport:
         try:
             # Negotiation takes ownership immediately; approximate server
             # point targeting must not create marks before client reports.
-            if not getattr(bound.arena, 'team_spotting', False):
+            if not uses_team_spotting_snapshots(bound.arena):
                 bound.arena.recon_client_aim(client.account_id, None)
             self.endpoint.send(addr, client, ack_message(epoch, bound.battle_id))
         except Exception:

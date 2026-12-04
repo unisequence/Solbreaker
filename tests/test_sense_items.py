@@ -453,6 +453,6 @@ class SenseItemsTests(unittest.TestCase):
         self.assertAlmostEqual(p.pose.position[0], 50.)
         self.assertAlmostEqual(p.pose.position[2], 80.)
         self.assertEqual(self.target.pose.position, (1., 12., 2.))
-        self.world.set_flight_velocity.assert_called_once_with(self.target.entity_id, (4., -9., 12.))
+        self.world.set_flight_velocity.assert_called_once_with(self.target.entity_id, (4., -9., 12.), (0., 0., 0.))
         self.assertEqual(p.speed, 3.)
         self.assertEqual(self.target.speed, 15.)

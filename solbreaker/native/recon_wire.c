@@ -2,7 +2,13 @@
  * This is a codec only: it does not hook or modify the game client.
  */
 #include "recon_wire.h"
+#ifdef SOLBREAKER_DLL
+extern void *memset(void *dst, int value, size_t n);
+extern void *memcpy(void *dst, const void *src, size_t n);
+extern int memcmp(const void *a, const void *b, size_t n);
+#else
 #include <string.h>
+#endif
 
 static uint32_t read32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |

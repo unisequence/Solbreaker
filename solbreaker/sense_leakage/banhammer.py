@@ -20,7 +20,7 @@ MIN_DAMAGE = 120
 
 def _break_tracks(arena, target, at):
     tracks = getattr(target, 'tracks', None)
-    if not tracks or not target.alive:
+    if not tracks or not target.alive or getattr(target, 'sandbox_god_mode', False):
         return
     for part, track in tracks.items():
         if not track.health:
@@ -28,7 +28,7 @@ def _break_tracks(arena, target, at):
         before = track.broken, track.critical
         track.damage(track.health, at)
         if before != (track.broken, track.critical):
-            arena._module_changed(target, part, 1 if track.broken else 0, at,
+            arena._module_changed(target, part, 13 if track.broken else 12, at,
                                   track_just_broke=track.broken and not before[0])
 
 

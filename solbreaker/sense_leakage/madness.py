@@ -18,7 +18,7 @@ def _activate(ctx):
 
 
 def _irradiator(ctx):
-    return ctx.arena._activate_mad_irradiator(ctx.vehicle, ctx.state, ctx.now, None)
+    return ctx.arena._activate_mad_irradiator(ctx.vehicle, ctx.state, ctx.now, None, aim_ray=ctx.aim_ray)
 
 
 def _branch_dash(branch):

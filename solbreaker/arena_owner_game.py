@@ -190,8 +190,9 @@ class GameArenaHandler:
                     or command.op == 'training_swap' and not parked):
                 raise CommandRejected('Invalid training player state')
         if command.op.startswith('recon_'):
+            from .recon_snapshot import uses_team_spotting_snapshots
             player = self.arena.players[command.account_id]
-            team_snapshot = command.op == 'recon_snapshot' and self.arena.team_spotting
+            team_snapshot = command.op == 'recon_snapshot' and uses_team_spotting_snapshots(self.arena)
             if self.arena.recon is None and not team_snapshot:
                 raise CommandRejected('recon unavailable')
             prebattle = not self.arena.started and self.arena.prebattle_seconds > 0
@@ -253,13 +254,13 @@ class GameArenaHandler:
         if command.op == 'recon_snapshot':
             import uuid
             from .recon_snapshot import (RosterVehicle, build_recon_snapshot, build_team_spotting_snapshot,
-                                         encode_arena_recon_snapshot)
+                                         encode_arena_recon_snapshot, uses_team_spotting_snapshots)
             sequence = struct.unpack('<I', command.payload)[0]
             player = self.arena.players[command.account_id]
             timeline = getattr(self.arena, 'time_stop', None)
             battle_id = uuid.UUID(self.arena.result_id)
             view = timeline.recon_snapshot(player.vehicle_id, battle_id, sequence) if timeline else None
-            if view is None and self.arena.team_spotting:
+            if view is None and uses_team_spotting_snapshots(self.arena):
                 view = build_team_spotting_snapshot(
                     self.arena, player.vehicle_id, battle_id=battle_id, sequence=sequence)
             if view is None:

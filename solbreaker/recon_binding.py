@@ -72,8 +72,9 @@ class ReconBindings:
             c, a = lease.client, lease.arena
             player = a.players.get(lease.account_id)
             v = a.vehicles.get(lease.observer_id)
+            from .recon_snapshot import uses_team_spotting_snapshots
             prebattle = not a.started and getattr(a, 'prebattle_seconds', 0.) > 0
-            team_spotting = getattr(a, 'team_spotting', False)
+            team_spotting = uses_team_spotting_snapshots(a)
             return (self._endpoint.clients.get(lease.addr) is c and
                     self._endpoint.arenas.get(c.arena_id) is a and
                     c.account_id == lease.account_id and c.arena_id == lease.battle_id.hex and
@@ -137,7 +138,7 @@ class ReconBindings:
         Call from the owning server event loop, without yielding mid-snapshot.
         """
         from .recon_snapshot import (RosterVehicle, build_recon_snapshot, build_team_spotting_snapshot,
-                                     encode_arena_recon_snapshot)
+                                     encode_arena_recon_snapshot, uses_team_spotting_snapshots)
         bound = self.resolve(token)
         arena = bound.arena
         sequence = self.next_sequence(token)
@@ -146,7 +147,7 @@ class ReconBindings:
             private = timeline.recon_snapshot(bound.observer_id, bound.battle_id, sequence)
             if private is not None:
                 return encode_arena_recon_snapshot(arena, private, bound.observer_id)
-        if arena.team_spotting:
+        if uses_team_spotting_snapshots(arena):
             snapshot = build_team_spotting_snapshot(arena, bound.observer_id,
                                                     battle_id=bound.battle_id, sequence=sequence)
             return encode_arena_recon_snapshot(arena, snapshot, bound.observer_id)
