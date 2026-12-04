@@ -1474,6 +1474,10 @@ class SandboxTests(TestCase):
         self.assertIsNone(state.pull(2, (-70., 0., 0.), 25000.))
         self.assertEqual(state.pull(2, (-69., 0., 0.), 25000.), (1., 0.))
         self.assertEqual(state.pull(2, (0., 0., 0.), 25000.), (10., 0.))
+        delayed = big_boss.GravityTrap(2, 200, 1, (10., 0., 0.), 4, 10., activates_at=4.5)
+        self.assertIsNone(big_boss.gravity_pull((delayed,), 2, (0., 0., 0.), 25000., now=3.0))
+        self.assertIsNone(big_boss.gravity_pull((delayed,), 2, (0., 0., 0.), 25000., now=4.49))
+        self.assertEqual(big_boss.gravity_pull((delayed,), 2, (0., 0., 0.), 25000., now=4.5), (10., 0.))
         state.traps.extend([trap] * 3)
         self.assertEqual(state.pull(2, (0., 0., 0.), 25000.), (big_boss.TRAP_MAX_SPEED, 0.))
 

@@ -358,8 +358,11 @@ class _CollisionDynamicsMixin:
         self._sensor_filter(entity, 0, 0)
         inside = bool(self.collision_zone and self.collision_zone(pose.position))
         self._set_dynamic_zone(body, inside)
-        contact_friction = self._ragdoll_friction(math.cos(pose.pitch)*math.cos(pose.roll))
-        bullet.changeDynamics(body, -1, collisionMargin=.001, lateralFriction=contact_friction, restitution=.02,
+        launch_basis = matrix(pose.yaw, pose.pitch, pose.roll)
+        launch_lateral = abs(float(launch_basis[:, 0] @ velocity))
+        contact_friction = self._ragdoll_friction(
+            math.cos(pose.pitch)*math.cos(pose.roll), launch_lateral)
+        bullet.changeDynamics(body, -1, collisionMargin=.001, lateralFriction=contact_friction, restitution=0.,
                               rollingFriction=.01, spinningFriction=.01,
                               linearDamping=self.DYNAMIC_LINEAR_DAMPING, angularDamping=self.DYNAMIC_ANGULAR_DAMPING,
                               localInertiaDiagonal=properties.inertia_diagonal,
@@ -699,13 +702,23 @@ class _CollisionDynamicsMixin:
                 self._sensor_filter(entity,0,0)
         return False
 
-    def _ragdoll_friction(self, alignment):
-        """Continuous roof/side → track-supported grip, without an added force."""
+    def _ragdoll_friction(self, alignment, lateral_speed=0.):
+        """Continuous roof/side → track-supported grip, without an added force.
+
+        When an upright hull lands sideways out of a drift, reduce lateral
+        friction so the tracks slide instead of biting the ground and tripping
+        the hull into a roll.
+        """
         t = max(0., min(1., (alignment-.15)/.55))
         t = t*t*(3.-2.*t)
-        return self.DYNAMIC_HULL_FRICTION + t*(self.DYNAMIC_TRACK_FRICTION-self.DYNAMIC_HULL_FRICTION)
+        base = self.DYNAMIC_HULL_FRICTION + t*(self.DYNAMIC_TRACK_FRICTION-self.DYNAMIC_HULL_FRICTION)
+        if lateral_speed > 1.5 and alignment > .45:
+            slip = min(1., (lateral_speed - 1.5) / 6.)
+            floor = min(base, self.DYNAMIC_SLIP_FRICTION)
+            base += slip * (floor - base)
+        return base
 
-    def _update_ragdoll_friction(self, dynamic, basis, blend, contacts=None):
+    def _update_ragdoll_friction(self, dynamic, basis, blend, contacts=None, linear=None):
         ux, uy, uz = basis[1], basis[4], basis[7]
         if contacts is None:
             contacts = bullet.getContactPoints(bodyA=dynamic.body, physicsClientId=self.cid)
@@ -721,7 +734,9 @@ class _CollisionDynamicsMixin:
         # Once supported, the actual slope normal owns the alignment: a hull
         # following a hill on its tracks keeps ordinary track contact grip.
         alignment = weighted_alignment / total_weight if total_weight else uy
-        target = self._ragdoll_friction(alignment)
+        lateral_speed = (abs(linear[0]*basis[0] + linear[1]*basis[3] + linear[2]*basis[6])
+                         if linear is not None else 0.)
+        target = self._ragdoll_friction(alignment, lateral_speed)
         value = dynamic.contact_friction + (target-dynamic.contact_friction)*blend
         if abs(value-dynamic.contact_friction) > 1e-5:
             dynamic.contact_friction = value
@@ -740,7 +755,7 @@ class _CollisionDynamicsMixin:
             return (0., 0., 0.)
         return bullet.getBaseVelocity(dynamic.body, physicsClientId=self.cid)[1]
 
-    def set_flight_velocity(self, entity, velocity, angular, *, sandbox_landing: bool | None = None):
+    def set_flight_velocity(self, entity, velocity, angular=(0., 0., 0.), *, sandbox_landing: bool | None = None):
         pose, state = self.poses[entity], self.motion[entity]
         if entity not in self.dynamic_bodies:
             # Bullet receives the requested velocity below before it can step.
@@ -956,7 +971,8 @@ class _CollisionDynamicsMixin:
                                                             physicsClientId=self.cid)
                     basis = bullet.getMatrixFromQuaternion(orientation)
                     self._update_ragdoll_friction(dynamic, basis, blend,
-                                                  contacts=previous_contacts.get(entity))
+                                                  contacts=previous_contacts.get(entity),
+                                                  linear=linear)
                     before[entity] = (center,basis,linear,angular)
                 if self.collision_zone:
                     self.refresh_collision_zones()

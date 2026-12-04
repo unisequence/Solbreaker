@@ -9,7 +9,8 @@ _ROLES = '~res:/Gfx/Shared/HUD/bossmode/icon_role-'
 
 def _role(role, level):
     def invoke(ctx):
-        return ctx.arena._activate_boss_effect(ctx.vehicle, ctx.state, ctx.now, role, level)
+        view = ctx.arena._camera_graviton_view(ctx.vehicle, ctx.aim_ray) if role == boss.GRAVITON else None
+        return ctx.arena._activate_boss_effect(ctx.vehicle, ctx.state, ctx.now, role, level, view)
     return invoke
 
 

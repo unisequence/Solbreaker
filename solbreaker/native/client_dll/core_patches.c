@@ -1,0 +1,342 @@
+#include "core_patches.h"
+#include "log.h"
+#include "patcher.h"
+
+extern uint32_t g_sb_game_delta;
+
+#define THISCALL __attribute__((thiscall))
+#define FIELD(base, off) (*(const uint32_t *)((uintptr_t)(base) + (off)))
+
+/* Helper: apply a byte patch if memory matches `before` (or already `after`). */
+static int patch_checked(uint32_t rva, const void *before, const void *after, size_t len) {
+    if (sb_verify_bytes(rva, after, len)) return 1;
+    if (before && !sb_verify_bytes(rva, before, len)) return 0;
+    return sb_patch_bytes(rva, after, len);
+}
+
+/* --------------------------------------------------------------------------
+ * 1. TLS: CURLOPT_SSL_VERIFYPEER=1 + CURLOPT_CAINFO="Data/tfs-ca.pem"
+ * -------------------------------------------------------------------------- */
+static int __cdecl sb_curl_setopt_cainfo(void *handle, int option, void *value) {
+    typedef int (__cdecl *SetOptFn)(void *, int, ...);
+    SetOptFn setopt = (SetOptFn)(uintptr_t)(0x0235D550u + g_sb_game_delta);
+    int rc = setopt(handle, option, value);
+    if (rc == 0) {
+        static const char k_ca_bundle[] = "Data/tfs-ca.pem";
+        rc = setopt(handle, 10065 /* CURLOPT_CAINFO */, k_ca_bundle);
+    }
+    return rc;
+}
+
+/* --------------------------------------------------------------------------
+ * 2. Private Windows profile: GetUserDocumentsPath -> <exe_dir>/../documents/
+ * -------------------------------------------------------------------------- */
+static void *__cdecl sb_get_user_documents_path(void *out_fp) {
+    uint16_t wide[260];
+    DWORD len = GetModuleFileNameW(NULL, wide, 260);
+    if (len == 0 || len >= 260) {
+        return out_fp;
+    }
+    /* Strip two path components (<exe_dir>\wotblitz.exe -> <lab>\) */
+    int sep_count = 2;
+    int pos = (int)len;
+    while (pos > 0 && sep_count > 0) {
+        pos--;
+        if (wide[pos] == '\\' || wide[pos] == '/') {
+            sep_count--;
+        }
+    }
+    if (sep_count != 0) {
+        return out_fp;
+    }
+    pos++; /* keep trailing separator */
+    static const uint16_t k_docs[] = { 'd','o','c','u','m','e','n','t','s','\\', 0 };
+    for (int i = 0; k_docs[i] && pos < 259; i++) {
+        wide[pos++] = k_docs[i];
+    }
+    wide[pos] = 0;
+
+    char utf8[1024];
+    int n = WideCharToMultiByte(65001u /* CP_UTF8 */, 0x80u /* WC_ERR_INVALID_CHARS */,
+                                wide, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+    if (n <= 1) {
+        return out_fp;
+    }
+    /* Initialize DAVA::FilePath (same layout as native/windows_profile.S) */
+    uint32_t *fp = (uint32_t *)out_fp;
+    fp[0] = 0;
+    fp[1] = 0;
+    fp[2] = 0;
+    fp[3] = 0;
+    fp[4] = 0;
+    fp[5] = 0x0Fu;
+    fp[6] = 0xFFFFFFFFu;
+    typedef void (THISCALL *InitFilePathFn)(void *, const char *, uint32_t);
+    ((InitFilePathFn)(uintptr_t)(0x009C15C0u + g_sb_game_delta))(out_fp, utf8, (uint32_t)(n - 1));
+    return out_fp;
+}
+
+/* --------------------------------------------------------------------------
+ * 3. Marker ray bypass at RayTestBW (VA 0x0770652)
+ *    Replaces 7 bytes: 72 30 f3 0f 10 55 e8 (jb 0x770684; movss xmm2,[ebp-18h])
+ * -------------------------------------------------------------------------- */
+extern void sb_marker_ray_stub(void);
+__asm__(
+    ".text\n"
+    ".globl _sb_marker_ray_stub\n"
+    "_sb_marker_ray_stub:\n"
+    "pushfl\n"
+    "pushl %eax\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl $0x01e11426, %eax\n"
+    "cmpl %eax, 4(%ebx)\n"
+    "popl %eax\n"
+    "je 1f\n"
+    "popfl\n"
+    "jb 2f\n"
+    "movss -0x18(%ebp), %xmm2\n"
+    "pushl $0x00770659\n"
+    "pushfl\n"
+    "pushl %eax\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl %eax, 8(%esp)\n"
+    "popl %eax\n"
+    "popfl\n"
+    "ret\n"
+    "1:\n"
+    "popfl\n"
+    "2:\n"
+    "pushl $0x00770684\n"
+    "pushfl\n"
+    "pushl %eax\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl %eax, 8(%esp)\n"
+    "popl %eax\n"
+    "popfl\n"
+    "ret\n"
+);
+
+/* --------------------------------------------------------------------------
+ * 4. Hold-fire at KeyboardMouseInputBattleController::Update (VA 0x1DF9E70)
+ * -------------------------------------------------------------------------- */
+__attribute__((used))
+static void __cdecl sb_hold_fire_tick(uint8_t *ctrl) {
+    uint32_t d = g_sb_game_delta;
+    typedef void *(__cdecl *GetWindowFn)(void);
+    typedef void *(__cdecl *GetEngineFn)(void);
+    typedef void *(THISCALL *GetUiInputFn)(void *);
+    typedef uint32_t *(THISCALL *GetBindingFn)(void *, void *);
+    typedef void *(THISCALL *GetEntityFn)(void *);
+    typedef uint8_t *(THISCALL *GetKeyStateFn)(void *, uint8_t *, uint32_t);
+    typedef uint8_t (THISCALL *IsPumpFn)(void *);
+    typedef uint32_t *(THISCALL *GetClipFn)(void *);
+    typedef void (THISCALL *PublishFireFn)(void *);
+
+    void *win = ((GetWindowFn)(uintptr_t)(0x00AB0560u + d))();
+    if (!win || FIELD(win, 0xB0) != 2u || *(const uint8_t *)((uintptr_t)win + 0xA7) == 0) {
+        goto inactive;
+    }
+    void *eng = ((GetEngineFn)(uintptr_t)(0x00AB01F0u + d))();
+    if (!eng) goto inactive;
+    void *ui_mgr = (void *)FIELD(eng, 0x3C);
+    void *ui_in = ui_mgr ? ((GetUiInputFn)(uintptr_t)(0x00B5A6D0u + d))(ui_mgr) : NULL;
+    if (!ui_in) goto inactive;
+    void *kb_handler = (void *)FIELD(ui_in, 0x90);
+    if (!kb_handler || FIELD(kb_handler, 0x08) != 0) {
+        goto inactive;
+    }
+
+    uint32_t action = 0;
+    uint32_t *binding = ((GetBindingFn)(uintptr_t)(0x01DDDD50u + d))(ctrl + 0x30, &action);
+    uint32_t dev = binding[0];
+    uint32_t code = binding[1];
+    if (dev == 0x100u || dev == 0x200u) {
+        if (code >= 0x10u || ctrl[0x38 + code] == 0) return;
+    } else if (dev == 0x400u) {
+        void *eng2 = ((GetEngineFn)(uintptr_t)(0x00AB01F0u + d))();
+        void *input_dev_mgr = (void *)FIELD(eng2, 0x70);
+        typedef void *(THISCALL *GetKbFn)(void *);
+        void *kb = ((GetKbFn)FIELD(FIELD(input_dev_mgr, 0), 0x20))(input_dev_mgr);
+        if (!kb) return;
+        uint8_t state_buf[8] = {0};
+        uint8_t *st = ((GetKeyStateFn)(uintptr_t)(0x00921D50u + d))(kb, state_buf, code);
+        if (!st || st[0] == 0) return;
+    } else {
+        return;
+    }
+
+    /* Check Avatar gun-ready state (mirrors 0x182c1b9..0x182c23c) */
+    void *ctx = (void *)FIELD(ctrl, 0x08);
+    if (!ctx) return;
+    void *ent = ((GetEntityFn)(uintptr_t)(0x007334D0u + d))(ctx);
+    if (!ent) return;
+    typedef void *(THISCALL *GetAvatarFn)(void *);
+    void *avatar = ((GetAvatarFn)FIELD(FIELD(ent, 0), 0xA0))(ent);
+    if (!avatar) return;
+    if (*(const uint8_t *)((uintptr_t)avatar + 0x5C2) != 0) return;
+    uint32_t reload_state = FIELD(avatar, 0x5C4);
+    if (reload_state != 0) {
+        if (reload_state == 2u || reload_state == 5u || reload_state == 8u) return;
+        void *gun_cfg = (void *)FIELD(avatar, 0x204);
+        if (!gun_cfg || !((IsPumpFn)(uintptr_t)(0x01BACF50u + d))(gun_cfg)) return;
+        uint32_t *clip = ((GetClipFn)(uintptr_t)(0x01D52DE0u + d))((uint8_t *)avatar + 0x4B4);
+        if (!clip || (int32_t)clip[3] <= 0) return;
+    }
+    void *publisher = (void *)FIELD(ctrl, 0x6C);
+    if (publisher) {
+        ((PublishFireFn)(uintptr_t)(0x01DEE700u + d))(publisher);
+    }
+    return;
+
+inactive:
+    *(uint32_t *)(ctrl + 0x38) = 0;
+    *(uint32_t *)(ctrl + 0x3C) = 0;
+    *(uint32_t *)(ctrl + 0x40) = 0;
+    *(uint32_t *)(ctrl + 0x44) = 0;
+}
+
+extern void sb_hold_fire_stub(void);
+__asm__(
+    ".text\n"
+    ".globl _sb_hold_fire_stub\n"
+    "_sb_hold_fire_stub:\n"
+    "pushfl\n"
+    "pushal\n"
+    "pushl %ecx\n"
+    "call _sb_hold_fire_tick\n"
+    "addl $4, %esp\n"
+    "popal\n"
+    "popfl\n"
+    "pushl %ebp\n"
+    "movl %esp, %ebp\n"
+    "subl $0x18, %esp\n"
+    "pushl $0x01df9e76\n"
+    "pushfl\n"
+    "pushl %eax\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl %eax, 8(%esp)\n"
+    "popl %eax\n"
+    "popfl\n"
+    "ret\n"
+);
+
+/* --------------------------------------------------------------------------
+ * 5. Replay controls: rewind (-10s), speed (1/16..8x), seek speed reset
+ * -------------------------------------------------------------------------- */
+static void THISCALL sb_replay_rewind(void *screen) {
+    if (!screen) return;
+    void *ctrl = (void *)FIELD(screen, 0x120);
+    if (!ctrl) return;
+    void *player = (void *)FIELD(ctrl, 0x1B0);
+    if (!player) return;
+    typedef void (THISCALL *SeekFn)(void *, float);
+    ((SeekFn)(uintptr_t)(0x013E5EA0u + g_sb_game_delta))(player, -10.0f);
+}
+
+static void THISCALL sb_replay_speed(void *screen, const void *any_arg) {
+    if (!screen || !any_arg) return;
+    uint32_t d = g_sb_game_delta;
+    uint32_t float_type = FIELD(0x04673C20u + d, 0);
+    if (FIELD(any_arg, 0) != float_type) return;
+    typedef const uint32_t *(THISCALL *GetFloatFn)(const void *);
+    const uint32_t *ptr = ((GetFloatFn)(uintptr_t)(0x0078B6A0u + d))(any_arg);
+    if (!ptr) return;
+    uint32_t bits = *ptr;
+    if (bits < 0x3D800000u /* 1/16 */ || bits > 0x41000000u /* 8.0 */) return;
+    void *ctrl = (void *)FIELD(screen, 0x120);
+    if (!ctrl) return;
+    uint8_t *player = (uint8_t *)FIELD(ctrl, 0x1B0);
+    if (!player) return;
+    if (player[0x2D] != 0) {
+        *(uint32_t *)(player + 0x30) = bits;
+    } else {
+        *(uint32_t *)(player + 0x14) = bits;
+        typedef void (THISCALL *ApplyScaleFn)(void *);
+        ((ApplyScaleFn)(uintptr_t)(0x0140EC00u + d))(player);
+    }
+}
+
+extern void sb_replay_seek_reset_stub(void);
+__asm__(
+    ".text\n"
+    ".globl _sb_replay_seek_reset_stub\n"
+    "_sb_replay_seek_reset_stub:\n"
+    "pushfl\n"
+    "cmpb $0, 0x2c(%ebx)\n"
+    "movl 0x14(%ebx), %eax\n"
+    "je 1f\n"
+    "movl $0x3f800000, %eax\n"
+    "1:\n"
+    "movl %eax, 0x30(%ebx)\n"
+    "popfl\n"
+    "pushl $0x013e5f65\n"
+    "pushfl\n"
+    "pushl %eax\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl %eax, 8(%esp)\n"
+    "popl %eax\n"
+    "popfl\n"
+    "ret\n"
+);
+
+/* --------------------------------------------------------------------------
+ * Master installer
+ * -------------------------------------------------------------------------- */
+void sb_core_patches_install(void) {
+    int ok = 0;
+
+    /* Region picker */
+    static const uint8_t picker_b[6] = {0x0f, 0x84, 0x7b, 0x01, 0x00, 0x00};
+    static const uint8_t picker_a[6] = {0xe9, 0x7c, 0x01, 0x00, 0x00, 0x90};
+    ok += patch_checked(0x10C9418u, picker_b, picker_a, 6);
+
+    /* VehicleUIObjectDamageView timings */
+    static const uint8_t t_zero_b[4] = {0xb8, 0x1e, 0x05, 0x3e};
+    static const uint8_t t_zero_a[4] = {0x00, 0x00, 0x00, 0x00};
+    static const uint8_t t_hold_b[4] = {0x00, 0x00, 0xc0, 0x3f};
+    static const uint8_t t_hold_a[4] = {0x00, 0x00, 0x60, 0x40};
+    ok += patch_checked(0x17C564Bu, t_zero_b, t_zero_a, 4);
+    ok += patch_checked(0x17C5689u, t_zero_b, t_zero_a, 4);
+    ok += patch_checked(0x17C56E0u, t_zero_b, t_zero_a, 4);
+    ok += patch_checked(0x17C5854u, t_hold_b, t_hold_a, 4);
+    ok += patch_checked(0x17C5866u, t_hold_b, t_hold_a, 4);
+
+    /* Battle statistics HUD */
+    static const uint8_t stats_b[2] = {0x72, 0x1a};
+    static const uint8_t stats_a[2] = {0x90, 0x90};
+    ok += patch_checked(0x19B6652u, stats_b, stats_a, 2);
+
+    /* ATGM autoaim */
+    static const uint8_t atgm1_b[6] = {0x0f, 0x85, 0xe1, 0x00, 0x00, 0x00};
+    static const uint8_t nop6[6]    = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    static const uint8_t atgm2_b[6] = {0x0f, 0x84, 0x08, 0x01, 0x00, 0x00};
+    static const uint8_t atgm2_a[6] = {0xe9, 0x09, 0x01, 0x00, 0x00, 0x90};
+    ok += patch_checked(0x19F93ABu, atgm1_b, nop6, 6);
+    ok += patch_checked(0x14473D4u, atgm2_b, atgm2_a, 6);
+
+    /* Replay timeline */
+    static const uint8_t rtl_b[6] = {0x0f, 0x82, 0xfa, 0x00, 0x00, 0x00};
+    ok += patch_checked(0x1A175F1u, rtl_b, nop6, 6);
+
+    /* TLS VERIFYPEER=1 + CAINFO hooks */
+    static const uint8_t tls_b[4] = {0x6a, 0x00, 0x6a, 0x40};
+    static const uint8_t tls_a[4] = {0x6a, 0x01, 0x6a, 0x40};
+    ok += patch_checked(0x0FB1580u, tls_b, tls_a, 4);
+    ok += patch_checked(0x04F1A3Eu, tls_b, tls_a, 4);
+    ok += sb_hook_call(0x0FB1599u, (const void *)&sb_curl_setopt_cainfo);
+    ok += sb_hook_call(0x04F1A43u, (const void *)&sb_curl_setopt_cainfo);
+
+    /* Private Windows documents path */
+    ok += sb_hook_jmp(0x05B96C0u, (const void *)&sb_get_user_documents_path, 5);
+
+    /* Marker ray + Hold-fire */
+    ok += sb_hook_jmp(0x0370652u, (const void *)&sb_marker_ray_stub, 7);
+    ok += sb_hook_jmp(0x19F9E70u, (const void *)&sb_hold_fire_stub, 6);
+
+    /* Replay rewind/speed/seek-reset */
+    ok += sb_patch_u32(0x1A08F3Bu, (uint32_t)(uintptr_t)&sb_replay_rewind);
+    ok += sb_patch_u32(0x1A08E29u, (uint32_t)(uintptr_t)&sb_replay_speed);
+    ok += sb_hook_jmp(0x0FE5F5Fu, (const void *)&sb_replay_seek_reset_stub, 6);
+
+    sb_log_kv_int("[core_patches] Applied core runtime patches=", ok);
+}

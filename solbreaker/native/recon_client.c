@@ -30,6 +30,10 @@
 #include "recon_client.h"
 #ifdef TFS_RECON_HOST_TEST
 #include <string.h>
+#elif defined(SOLBREAKER_DLL)
+extern void *memset(void *dst, int value, size_t n);
+extern void *memcpy(void *dst, const void *src, size_t n);
+extern int memcmp(const void *a, const void *b, size_t n);
 #endif
 
 typedef char tfs_recon_state_size[sizeof(struct tfs_recon_state) == 0x370 ? 1 : -1];
@@ -117,7 +121,7 @@ static uint32_t *scene_component(uint32_t delta, uint32_t *scene, uint32_t *type
 #endif
 }
 
-#ifndef TFS_RECON_HOST_TEST
+#if !defined(TFS_RECON_HOST_TEST) && !defined(SOLBREAKER_DLL)
 /* The decoder and compiler-generated copies need these; no libc is linked. */
 void *memset(void *target, int value, size_t length) {
     uint8_t *p = target;
@@ -158,9 +162,17 @@ static uint32_t cycle_counter(void) {
 }
 #endif
 
+#ifdef SOLBREAKER_DLL
+static struct tfs_recon_state g_recon_state;
+static struct tfs_recon_state *state(uint32_t delta) {
+    (void)delta;
+    return &g_recon_state;
+}
+#else
 static struct tfs_recon_state *state(uint32_t delta) {
     return (struct tfs_recon_state *)(TFS_RECON_STATE_VA + delta);
 }
+#endif
 
 static uint32_t now_ms(uint32_t delta) {
     return (*(tick_fn *)(IAT_GET_TICK_COUNT + delta))();
@@ -776,6 +788,257 @@ void tfs_recon_aim_end(uint32_t delta, uint32_t *rotator) {
 
 /* ---- Hook stubs --------------------------------------------------------- */
 #ifndef TFS_RECON_HOST_TEST
+#ifdef SOLBREAKER_DLL
+#define TFS_JMP_VA(va) \
+    "    push " #va "\n" \
+    "    pushfd\n" \
+    "    push eax\n" \
+    "    mov eax, [_g_sb_game_delta]\n" \
+    "    add [esp+8], eax\n" \
+    "    pop eax\n" \
+    "    popfd\n" \
+    "    ret\n"
+
+#define TFS_PUSH_STATE \
+    "    pushfd\n" \
+    "    pushad\n" \
+    "    mov edi, esp\n" \
+    "    sub esp, 512\n" \
+    "    and esp, -16\n" \
+    "    fxsave [esp]\n" \
+    "    fninit\n" \
+    "    fldcw [esp]\n" \
+    "    push edi\n"
+#define TFS_POP_STATE \
+    "    lea eax, [esp+4]\n" \
+    "    fxrstor [eax]\n" \
+    "    mov esp, [esp]\n" \
+    "    popad\n" \
+    "    popfd\n"
+
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+
+    ".globl _tfs_hook_message\n"
+    "_tfs_hook_message:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push dword ptr [ebp-0xc4]\n"
+    "    push dword ptr [ebp-0xc8]\n"
+    "    push dword ptr [ebp-0xd4]\n"
+    "    push dword ptr [ebp-0xd8]\n"
+    "    push eax\n"
+    "    call _sandbox_message\n"
+    "    add esp, 20\n"
+    "    test eax, eax\n"
+    "    jnz tfs_dll_message_consumed\n"
+    TFS_POP_STATE
+    "    cmp esi, eax\n"
+    "    je tfs_dll_message_skip\n"
+    "    mov ecx, [esi]\n"
+    TFS_JMP_VA(0x0177e3db)
+    "tfs_dll_message_consumed:\n"
+    TFS_POP_STATE
+    "tfs_dll_message_skip:\n"
+    TFS_JMP_VA(0x0177e3f6)
+
+    ".globl _tfs_hook_control\n"
+    "_tfs_hook_control:\n"
+    "    push ecx\n"
+    "    push dword ptr [esp+8]\n"
+    "    call tfs_dll_control_original\n"
+    "    pop ecx\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_control\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    ret 4\n"
+    "tfs_dll_control_original:\n"
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push ecx\n"
+    "    lea eax, [ebp-1]\n"
+    TFS_JMP_VA(0x01786637)
+
+    ".globl _tfs_hook_markers\n"
+    "_tfs_hook_markers:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_markers\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push -1\n"
+    TFS_JMP_VA(0x01bc9375)
+
+    ".globl _tfs_hook_minimap\n"
+    "_tfs_hook_minimap:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_minimap\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push -1\n"
+    TFS_JMP_VA(0x01d9d415)
+
+    ".globl _tfs_hook_reset\n"
+    "_tfs_hook_reset:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _sandbox_reset\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push -1\n"
+    TFS_JMP_VA(0x01b9ac05)
+
+    ".globl _tfs_hook_ray\n"
+    "_tfs_hook_ray:\n"
+    TFS_PUSH_STATE
+    "    movzx ecx, byte ptr [edi+28]\n"
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push ebp\n"
+    "    push eax\n"
+    "    call _tfs_recon_ray\n"
+    "    add esp, 12\n"
+    TFS_POP_STATE
+    "    test al, al\n"
+    "    jne tfs_dll_ray_hit\n"
+    TFS_JMP_VA(0x01e1142e)
+    "tfs_dll_ray_hit:\n"
+    TFS_JMP_VA(0x01e115f0)
+
+    ".globl _tfs_hook_lamp_bind\n"
+    "_tfs_hook_lamp_bind:\n"
+    "    mov [esi+0x150], eax\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push esi\n"
+    "    push eax\n"
+    "    call _tfs_recon_lamp_bind\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    TFS_JMP_VA(0x01d867ef)
+
+    ".globl _tfs_hook_lamp_unbind\n"
+    "_tfs_hook_lamp_unbind:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_lamp_unbind\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push -1\n"
+    TFS_JMP_VA(0x01d7a385)
+
+    ".globl _tfs_hook_silhouette\n"
+    "_tfs_hook_silhouette:\n"
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push dword ptr [ebp+8]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_silhouette_request\n"
+    "    add esp, 12\n"
+    "    mov [ebp+8], eax\n"
+    TFS_POP_STATE
+    "    mov al, [ebp+8]\n"
+    TFS_JMP_VA(0x00786f96)
+
+    ".globl _tfs_hook_armor\n"
+    "_tfs_hook_armor:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_armor_gate\n"
+    "    add esp, 8\n"
+    "    test eax, eax\n"
+    "    jnz tfs_dll_armor_denied\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push -1\n"
+    TFS_JMP_VA(0x01e21a35)
+    "tfs_dll_armor_denied:\n"
+    TFS_POP_STATE
+    "    ret\n"
+
+    ".globl _tfs_hook_armor_unbind\n"
+    "_tfs_hook_armor_unbind:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_armor_unbind\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    push esi\n"
+    "    mov esi, ecx\n"
+    "    mov ecx, [esi+4]\n"
+    TFS_JMP_VA(0x01e16186)
+
+    ".globl _tfs_hook_armor_destroy\n"
+    "_tfs_hook_armor_destroy:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ecx\n"
+    "    push eax\n"
+    "    call _tfs_recon_armor_unbind\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    push -1\n"
+    TFS_JMP_VA(0x01b9e755)
+
+    ".globl _tfs_hook_aim_begin\n"
+    "_tfs_hook_aim_begin:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push eax\n"
+    "    call _tfs_recon_aim_begin\n"
+    "    add esp, 4\n"
+    TFS_POP_STATE
+    "    push ebp\n"
+    "    mov ebp, esp\n"
+    "    sub esp, 0x118\n"
+    TFS_JMP_VA(0x01e22f19)
+
+    ".globl _tfs_hook_aim_end\n"
+    "_tfs_hook_aim_end:\n"
+    TFS_PUSH_STATE
+    "    mov eax, [_g_sb_game_delta]\n"
+    "    push ebx\n"
+    "    push eax\n"
+    "    call _sandbox_frame\n"
+    "    add esp, 8\n"
+    TFS_POP_STATE
+    "    cmp byte ptr [ebx+0x15], 0\n"
+    "    lea edx, [ebx+0x50]\n"
+    TFS_JMP_VA(0x01e2304a)
+    ".att_syntax prefix\n");
+#else
 
 /* Hooks may call native rendering helpers which use SSE/x87. Preserve the
  * entire floating-point state as well as GPRs/flags, including at mid-function
@@ -1014,4 +1277,5 @@ __asm__(
     "    lea edx, [ebx+0x50]\n"
     "    jmp 0x1e2304a\n"
     ".att_syntax prefix\n");
+#endif
 #endif

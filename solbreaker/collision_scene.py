@@ -32,6 +32,33 @@ _FORGECITY_BUILDING_ASSEMBLIES = frozenset(
     + ['residetial_ditrict_01_01.sc2', 'residetial_ditrict_01_02.sc2'])
 
 
+def _soften_himmelsdorf_dock(verts):
+    """Widen the ~31 deg edge bevels of Himmelsdorf railway platforms inward.
+
+    The five env_hm_dock.sc2 platforms rise 0.95 m over a 1.57 m bevel (~31.2 deg),
+    causing tracked tanks to stall or hop off the rim when crossing the railway yard.
+    Shifting only the upper rim vertices inward by 1.45 m lowers the bevel to ~17 deg
+    without expanding the outer footprint into neighbouring tracks or carriages.
+    """
+    if len(verts) < 4:
+        return verts
+    mn = verts.min(axis=0)
+    mx = verts.max(axis=0)
+    if (mx[0] - mn[0]) < 12. or (mx[2] - mn[2]) < 12. or not (.5 <= mx[1] - mn[1] <= 1.5):
+        return verts
+    out = verts.copy()
+    top = out[:, 1] > mn[1] + .5
+    left_rim = top & (out[:, 0] > mn[0] + .3) & (out[:, 0] < mn[0] + 2.2)
+    right_rim = top & (out[:, 0] < mx[0] - .3) & (out[:, 0] > mx[0] - 2.2)
+    south_rim = top & (out[:, 2] > mn[2] + .3) & (out[:, 2] < mn[2] + 2.2)
+    north_rim = top & (out[:, 2] < mx[2] - .3) & (out[:, 2] > mx[2] - 2.2)
+    out[left_rim, 0] += 1.45
+    out[right_rim, 0] -= 1.45
+    out[south_rim, 2] += 1.45
+    out[north_rim, 2] -= 1.45
+    return out
+
+
 def batches(comps):
     obj = comps.get('RenderComponent', {}).get('rc.renderObj', {})
     values = obj.get('ro.batches', {})
@@ -259,6 +286,8 @@ class CollisionScene:
                     canopy.append((verts.min(axis=0), verts.max(axis=0)))
                 if not solid:
                     continue
+                if self.map_spec.key == 'himmelsdorf' and node['name'] == 'env_hm_dock.sc2':
+                    verts = _soften_himmelsdorf_dock(verts)
                 faces = mesh.triangles[:, (0,2,1)]
                 if key is None:
                     vertices.append(verts)

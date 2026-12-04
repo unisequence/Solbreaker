@@ -24,6 +24,9 @@ TIME_STOP = 1 << 17
 REMOVE_TARGET = 1 << 18
 PICK_TARGET = 1 << 19
 USE_ABILITY = 1 << 21  # input only, separate from capability announcements
+ABILITY_SLOT_MASK = 3
+ABILITY_CAMERA_FLAG = 4
+_ABILITY_OCT_MASK = 0x3fff
 ITEM_TRIGGER = 1 << 22  # Authenticated primary-fire replacement for equipped items.
 TARGET_AI = 1 << 22
 TOGGLE_MAP_BORDER = 1 << 25
@@ -135,10 +138,12 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     mode = getattr(arena, 'battle_mode', None)
     smooth = (SMOOTH_GROUND_MARKER if getattr(getattr(arena, 'map_spec', None), 'key', None)
               == PROVING_GROUND_KEY else 0)
-    if mode in ('sense_leakage', 'sense_lobby'):
+    if mode == 'sense_lobby' or (mode == 'sense_leakage' and not getattr(arena, 'sense_sandbox', False)):
         # An empty second vector would enable legacy sandbox controls.
         flags = 0x800 if resume_aim and mode == 'sense_leakage' else smooth
         return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, flags))
+    if mode == 'sense_leakage' and resume_aim:
+        return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, 0x800))
     capabilities = (SANDBOX_KEYS | FAST_RELOAD_KEY if arena.sandbox_enabled else 0) | (
         GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability else 0)
     if arena.sandbox_enabled:
@@ -294,6 +299,14 @@ def supply_bonus_message(arena, level):
     return ability_slot_message(arena, 3, int(level is not None), 0)
 
 
+def cutscene_message(arena, kind, duration_ms, attacker_pos, target_pos, *, launch_yaw=0.):
+    yaw_byte = int(round((launch_yaw % math.tau) / math.tau * 256.)) & 0xff
+    packed_meta = (int(kind) & 0xff) | (max(0, min(0xffff, int(duration_ms))) << 8) | (yaw_byte << 24)
+    header = struct.pack('<II', token(arena), packed_meta)
+    body = struct.pack('<6f', *attacker_pos, *target_pos)
+    return b'\x13' + variable8(96, b'\x04TFS1CUTC' + header + b'\x06' + body)
+
+
 def target_ai_available(arena, account_id=None):
     if hasattr(arena, 'scenario_editor_allowed'):
         return arena.sandbox_enabled and arena.scenario_editor_allowed(account_id)
@@ -356,7 +369,7 @@ def receive(endpoint, addr, client, arena, body, now):
     except ValueError:
         return True
     sense = getattr(arena, 'battle_mode', None) == 'sense_leakage'
-    if sense and control.flags not in (0, USE_ABILITY, ITEM_TRIGGER):
+    if sense and not getattr(arena, 'sense_sandbox', False) and control.flags not in (0, USE_ABILITY, ITEM_TRIGGER):
         return True
     if control.flags == CHANGE_TANK:
         if control.token == token(arena):
@@ -424,8 +437,14 @@ class Control:
             return control
         if control.flags == TANK_STATS and not length and (control.shot >> 8) < len(TANK_STAT_NAMES) and (control.shot & 255) <= 100:
             return control
-        if control.flags == USE_ABILITY and not length and control.shot < 3:
-            return control
+        if control.flags == USE_ABILITY:
+            slot = control.shot & ABILITY_SLOT_MASK
+            if slot < 3:
+                if not length and control.shot == slot:
+                    return control
+                if (control.shot & ABILITY_CAMERA_FLAG and not (control.shot >> 31)
+                        and math.isfinite(length) and length <= 10000.):
+                    return control
         if control.flags == PRACTICE_MENU and not length and control.shot <= MENU_RETURN_FIRE:
             return control
         if control.flags == TARGET_AI and not length and control.shot < 2 * AI_APPLY_ALL:
@@ -447,6 +466,47 @@ class Control:
     def direction(self):
         length = math.hypot(self.x, self.y, self.z)
         return self.x/length, self.y/length, self.z/length
+
+    def ability_slot(self):
+        return self.shot & ABILITY_SLOT_MASK
+
+    def ability_camera_ray(self):
+        if not (self.flags == USE_ABILITY and self.shot & ABILITY_CAMERA_FLAG):
+            return None
+        u = (self.shot >> 3) & _ABILITY_OCT_MASK
+        v = (self.shot >> 17) & _ABILITY_OCT_MASK
+        ox = (u / _ABILITY_OCT_MASK) * 2. - 1.
+        oz = (v / _ABILITY_OCT_MASK) * 2. - 1.
+        dy = 1. - abs(ox) - abs(oz)
+        if dy < 0.:
+            ox, oz = ((1. - abs(oz)) * (1. if ox >= 0. else -1.),
+                      (1. - abs(ox)) * (1. if oz >= 0. else -1.))
+        norm = math.hypot(ox, dy, oz)
+        if norm <= 1e-9:
+            return None
+        return (self.x, self.y, self.z), (ox / norm, dy / norm, oz / norm)
+
+
+def pack_ability_camera(slot, origin, direction):
+    """Pack a USE_ABILITY slot and unit camera direction into (shot, origin)."""
+    if type(slot) is not int or not 0 <= slot < 3:
+        raise ValueError('Invalid ability slot')
+    ox_pos, oy_pos, oz_pos = origin
+    if not all(math.isfinite(v) for v in (ox_pos, oy_pos, oz_pos)) or math.hypot(ox_pos, oy_pos, oz_pos) > 10000.:
+        raise ValueError('Invalid camera origin')
+    dx, dy, dz = direction
+    norm = math.hypot(dx, dy, dz)
+    if not (math.isfinite(norm) and norm > 1e-6):
+        raise ValueError('Invalid camera direction')
+    dx, dy, dz = dx / norm, dy / norm, dz / norm
+    l1 = abs(dx) + abs(dy) + abs(dz)
+    ox, oz = dx / l1, dz / l1
+    if dy < 0.:
+        ox, oz = ((1. - abs(oz)) * (1. if ox >= 0. else -1.),
+                  (1. - abs(ox)) * (1. if oz >= 0. else -1.))
+    u = max(0, min(_ABILITY_OCT_MASK, int((ox * .5 + .5) * _ABILITY_OCT_MASK + .5)))
+    v = max(0, min(_ABILITY_OCT_MASK, int((oz * .5 + .5) * _ABILITY_OCT_MASK + .5)))
+    return slot | ABILITY_CAMERA_FLAG | (u << 3) | (v << 17), (float(ox_pos), float(oy_pos), float(oz_pos))
 
 
 @dataclass

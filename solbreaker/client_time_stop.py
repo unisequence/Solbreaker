@@ -1,10 +1,6 @@
 """HUD, clock art and local audio for a time branch."""
 from functools import lru_cache
-from io import BytesIO
-import math
 from pathlib import Path
-import struct
-import wave
 
 from . import dvpl
 from .connection import atomic_write
@@ -13,6 +9,8 @@ from .connection import atomic_write
 # (x, y, width, height) within the atlas, as required by DAVA sprite descriptors.
 _CLOCK_FRAMES = {'clock': (0, 0, 256, 320), 'hand': (266, 0, 28, 66)}
 _CLOCK_ATLAS = 'time-stop-clock.packed.webp'
+_ENTER_AUDIO = 'time-stop-enter.wav'
+_MERGE_AUDIO = 'time-stop-merge.wav'
 
 
 @lru_cache(maxsize=1)
@@ -27,28 +25,9 @@ def _clock_resources():
 
 @lru_cache(maxsize=2)
 def _effect(merge):
-    """Render a short two-tone cue with a soft attack and no clipping."""
-    rate = 22050
-    duration = .43 if merge else .30
-    phase = 0.
-    count = round(duration*rate)
-    samples = bytearray()
-    for i in range(count):
-        t = i/rate
-        position = t/duration
-        # Descent on entry, ascent on return, with a small separated clock tick.
-        frequency = 150.+220.*position if merge else 365.-230.*position
-        phase += math.tau*frequency/rate
-        envelope = min(1., t/.012)*(1.-position)**1.45
-        tick = max(0., t-(.10 if merge else .072))
-        accent = math.sin(math.tau*1100.*tick)*min(1., tick/.006)*math.exp(-37.*tick)
-        sample = .23*envelope*(math.sin(phase)+.21*math.sin(phase*2.01)) + .08*accent
-        samples += struct.pack('<h', round(32767*sample))
-    buffer = BytesIO()
-    with wave.open(buffer, 'wb') as writer:
-        writer.setparams((1, 2, rate, count, 'NONE', 'not compressed'))
-        writer.writeframes(samples)
-    return buffer.getvalue()
+    """Return the recorded mechanical-clock Time Stop cue (slowing on enter, winding back on merge)."""
+    name = _MERGE_AUDIO if merge else _ENTER_AUDIO
+    return (Path(__file__).with_name('assets') / name).read_bytes()
 
 
 def install(lab):

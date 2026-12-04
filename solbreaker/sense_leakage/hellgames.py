@@ -42,7 +42,7 @@ def mark_remaining(arena, owner, vehicle, at):
 
 
 def _target(ctx):
-    return ctx.arena._activate_uprising_targeted(ctx.vehicle, ctx.state, ctx.now, None)
+    return ctx.arena._activate_uprising_targeted(ctx.vehicle, ctx.state, ctx.now, None, aim_ray=ctx.aim_ray)
 
 
 def _branch_target(spec):

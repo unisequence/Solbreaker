@@ -189,7 +189,8 @@ class BattleTimeStop:
                         else Snapshot.capture_vehicle(arena, owner, time.monotonic()))
         except ValueError:
             return self._reject(account, 'snapshot_unavailable')
-        level = LEVELS[self._player_levels.get(account, self.rules.starting_level) - 1]
+        default_level = len(LEVELS) if getattr(arena, 'battle_mode', None) == 'sense_leakage' else self.rules.starting_level
+        level = LEVELS[self._player_levels.get(account, default_level) - 1]
         if clock is not None:
             staged = next(s for s in snapshot.consumables if s.spec == clock.spec)
             staged.activate(0.)
@@ -242,7 +243,8 @@ class BattleTimeStop:
                 if boss.supply_bonuses.pop(owner.entity_id, None) is not None:
                     arena.emit('supply_bonus', owner.entity_id, level=None)
         arena._lose_target(owner.entity_id)
-        if arena.team_spotting:
+        from .recon_snapshot import uses_team_spotting_snapshots
+        if uses_team_spotting_snapshots(arena):
             self.markers = tuple(sorted(tank.identity.ident for tank in snapshot.tanks
                 if tank.alive and tank.team != owner.team and tank.visible))
         if arena.recon is not None:
@@ -306,7 +308,7 @@ class BattleTimeStop:
             self.next_action += 1
             self.actions.append((self.next_action, name, args))
 
-    def request_ability(self, ident=None, extra=b''):
+    def request_ability(self, ident=None, extra=b'', *, aim_ray=None):
         if (self.snapshot is None or self.finishing or self.retiring
                 or any(name == 'ability' and (ident is None or args[0] == ident)
                        for _, name, args in self.actions)):
@@ -314,7 +316,7 @@ class BattleTimeStop:
         loadouts = getattr(self.arena, 'sense_abilities', None)
         if loadouts and ident in loadouts.by_id and loadouts.by_id[ident].in_branch:
             if any(s.spec.ident == ident for s in self.snapshot.consumables):
-                self._queue_action('ability', (ident,))
+                self._queue_action('ability', (ident, aim_ray) if aim_ray is not None else (ident,))
                 return True
             return False
         installed = tuple(slot.spec.ident for slot in self.snapshot.consumables
@@ -330,6 +332,11 @@ class BattleTimeStop:
                 except ValueError:
                     return
                 self._queue_action('ability', (ident, view))
+            elif aim_ray is not None and ident in big_boss.GRAVITON_INPUT_IDS:
+                origin, direction = aim_ray
+                reach = self.snapshot.aim_range
+                target = tuple(a + b * reach for a, b in zip(origin, direction))
+                self._queue_action('ability', (ident, (tuple(origin), target)))
             else:
                 self._queue_action('ability', (ident,))
             return True

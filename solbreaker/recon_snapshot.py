@@ -56,6 +56,12 @@ def build_recon_snapshot(state, roster, observer_id, *, battle_id, sequence, now
     return ReconSnapshot(battle_id, sequence, lamp, markers)
 
 
+def uses_team_spotting_snapshots(arena):
+    """True when the arena publishes team-scoped enemy visibility snapshots."""
+    return bool(getattr(arena, 'team_spotting', False)
+                or getattr(arena, 'sense_match', None) is not None)
+
+
 def build_team_spotting_snapshot(arena, observer_id, *, battle_id, sequence):
     """Send the enemy markers visible to this observer's team."""
     from .mad_games import concealed

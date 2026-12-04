@@ -19,7 +19,7 @@ from .mesh_files import MeshFiles
 
 LOG = logging.getLogger(__name__)
 # Bump for changes to scene filtering, geometry, destruction IDs or mesh export.
-FORMAT = 6
+FORMAT = 7
 DEFAULT_BYTES = 1024 << 20
 KEY = re.compile(r'[0-9a-f]{64}')
 OBJ = re.compile(r'[0-9a-f]{64}\.obj')

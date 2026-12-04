@@ -63,19 +63,26 @@ jobs:
       - name: Build Windows physics libraries from the same sources
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix clang lld llvm
           rustup target add --toolchain 1.85.0 x86_64-pc-windows-gnu
           export CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target"
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix
           export RUSTFLAGS="-C link-arg=-static-libgcc"
           cargo +1.85.0 build --release --locked --jobs 2 --target x86_64-pc-windows-gnu \
             --manifest-path solbreaker/native/physics_core/Cargo.toml
-          dll="$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/solbreaker_physics_core.dll"
-          objdump -p "$dll" > "$RUNNER_TEMP/windows-imports.txt"
-          if grep -Ei 'DLL Name: (libgcc|libwinpthread|libstdc\+\+)' "$RUNNER_TEMP/windows-imports.txt"; then
-            exit 1
-          fi
-          cp "$dll" "$RUNNER_TEMP/solbreaker_physics_core.dll"
+          cargo +1.85.0 build --release --locked --jobs 2 --target x86_64-pc-windows-gnu \
+            --manifest-path solbreaker/native/armor_query/Cargo.toml
+          for dll in \
+            "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/solbreaker_physics_core.dll" \
+            "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/tfs_armor_query.dll"; do
+            objdump -p "$dll" > "$RUNNER_TEMP/windows-imports.txt"
+            if grep -Ei 'DLL Name: (libgcc|libwinpthread|libstdc\+\+)' "$RUNNER_TEMP/windows-imports.txt"; then
+              exit 1
+            fi
+          done
+          cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/solbreaker_physics_core.dll" "$RUNNER_TEMP/solbreaker_physics_core.dll"
+          cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/tfs_armor_query.dll" "$RUNNER_TEMP/tfs_armor_query.dll"
+          python -m solbreaker.client_dll --out "$RUNNER_TEMP/d3d11.dll"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-contact
@@ -87,7 +94,9 @@ jobs:
             --linux-contact "$RUNNER_TEMP/linux-contact/_contact_queries.abi3.so" \
             --linux-native solbreaker/native \
             --windows-physics "$RUNNER_TEMP/solbreaker_physics_core.dll" \
-            --windows-contact "$RUNNER_TEMP/windows-contact/_contact_queries.pyd"
+            --windows-armor "$RUNNER_TEMP/tfs_armor_query.dll" \
+            --windows-contact "$RUNNER_TEMP/windows-contact/_contact_queries.pyd" \
+            --client-dll "$RUNNER_TEMP/d3d11.dll"
       - name: Test the extracted Linux server bundle
         working-directory: ${{ runner.temp }}
         run: |

@@ -773,6 +773,7 @@ class TimelineSimulation:
         self.consumables = {slot.spec.ident: copy(slot) for slot in snapshot.consumables}
         self.branch_actions = BRANCH_ACTIONS if TIME_STOP.ident in self.consumables else {}
         self.current_ability_action = None
+        self.current_ability_ray = None
         self.ability_marks = {}
         self.hellgames_marks = {t.identity: t.hunter_mark_remaining for t in self.tanks.values()
                                 if t.hunter_mark_remaining}
@@ -904,14 +905,57 @@ class TimelineSimulation:
             self._aim_at_lock()
         return self.gun.target_ray(pose.position, rotation)
 
+    def _camera_ability_ray(self):
+        ray = self.current_ability_ray
+        if ray is None:
+            return None
+        origin, direction = ray
+        if (len(origin) != 3 or len(direction) != 3
+                or not all(math.isfinite(v) for v in (*origin, *direction))):
+            return None
+        norm = math.hypot(*direction)
+        if norm <= 1e-6 or math.dist(origin, self.pose.position) > 60.:
+            return None
+        return tuple(origin), tuple(v / norm for v in direction)
+
     def target_ahead(self, distance=None):
-        origin, direction = self._ability_ray()
-        body, _, _ = self.world.shot_path(
-            origin, direction, self.aim_range if distance is None else distance,
+        camera_ray = self._camera_ability_ray()
+        origin, direction = camera_ray if camera_ray is not None else self._ability_ray()
+        reach = self.aim_range if distance is None else (
+            distance + math.dist(origin, self.pose.position) if camera_ray is not None else distance)
+        body, point, _ = self.world.shot_path(
+            origin, direction, reach,
             ignore_entity=self.entity, ignore_entities=self.hidden_targets)
         entity = next((i for i, candidate in self.world.bodies.items() if body == candidate), None)
         target = self.tanks.get(entity)
-        return target if self._enemy(target) and target.attached else None
+        if self._enemy(target) and target.attached:
+            if distance is None or camera_ray is None or math.dist(self.pose.position, point) <= distance:
+                return target
+        if camera_ray is None:
+            return None
+        max_distance = self.aim_range if distance is None else distance
+        best = None
+        best_cos = math.cos(math.radians(2.0))
+        for candidate in self.tanks.values():
+            if not (self._enemy(candidate) and candidate.attached):
+                continue
+            pos = candidate.body.pose.position
+            center = (pos[0], pos[1] + 1.2, pos[2])
+            if math.dist(self.pose.position, center) > max_distance:
+                continue
+            offset = tuple(c - o for c, o in zip(center, origin))
+            ray_dist = math.hypot(*offset)
+            if ray_dist <= 1e-3:
+                continue
+            cos_angle = sum(o * d for o, d in zip(offset, direction)) / ray_dist
+            if cos_angle < best_cos:
+                continue
+            hit_body, _, _ = self.world.static_segment(origin, center)
+            if hit_body is not None:
+                continue
+            best_cos = cos_angle
+            best = candidate
+        return best
 
     def queue_ability_effect(self, target, effect_name, data):
         identity = target if isinstance(target, Entity) else target.identity
@@ -1124,11 +1168,13 @@ class TimelineSimulation:
             if slot.state_at(self.time).state != READY or not self.ledger.charge(action, 0):
                 return False
             self.current_ability_action = action
+            self.current_ability_ray = view
             try:
                 if not self.branch_actions[ident](self):
                     return False
             finally:
                 self.current_ability_action = None
+                self.current_ability_ray = None
             slot.activate(self.time)
             slot.ready_at = self.time + (slot.ready_at - self.time) / self.level.cooldown_multiplier
             self._refresh_berserk()

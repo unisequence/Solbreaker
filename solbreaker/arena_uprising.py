@@ -157,20 +157,18 @@ class _ArenaUprisingMixin:
                 self._crew_changed(tank, person, 0 if injured else 19, now)
         self._consumables(tank, now)
 
-    def _activate_uprising_targeted(self, vehicle, state, now, requested):
-        ray = self._ability_ray(vehicle)
-        entity, point = self.aim_hit(vehicle, ray=ray)
+    def _activate_uprising_targeted(self, vehicle, state, now, requested, *, aim_ray=None):
+        entity, point, ray = self._targeted_ability_hit(
+            vehicle, requested, aim_ray=aim_ray, play_dead_now=now)
         target = self.vehicles.get(entity)
-        if (target is None or target.entity_id in self.practice_slots
-                or not target.alive or target.team == vehicle.team
-                or not self._player_attached(target) or mad_games.concealed(target, vehicle.team)
-                or requested not in (None, entity) or uprising.active(target, uprising.PLAY_DEAD, now)):
+        if target is None:
             return False
         if state.spec is uprising.TORNADO:
             return self._activate_uprising_tornado(vehicle, state, target, now)
         curse = state.spec is uprising.CURSE
         effects = self.hell_effects
-        if curse and math.dist(ray[0], point) > uprising.CURSE_RANGE:
+        range_origin = vehicle.pose.position if aim_ray is not None or requested is not None else ray[0]
+        if curse and math.dist(range_origin, point) > uprising.CURSE_RANGE:
             return False
         effect = effects.curses.get(entity) if curse else effects.mark_for(entity, vehicle.team)
         if effect and now < effect.end:

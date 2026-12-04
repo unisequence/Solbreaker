@@ -46,13 +46,17 @@ def source_name(name):
             or ':' in name or '..' in path.parts
             or (name not in FILES + OPTIONAL and path.parts[0] not in FOLDERS)):
         raise ValueError('Invalid release input path: '+name)
-    if path.name.lower().startswith('.env') or path.suffix.lower() in FORBIDDEN_SUFFIXES:
+    sense_bundle = (len(path.parts) == 3 and path.parts[:2] == ('solbreaker', 'assets')
+                    and path.name.startswith('sense-') and path.suffix == '.zip')
+    if path.name.lower().startswith('.env') or (path.suffix.lower() in FORBIDDEN_SUFFIXES and not sense_bundle):
         raise ValueError('Forbidden release input: '+name)
     return name
 
 
 def build_artifact(name):
     path = PurePosixPath(name)
+    if path.parts == ('solbreaker', 'native', 'client_dll', 'd3d11.dll'):
+        return True
     if len(path.parts) == 4 and path.parts[:2] == ('solbreaker', 'native') and path.parts[2] in SOURCE_CRATES:
         if path.parts[2] == 'physics_core':
             return path.name in ('libsolbreaker_physics_core.so', 'solbreaker_physics_core.dll')
@@ -132,13 +136,13 @@ def validate_contents(payloads):
 
 def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=None,
             linux_native=None, server_only=False, windows_physics=None,
-            linux_contact=None,
-            windows_contact=None, depot_bundle=None):
+            windows_armor=None, linux_contact=None,
+            windows_contact=None, client_dll=None, depot_bundle=None):
     if bool(windows_native) != bool(windows_wheel):
         raise ValueError('Provide both the Windows DLL directory and the Python 3.12 Bullet wheel')
     if windows_runtime and not windows_native:
         raise ValueError('Portable runtime requires the accepted Windows native inputs')
-    if (windows_physics or windows_contact) and not windows_native:
+    if (windows_physics or windows_armor or windows_contact) and not windows_native:
         raise ValueError('Rebuilt Windows libraries require the remaining pinned Windows inputs')
     if linux_native and (windows_native or not server_only):
         raise ValueError('Linux libraries are only supported in a dedicated Linux package')
@@ -168,7 +172,8 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
         expected = json.loads(payloads['requirements/native-artifacts.json'])['sha256']
         binaries = {'solbreaker/native/'+crate+'/'+filename:
                     Path(windows_native)/filename for crate, filename in WINDOWS_LIBRARIES.items()
-                    if crate != 'physics_core' or windows_physics is None}
+                    if (crate != 'physics_core' or windows_physics is None)
+                    and (crate != 'armor_query' or windows_armor is None)}
         # Older accepted native sets retain the Python contact-query fallback.
         contact = Path(windows_native)/'_contact_queries.pyd'
         if windows_contact is None and contact.exists():
@@ -188,6 +193,7 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
                 raise ValueError('Native package input differs from accepted SHA-256: '+path.name)
             payloads[name] = content
         rebuilt = {'solbreaker/native/physics_core/solbreaker_physics_core.dll': windows_physics,
+                   'solbreaker/native/armor_query/tfs_armor_query.dll': windows_armor,
                    'solbreaker/_contact_queries.pyd': windows_contact}
         for name, path in rebuilt.items():
             if path is None:
@@ -202,6 +208,13 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
     if windows_runtime:
         from tools.windows_bundle import payloads as runtime_payloads
         payloads.update(runtime_payloads(windows_runtime, payloads, read_input, server_only=server_only))
+    if client_dll is not None and not server_only:
+        content = read_input(Path(client_dll))
+        offset = int.from_bytes(content[60:64], 'little')
+        if content[:2] != b'MZ' or content[offset:offset+6] != b'PE\0\0\x4c\x01':
+            raise ValueError('Expected a Win32 x86 client DLL: solbreaker/native/client_dll/d3d11.dll')
+        validate_contents({GAME_CATALOG: payloads[GAME_CATALOG], 'solbreaker/native/client_dll/d3d11.dll': content})
+        payloads['solbreaker/native/client_dll/d3d11.dll'] = content
     if depot_bundle is not None:
         binary = 'DepotDownloader.exe' if windows_native else 'DepotDownloader'
         if server_only or set(depot_bundle) != DEPOT_NOTICES | {binary}:

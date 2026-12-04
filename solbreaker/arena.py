@@ -114,6 +114,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.proving_ground = (proving_ground_rules.ProvingGround() if not shared_sense
                                and getattr(map_spec, 'key', None) == proving_ground_rules.MAP_KEY else None)
         sandbox_enabled = (sandbox_enabled or self.proving_ground is not None) and not self.sense_lobby
+        self.sense_sandbox = bool(sandbox_enabled and sense_mode)
         self.sandbox_enabled = sandbox_enabled or sense_mode
         self._sandbox_inputs = {}
         self._sandbox_flights = {}
@@ -212,7 +213,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 or not scenario_editor_accounts and not shared_sense
                 or not set(scenario_editor_accounts) <= set(account_ids)):
             raise ValueError('Invalid scenario editor accounts')
-        self.scenario_editor = sandbox_enabled and not shared_sense
+        self.scenario_editor = sandbox_enabled and not self.sense_lobby
         self.scenario_editor_accounts = frozenset(scenario_editor_accounts) if self.scenario_editor else frozenset()
         self.range_abilities = proving_ground_rules.ABILITIES if self.proving_ground and solo else ()
         self.practice_clock_repeats = self.practice and not self.proving_ground and settings.minutes is None
@@ -426,7 +427,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 ai = TrainingBot(own.entity_id, bot_difficulty, vehicle_class=vehicle_class(bot_game, own.definition))
                 self.training_bots[own.entity_id] = ai
                 self.training_bot = self.training_bot or ai
-            if self.sandbox_enabled and not sense_mode:
+            if self.sandbox_enabled and (not sense_mode or self.sense_sandbox):
                 own.sandbox_preset = tuple(account.get('sandbox_preset', ()))
             controller = getattr(own.definition, 'armor_states_controller', None)
             if controller is not None:
@@ -555,7 +556,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         if self.training_bot is None:
                             self.training_bot = ai
                     target.definition = definition
-                    if self.sandbox_enabled and self.bot_roster and not sense_mode:
+                    if self.sandbox_enabled and self.bot_roster and (not sense_mode or self.sense_sandbox):
                         target.sandbox_preset = self.bot_roster[index].sandbox_preset
                     if own is not None and definition == own.definition:
                         target.movable_armor_state = own.movable_armor_state
@@ -1193,7 +1194,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                       person=spec.holder,index=spec.index,roles=spec.roles,material=spec.material,
                       extra=spec.extra_health_index,mesh=contact.mesh,point=contact.point,
                       distance=contact.distance,path=path,source_classification=source,at=event.at)
-            self._crew_changed(target, person, 0, event.at)
+            self._crew_changed(target, person, 4, event.at)
             return True
         return spec.continue_trace_if_no_hit is True
 
@@ -1220,7 +1221,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.emit('module_hit',contact.shooter,contact.target,shot=contact.shot,
                   part=contact.hit.part,damage=applied,health=gun.health,at=at)
         if before != (gun.critical,gun.destroyed):
-            self._module_changed(target,_GUN_EXTRA,1 if gun.destroyed else 0,at)
+            self._module_changed(target,_GUN_EXTRA,5 if gun.destroyed else 4,at)
         return applied > 0
 
     def _internal_candidate(self, event):
@@ -1331,7 +1332,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                       part=contact.mesh,damage=applied,health=module.health,point=contact.point,
                       path=path,source_classification=source,at=event.at)
             if before != (module.critical,module.destroyed):
-                self._module_changed(target,extra,1 if module.destroyed and module is not fuel else 0,event.at)
+                self._module_changed(target,extra,5 if module.destroyed and module is not fuel else 4,event.at)
             if module is fuel and module.destroyed and not before[1]:
                 # LOCAL: only a fresh transition to zero ignites. Further hits
                 # on this destroyed tank cannot reignite until it is repaired.
@@ -1357,7 +1358,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _can_ignite(self, vehicle):
         fire = self.fires.get(vehicle.entity_id)
-        return (vehicle.alive and fire is not None and not fire.active
+        return (vehicle.alive and not vehicle.sandbox_god_mode and fire is not None and not fire.active
                 and vehicle.entity_id not in self.pending_ignitions)
 
     def _queue_ignition(self, vehicle, source, at, cause):
@@ -1452,7 +1453,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         self.emit('module_hit', fire.source, vehicle.entity_id, part='ammo',
                                   damage=applied, health=rack.health, cause='fire', at=tick.at)
                         if before != (rack.critical, rack.destroyed):
-                            self._module_changed(vehicle, _AMMO_RACK_EXTRA, 1 if rack.destroyed else 0, tick.at)
+                            self._module_changed(vehicle, _AMMO_RACK_EXTRA, 7 if rack.destroyed else 6, tick.at)
                         if rack.destroyed:
                             self.emit('ammo_rack_detonated', fire.source, vehicle.entity_id,
                                       cause='fire', at=tick.at)
@@ -1511,7 +1512,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.emit('module_hit',contact.shooter,contact.target,shot=contact.shot,
                   part=contact.hit.part,damage=applied,health=state.health,at=at)
         if before != (state.broken,state.critical) or state.broken and applied > 0:
-            self._module_changed(target, contact.hit.part, 1 if state.broken else 0, at,
+            self._module_changed(target, contact.hit.part, 5 if state.broken else 4, at,
                                  track_just_broke=state.broken and not before[0])
         return applied > 0
 
@@ -2119,15 +2120,24 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         player = self.players.get(account_id)
         timeline = getattr(self, 'time_stop', None)
         if self.sense_abilities is not None:
-            if (player and player.attached and player.loaded and account_id not in self.autopilot_accounts
-                    and self.started and not self.finished_at and control.token == sandbox.token(self)
-                    and control.flags in (sandbox.USE_ABILITY, sandbox.ITEM_TRIGGER)):
-                vehicle = self.vehicle_for(account_id)
-                if control.flags == sandbox.ITEM_TRIGGER:
-                    self.sense_equipment.fire(self, vehicle, self.simulation_time)
-                else:
-                    self.sense_abilities.activate(self, vehicle, control.shot, self.simulation_time)
-            return
+            if control.flags in (sandbox.USE_ABILITY, sandbox.ITEM_TRIGGER):
+                if (player and player.attached and player.loaded and account_id not in self.autopilot_accounts
+                        and self.started and not self.finished_at and control.token == sandbox.token(self)):
+                    vehicle = self.vehicle_for(account_id)
+                    if control.flags == sandbox.ITEM_TRIGGER:
+                        if control.shot == 0 and self.sense_equipment.equipped(vehicle) is not None:
+                            self.sense_equipment.fire(self, vehicle, self.simulation_time)
+                            return
+                        if not self.sense_sandbox:
+                            return
+                    else:
+                        self.sense_abilities.activate(self, vehicle, control.ability_slot(),
+                                                      self.simulation_time, aim_ray=control.ability_camera_ray())
+                        return
+                elif not self.sense_sandbox or control.flags == sandbox.USE_ABILITY:
+                    return
+            elif not self.sense_sandbox:
+                return
         if control.flags == sandbox.TIME_STOP:
             if timeline and control.token == sandbox.token(self) and player is not None:
                 timeline.toggle(account_id)
@@ -2174,12 +2184,16 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         if control.flags == sandbox.USE_ABILITY:
             vehicle = self.vehicle_for(account_id)
-            if (control.shot == 0 and self.big_boss is not None
+            slot = control.ability_slot()
+            aim_ray = control.ability_camera_ray()
+            extra_kwargs = {'aim_ray': aim_ray} if aim_ray is not None else {}
+            if (slot == 0 and self.big_boss is not None
                     and self.big_boss.roles.get(vehicle.entity_id) == big_boss.SUPPLIER):
                 spec = big_boss.ROLE_ACTIVE[big_boss.SUPPLIER][self.big_boss.levels[vehicle.entity_id]]
-                self.use_consumable(account_id, spec.ident, now=self.simulation_time)
-            elif 0 <= control.shot < len(self.range_abilities):
-                self.use_consumable(account_id, self.range_abilities[control.shot].ident, now=self.simulation_time)
+                self.use_consumable(account_id, spec.ident, now=self.simulation_time, **extra_kwargs)
+            elif 0 <= slot < len(self.range_abilities):
+                self.use_consumable(account_id, self.range_abilities[slot].ident,
+                                    now=self.simulation_time, **extra_kwargs)
             return
         if control.flags == sandbox.TOGGLE_MAP_BORDER:
             if self.sandbox_enabled and self.world is not None:
@@ -2190,7 +2204,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._sandbox_inputs[account_id] = (self.simulation_time, control)
             if vehicle.sandbox_reload_override is None:
                 self._set_fast_reload(vehicle, bool(control.flags & sandbox.FAST_RELOAD))
+            was_god = vehicle.sandbox_god_mode
             vehicle.sandbox_god_mode = bool(control.flags & sandbox.GOD_MODE)
+            if vehicle.sandbox_god_mode and not was_god:
+                self._stop_fire(vehicle, self.simulation_time, 'extinguished')
+                self._repair_tracks(vehicle, self.simulation_time)
+                self._heal_crew(vehicle, self.simulation_time)
+                if vehicle.health < vehicle.max_health:
+                    vehicle.health = vehicle.max_health
+                    self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
             if control.flags & sandbox.RESTORE_HP and vehicle.health < vehicle.max_health:
                 vehicle.health = vehicle.max_health
                 self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
@@ -2364,6 +2386,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                           'piercings_received', 'distance', 'capture_points', 'defense_points'):
                 setattr(restored, field, getattr(previous, field))
         restored.consumable_clock = self.simulation_time
+        self.pending_ignitions.pop(entity, None)
+        self.announced_fires.discard(entity)
+        self.fire_hp_carry.pop(entity, None)
+        self.fire_tick_indices.pop(entity, None)
         self._configure_battle_vehicle(restored, self.world.assets_for(entity))
         if restored.sandbox_stats:
             self._update_sandbox_health(restored)
@@ -2700,7 +2726,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _ability_ray(self, vehicle):
         pose = vehicle.pose
-        rotation = self.world._dynamic_rotation(vehicle.entity_id) if self.world is not None else None
+        dyn_rot = getattr(self.world, '_dynamic_rotation', None) if self.world is not None else None
+        rotation = dyn_rot(vehicle.entity_id) if callable(dyn_rot) else None
         if rotation is None:
             rotation = matrix(pose.yaw, pose.pitch, pose.roll)
         point = None
@@ -2711,6 +2738,93 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 offset = matrix(p.yaw, p.pitch, p.roll) @ vehicle.autoaim_offset
                 point = tuple(a + b for a, b in zip(p.position, offset))
         return vehicle.gun.target_ray(pose.position, rotation, point)
+
+    def _camera_ability_ray(self, vehicle, aim_ray):
+        if aim_ray is None:
+            return self._ability_ray(vehicle)
+        origin, direction = aim_ray
+        if (len(origin) != 3 or len(direction) != 3
+                or not all(math.isfinite(v) for v in (*origin, *direction))):
+            return self._ability_ray(vehicle)
+        norm = math.hypot(*direction)
+        if norm <= 1e-6 or math.dist(origin, vehicle.pose.position) > 60.:
+            return self._ability_ray(vehicle)
+        return tuple(origin), tuple(v / norm for v in direction)
+
+    def _camera_graviton_view(self, vehicle, aim_ray):
+        if aim_ray is None:
+            return None
+        origin, direction = self._camera_ability_ray(vehicle, aim_ray)
+        shell = self.shell_for(vehicle)
+        distance = shell.max_distance if shell is not None else 720.
+        return origin, tuple(a + b * distance for a, b in zip(origin, direction))
+
+    def _valid_ability_target(self, vehicle, target, *, play_dead_now=None):
+        return (target is not None and target.entity_id not in self.practice_slots
+                and target.alive and target.team != vehicle.team
+                and self._player_attached(target) and not mad_games.concealed(target, vehicle.team)
+                and (play_dead_now is None or not uprising.active(target, uprising.PLAY_DEAD, play_dead_now)))
+
+    def _targeted_ability_hit(self, vehicle, requested=None, *, aim_ray=None, play_dead_now=None):
+        ray = self._camera_ability_ray(vehicle, aim_ray)
+        entity, point = self.aim_hit(vehicle, ray=ray)
+        if requested is not None:
+            target = self.vehicles.get(requested)
+            if not self._valid_ability_target(vehicle, target, play_dead_now=play_dead_now):
+                return None, None, ray
+            if entity == requested and point is not None:
+                return requested, point, ray
+            return requested, target.pose.position, ray
+        target = self.vehicles.get(entity)
+        if self._valid_ability_target(vehicle, target, play_dead_now=play_dead_now):
+            return entity, point, ray
+        if aim_ray is not None:
+            origin, direction = ray
+            shell = self.shell_for(vehicle)
+            max_distance = shell.max_distance if shell is not None else 720.
+            best = None
+            best_cos = math.cos(math.radians(6.0))
+            for candidate in self.vehicles.values():
+                if not self._valid_ability_target(vehicle, candidate, play_dead_now=play_dead_now):
+                    continue
+                px, py, pz = candidate.pose.position
+                best_point = None
+                cand_cos = best_cos
+                for lift in (1.2, 2.1, 0.6):
+                    probe = (px, py + lift, pz)
+                    offset = tuple(c - o for c, o in zip(probe, origin))
+                    distance = math.hypot(*offset)
+                    if not (1e-3 < distance <= max_distance):
+                        continue
+                    cos_angle = sum(o * d for o, d in zip(offset, direction)) / distance
+                    if cos_angle <= cand_cos:
+                        continue
+                    if self.world is not None:
+                        hit_body, _, _ = self.world.static_segment(origin, probe)
+                        if hit_body is not None:
+                            continue
+                    cand_cos = cos_angle
+                    best_point = probe
+                if best_point is not None:
+                    best_cos = cand_cos
+                    best = (candidate.entity_id, best_point)
+            if best is not None:
+                return best[0], best[1], ray
+            gun_ray = self._ability_ray(vehicle)
+            # Only fall back to the gun ray when camera and gun are roughly aligned
+            # (normal arcade view offset), never during free-look away from the gun.
+            if sum(a * b for a, b in zip(direction, gun_ray[1])) > math.cos(math.radians(15.0)):
+                gun_entity, gun_point = self.aim_hit(vehicle, ray=gun_ray)
+                gun_target = self.vehicles.get(gun_entity)
+                if self._valid_ability_target(vehicle, gun_target, play_dead_now=play_dead_now):
+                    return gun_entity, gun_point, gun_ray
+            if (locked := self.vehicles.get(vehicle.autoaim_target)) is not None:
+                if self._valid_ability_target(vehicle, locked, play_dead_now=play_dead_now):
+                    px, py, pz = locked.pose.position
+                    probe = (px, py + 1.2, pz)
+                    if self.world is None or self.world.static_segment(origin, probe)[0] is None:
+                        return locked.entity_id, probe, ray
+        return None, None, ray
 
     def shell_for(self, vehicle):
         if vehicle.definition:
@@ -2794,7 +2908,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                             for entity,target in self.vehicles.items()
                             if target.movable_armor_state is not None}
             concealed = ({entity for entity, target in self.vehicles.items()
-                          if mad_games.concealed(target, vehicle.team)} if self.team_spotting else ())
+                          if mad_games.concealed(target, vehicle.team)}
+                         if self.team_spotting or self.sense_match is not None else ())
             if self.proving_ground:
                 concealed = set(concealed) | {entity for entity, other in self.vehicles.items()
                                                if not self.proving_ground.can_hit(vehicle, other)}
@@ -3179,7 +3294,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         return bool(self._has_damaged_modules(vehicle) or self.injured_crew(vehicle)
                     or self.state_modifiers(vehicle))
 
-    def use_consumable(self, account_id, ident, extra=b'', now=None):
+    def use_consumable(self, account_id, ident, extra=b'', now=None, *, aim_ray=None):
         if self.sense_lobby:
             return False
         self.step(time.monotonic() if now is None else now)
@@ -3198,7 +3313,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             reason = 'Vehicle cannot use consumables now'
         elif self.sense_abilities and state and state.spec in self.sense_abilities.specs(vehicle):
             assigned = self.sense_abilities.specs(vehicle)
-            return self.sense_abilities.activate(self, vehicle, assigned.index(state.spec), now)
+            return self.sense_abilities.activate(self, vehicle, assigned.index(state.spec), now, aim_ray=aim_ray)
         elif (type(ident) is not int or state is None or extra and not (
                 role_input and ident in big_boss.GRAVITON_INPUT_IDS
                 or state.spec is mad_games.IRRADIATOR and len(extra) == 4
@@ -3229,7 +3344,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return self._activate_mad_dash(vehicle, state, now)
         if state.spec is mad_games.IRRADIATOR:
             requested = int.from_bytes(extra, 'little') if extra else None
-            return self._activate_mad_irradiator(vehicle, state, now, requested)
+            return self._activate_mad_irradiator(vehicle, state, now, requested, aim_ray=aim_ray)
         if state.spec is uprising.TIME_JUMP:
             return self._activate_uprising_time_jump(vehicle, state, now)
         if state.spec is uprising.PLAY_DEAD:
@@ -3241,7 +3356,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self.emit('consumable_rejected', vehicle.entity_id, ident=ident,
                           reason='Invalid Uprising ability target', at=now)
                 return False
-            return self._activate_uprising_targeted(vehicle, state, now, requested)
+            return self._activate_uprising_targeted(vehicle, state, now, requested, aim_ray=aim_ray)
         if state.spec is big_boss.BLAST_WAVE:
             return self._boss_blast(vehicle)
         if state.spec in big_boss.ACTIVE_SPECS:
@@ -3252,6 +3367,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 except ValueError as error:
                     self.emit('consumable_rejected', vehicle.entity_id, ident=ident, reason=str(error), at=now)
                     return False
+                if view is None and aim_ray is not None:
+                    view = self._camera_graviton_view(vehicle, aim_ray)
             return self._activate_boss_role_ability(vehicle, state, now, view)
         if not self._activate_consumable(vehicle, state, now):
             self.emit('consumable_rejected', vehicle.entity_id, ident=ident,
@@ -3549,7 +3666,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 continue
             status = state._status(now)
             previous = vehicle.consumable_status.get(state.spec.ident)
-            if (self.sense_match and (state.spec is uprising.BERSERK or state.spec in mad_games.SENSE_BOOST_FX)
+            if (self.sense_match
+                    and (state.spec in (mad_games.REFLECTOR, uprising.BERSERK) or state.spec in mad_games.SENSE_BOOST_FX)
                     and (previous == ACTIVE) != (status == ACTIVE)):
                 self.emit('sense_timed_ability_fx', vehicle.entity_id, compact_id=state.spec.compact_id,
                           active=status == ACTIVE, skip_owner=phased)
@@ -4126,6 +4244,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         """True clamped HP damage, shared death/stats, no invented impact RPC."""
         if not target.alive or target.entity_id in self._suspended_entities():
             return 0
+        if target.sandbox_god_mode and not manual_respawn:
+            return 0
         if kinetic and self.boss_effects is not None:
             amount = int(amount * self._boss_damage_factor(target) + .5)
         shooter = self.vehicles[source] if source is not None else None
@@ -4335,7 +4455,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         for impact in impacts:
             vehicle = self.vehicles.get(impact['entity'])
-            if vehicle is None or not vehicle.alive or self._protected_jump_contact(vehicle.entity_id):
+            if (vehicle is None or not vehicle.alive or vehicle.sandbox_god_mode
+                    or self._protected_jump_contact(vehicle.entity_id)):
                 continue
             part = impact['track']
             track = vehicle.tracks.get(part)
@@ -4370,7 +4491,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self.emit('module_hit',0,vehicle.entity_id,shot=0,part=part,
                           damage=applied,health=track.health,at=at,cause='fall')
             if before != (track.broken,track.critical) or track.broken and applied:
-                self._module_changed(vehicle, part, 1 if track.broken else 0, at,
+                self._module_changed(vehicle, part, 15 if track.broken else 14, at,
                                      track_just_broke=track.broken and not before[0])
 
     def _protected_jump_contact(self, entity):
@@ -4737,7 +4858,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         flags = (self._active_control_flags(vehicle, now)
                  if controlled or not ground_mode else 0)
         pull = (self.boss_effects.pull(vehicle.team, vehicle.pose.position,
-                                  getattr(vehicle.definition, 'mass', big_boss.BLAST_REFERENCE_MASS))
+                                  getattr(vehicle.definition, 'mass', big_boss.BLAST_REFERENCE_MASS),
+                                  now=now)
                 if self.boss_effects is not None and self.boss_effects.traps and vehicle.alive and self.world
                 else None)
         if pull is not None:
@@ -4836,9 +4958,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             turn_rate = ((assets.rotation_speed if assets else math.radians(35))
                          *vehicle.effective_hull_rotation_factor*mobility.turn_factor)
             if pull is not None:
-                target = math.copysign(min(abs(target)*big_boss.TRAP_DRIVE_SPEED_FACTOR,
+                pull_speed = math.hypot(*pull)
+                intensity = 1. if pull_speed < 1e-6 else min(1., pull_speed / 5.)
+                capped = math.copysign(min(abs(target)*big_boss.TRAP_DRIVE_SPEED_FACTOR,
                                            big_boss.TRAP_DRIVE_SPEED_CAP), target)
-                turn_rate *= big_boss.TRAP_TURN_FACTOR
+                target = target + (capped - target) * intensity
+                turn_rate *= 1. + (big_boss.TRAP_TURN_FACTOR - 1.) * intensity
             # A complete native definition uses the bounded local P/v drivetrain.
             # Braking now has a separate guarded force/mass approximation; neither
             # branch changes gravity or collision response.
@@ -5367,6 +5492,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._advance_supremacy(now)
         if self.sense_equipment is not None:
             self.sense_equipment.tick(self, now)
+        if getattr(self, '_fish_beatdowns', None):
+            from .sense_leakage import fish as sense_fish
+            sense_fish.advance_beatdowns(self, now)
         if self.sense_media is not None and not self.finished_at:
             self.sense_media.tick(self, now)
             if self.sense_media_demo is not None and self.started:

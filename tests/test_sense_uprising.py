@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -130,6 +131,79 @@ class HellgamesTests(TestCase):
         self.assertTrue(a.sense_abilities.apply_branch_effect(a, owner, target, effect, 4.))
         self.assertFalse(a.sense_abilities.apply_branch_effect(a, owner, target, effect, 5.))
         self.assertEqual(a.hell_effects.mark_damage_factor(owner, target, 6.), up.MARK_DAMAGE)
+
+    def test_camera_reticle_targeting_works_in_free_look_and_honors_walls(self):
+        from solbreaker import big_boss, sandbox
+
+        a, owner, target, third = self.arena, self.owner, self.target, self.third
+        owner.pose = Pose((0., 0., 0.), 0.)
+        # Gun barrel points backward (-Z), while camera Free Look aims forward (+Z) at target.
+        owner.gun.set_angles(math.pi, 0.)
+        target.pose = Pose((0., 0., 60.), 0.)
+        third.pose = Pose((40., 0., 60.), 0.)
+        camera_origin = (0., 6., -12.)
+        to_target = (target.pose.position[0] - camera_origin[0],
+                     target.pose.position[1] + 1.2 - camera_origin[1],
+                     target.pose.position[2] - camera_origin[2])
+        shot, origin = sandbox.pack_ability_camera(0, camera_origin, to_target)
+        raw = sandbox.INPUT.pack(sandbox.token(a), 1, sandbox.USE_ABILITY, shot, *origin)
+        decoded = sandbox.Control.decode(raw)
+        self.assertEqual(decoded.ability_slot(), 0)
+        ray = decoded.ability_camera_ray()
+        self.assertIsNotNone(ray)
+        self.assertAlmostEqual(ray[0][1], 6., places=5)
+        dot = sum(x * y for x, y in zip(ray[1], (v / math.hypot(*to_target) for v in to_target)))
+        self.assertGreater(dot, 0.99999)
+
+        # Direct camera ray hits target even though gun points the opposite direction.
+        self.assign(owner, up.HUNTERS_MARK.ident, up.CURSE.ident, big_boss.ROLE_ACTIVE[big_boss.GRAVITON][-1].ident)
+        def fake_aim_hit(vehicle, *, ray=None):
+            if ray is not None and ray[1][2] > .5:
+                return target.entity_id, target.pose.position
+            return None, (0., 0., -200.)
+        with patch.object(a, 'aim_hit', side_effect=fake_aim_hit):
+            a.sandbox_control(1, decoded)
+        self.assertIn(target.entity_id, a.hell_effects.marks)
+
+        # Unobstructed reticle assist within 2 deg hits when exact ray grazes past mesh; wall blocks it.
+        shot1, origin1 = sandbox.pack_ability_camera(1, camera_origin, to_target)
+        ctrl1 = sandbox.Control.decode(sandbox.INPUT.pack(sandbox.token(a), 2, sandbox.USE_ABILITY, shot1, *origin1))
+        wall_world = SimpleNamespace(static_segment=lambda s, e: (1, .5, (0., 3., 20.)))
+        clear_world = SimpleNamespace(static_segment=lambda s, e: (None, 1., e))
+        with patch.object(a, 'aim_hit', return_value=(None, (0., 0., 200.))):
+            with patch.object(a, 'world', wall_world):
+                a.sandbox_control(1, ctrl1)
+            self.assertNotIn(target.entity_id, a.hell_effects.curses)
+            with patch.object(a, 'world', clear_world):
+                a.sandbox_control(1, ctrl1)
+            self.assertIn(target.entity_id, a.hell_effects.curses)
+
+        # Irradiator also accepts camera ray when gun barrel points away.
+        irradiator = ConsumableState(mad_games.IRRADIATOR)
+        with patch.object(a, 'aim_hit', side_effect=fake_aim_hit):
+            self.assertTrue(a._activate_mad_irradiator(owner, irradiator, 2., None, aim_ray=ray))
+        self.assertIn(target.entity_id, a.mad_irradiated)
+
+        # Graviton uses camera view ray when triggered via USE_ABILITY.
+        shot2, origin2 = sandbox.pack_ability_camera(2, camera_origin, to_target)
+        ctrl2 = sandbox.Control.decode(sandbox.INPUT.pack(sandbox.token(a), 3, sandbox.USE_ABILITY, shot2, *origin2))
+        ground_world = SimpleNamespace(static_segment=lambda s, e: (1, .2, (0., 0., 60.)))
+        with patch.object(a, 'world', ground_world), patch.object(
+                a, 'shell_for', return_value=SimpleNamespace(max_distance=500.)):
+            a.sandbox_control(1, ctrl2)
+        self.assertTrue(a.boss_effects.traps)
+        self.assertEqual(a.boss_effects.traps[-1].center, (0., 0., 60.))
+
+    def test_native_requested_target_works_in_free_look_while_rejecting_invalid(self):
+        a, owner, target = self.arena, self.owner, self.target
+        owner.pose = Pose((0., 0., 0.), 0.)
+        target.pose = Pose((0., 0., 50.), 0.)
+        slot = ConsumableState(up.CURSE)
+        owner.consumables = (slot,)
+        with patch.object(a, 'aim_hit', return_value=(None, (0., 0., -100.))):
+            self.assertFalse(a._activate_uprising_targeted(owner, slot, 2., owner.entity_id))
+            self.assertTrue(a._activate_uprising_targeted(owner, slot, 2., target.entity_id))
+        self.assertIn(target.entity_id, a.hell_effects.curses)
 
 
 class FrozenHellgamesTests(TestCase):

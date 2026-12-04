@@ -52,11 +52,10 @@ class _ArenaMadGamesMixin:
         mad_games.install_ability(vehicle, vehicle_class(game, vehicle.definition), game, cooldown_limit=limit)
         vehicle.mad_unspotted = True
 
-    def _activate_mad_irradiator(self, vehicle, state, now, requested):
-        entity, _ = self.aim_hit(vehicle, ray=self._ability_ray(vehicle))
+    def _activate_mad_irradiator(self, vehicle, state, now, requested, *, aim_ray=None):
+        entity, _, _ = self._targeted_ability_hit(vehicle, requested, aim_ray=aim_ray)
         target = self.vehicles.get(entity)
-        if (target is None or not target.alive or target.team == vehicle.team or mad_games.concealed(target, vehicle.team)
-                or not self._player_attached(target) or requested not in (None, entity)):
+        if target is None:
             return False
         if (mark := self.mad_irradiated.get(entity)) and now < mark.end:
             return False

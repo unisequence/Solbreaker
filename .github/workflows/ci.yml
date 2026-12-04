@@ -37,7 +37,7 @@ jobs:
       - name: Install locked dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14 libegl1 libgl1 libxkbcommon0 fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends gcc-14 clang lld llvm libegl1 libgl1 libxkbcommon0 fonts-dejavu-core
           python -m venv "$RUNNER_TEMP/solbreaker-ci"
           for profile in gui tui; do
             "$RUNNER_TEMP/solbreaker-ci/bin/python" tools/install_dependencies.py --profile "$profile"

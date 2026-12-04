@@ -3,6 +3,37 @@
  * unused tail of the recon state page; the state itself is allocated RW/NX. */
 #include <stdint.h>
 
+#ifdef SOLBREAKER_DLL
+extern uint32_t g_sb_game_delta;
+extern int tfs_recon_message(uint32_t delta, const uint32_t *first, const uint32_t *first_end,
+                             const uint32_t *second, const uint32_t *second_end);
+extern void tfs_recon_reset(uint32_t delta, uint32_t *layer);
+extern void tfs_recon_aim_end(uint32_t delta, uint32_t *rotator);
+extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float impact_flash);
+#define SB_ASM_USED __attribute__((used))
+/* Register- and EFLAGS-preserving jump into relocated wotblitz.exe VA. */
+#define SB_JMP_ATT(va) \
+    "pushl $" #va "\n" \
+    "pushfl\n" \
+    "pushl %eax\n" \
+    "movl _g_sb_game_delta, %eax\n" \
+    "addl %eax, 8(%esp)\n" \
+    "popl %eax\n" \
+    "popfl\n" \
+    "ret\n"
+#define SB_JMP_INTEL(va) \
+    "push " #va "\n" \
+    "pushfd\n" \
+    "push eax\n" \
+    "mov eax, dword ptr [_g_sb_game_delta]\n" \
+    "add dword ptr [esp+8], eax\n" \
+    "pop eax\n" \
+    "popfd\n" \
+    "ret\n"
+#else
+#define SB_ASM_USED
+#endif
+
 #define FIELD(p, o) (*(uint32_t *)((uintptr_t)(p) + (o)))
 #define STDCALL __attribute__((stdcall))
 #define THISCALL __attribute__((thiscall))
@@ -292,6 +323,11 @@ typedef struct {
     uint32_t ground_camera_tick, ground_camera_contact;
     float ground_camera_distance;
     Vector ground_camera_pivot;
+#ifdef SOLBREAKER_DLL
+    uint32_t cutscene_start, cutscene_end, cutscene_kind;
+    float cutscene_launch_yaw;
+    Vector cutscene_attacker, cutscene_target;
+#endif
 } Sandbox;
 
 extern uint32_t sandbox_delta(void);
@@ -935,8 +971,18 @@ static void temporal_sound(uint32_t delta, uint32_t status) {
         audio = load ? load("winmm.dll") : 0;
     }
     Play play = audio ? (Play)resolve(audio, "PlaySoundA") : 0;
+#ifdef SOLBREAKER_DLL
+    if (play) {
+        if (status == 0)
+            play(0, 0, 0);
+        else
+            play(status < 3 ? "Data\\SolbreakerTimeStop\\enter.wav"
+                            : "Data\\SolbreakerTimeStop\\merge.wav", 0, 0x20003u);
+    }
+#else
     if (play) play(status < 3 ? "Data\\SolbreakerTimeStop\\enter.wav"
                               : "Data\\SolbreakerTimeStop\\merge.wav", 0, 0x20003u);
+#endif
 }
 
 /* The primary Wwise output gain multiplies the in-game volume settings. */
@@ -1128,7 +1174,7 @@ static int temporal_particle_in_snapshot(const Sandbox *s, const void *effect) {
 }
 
 __attribute__((section(".late_sandbox"), used, noinline))
-static int temporal_particle_frozen(void *system, const void *effect) {
+SB_ASM_USED static int temporal_particle_frozen(void *system, const void *effect) {
     const Sandbox *s = state(sandbox_delta(), 0);
     return s && s->temporal_end && s->temporal_particle_system == system &&
            temporal_particle_in_snapshot(s, effect);
@@ -1149,6 +1195,35 @@ void THISCALL sandbox_particle_update_queue(ParticleVector *queue, const Particl
     }
 }
 
+#ifdef SOLBREAKER_DLL
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    ".globl _sandbox_particle_lifetime\n"
+    "_sandbox_particle_lifetime:\n"
+    "mov esi, [ebx]\n"
+    "push eax\n"
+    "push ecx\n"
+    "push edx\n"
+    "sub esp, 4\n"
+    "movss [esp], xmm0\n"
+    "push esi\n"
+    "push edi\n"
+    "call _temporal_particle_frozen\n"
+    "add esp, 8\n"
+    "test eax, eax\n"
+    "movss xmm0, [esp]\n"
+    "lea esp, [esp+4]\n"
+    "pop edx\n"
+    "pop ecx\n"
+    "pop eax\n"
+    "jz 1f\n"
+    SB_JMP_INTEL(0xaf54e6)
+    "1: mov ecx, [esi+0x94]\n"
+    SB_JMP_INTEL(0xaf5458)
+    ".att_syntax prefix\n"
+);
+#else
 __asm__(
     ".pushsection .late_sandbox,\"ax\"\n"
     ".intel_syntax noprefix\n"
@@ -1178,6 +1253,7 @@ __asm__(
     ".att_syntax prefix\n"
     ".popsection\n"
 );
+#endif
 
 __attribute__((section(".late_sandbox")))
 void THISCALL sandbox_scene_shader_clock(void *bindings, void *material, float time) {
@@ -1261,8 +1337,10 @@ static void supplier_pulse_message(uint32_t delta, const uint32_t *first, const 
 __attribute__((section(".late_sandbox"), noinline))
 int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     const uint32_t *second, const uint32_t *second_end) {
+#ifndef SOLBREAKER_DLL
     typedef int (*Original)(uint32_t, const uint32_t *, const uint32_t *,
                             const uint32_t *, const uint32_t *);
+#endif
     if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x54525254u
             && second == second_end) {
         Sandbox *s = state(delta, 0);
@@ -1316,6 +1394,33 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         supplier_pulse_message(delta, first, second);
         return 1;
     }
+#ifdef SOLBREAKER_DLL
+    if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x43545543u
+            && second && second_end == second+6) {
+        Sandbox *s = state(delta, 0);
+        uint32_t kind = first[3] & 0xffu;
+        uint32_t dur = (first[3] >> 8) & 0xffffu;
+        uint32_t yaw_byte = (first[3] >> 24) & 0xffu;
+        if (s && s->thread == thread_id() && s->token && first[2] == s->token
+                && kind == 1u && dur >= 200u && dur <= 10000u) {
+            float coords[6];
+            __builtin_memcpy(coords, second, sizeof(coords));
+            int ok = 1;
+            for (unsigned i = 0; i < 6u; ++i)
+                if (!__builtin_isfinite(coords[i]) || coords[i] < -10000.f || coords[i] > 10000.f) ok = 0;
+            if (ok) {
+                uint32_t now = clock_ms(delta);
+                s->cutscene_kind = kind;
+                s->cutscene_start = now;
+                s->cutscene_end = now + dur;
+                s->cutscene_launch_yaw = (float)yaw_byte * (6.2831853f / 256.f);
+                s->cutscene_attacker = (Vector){coords[0], coords[1], coords[2]};
+                s->cutscene_target = (Vector){coords[3], coords[4], coords[5]};
+            }
+        }
+        return 1;
+    }
+#endif
     if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x4c414f47u) {
         Sandbox *s = state(delta, 1);
         if (s && first[2] <= 60) {
@@ -1437,6 +1542,9 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         }
         Sandbox *s = state(delta, 0);
         if (s && s->thread == thread_id()) {
+#ifdef SOLBREAKER_DLL
+            int was_own = s->temporal_end != 0;
+#endif
             if (status == 1) {
                 s->temporal_started = clock_ms(delta);
                 s->temporal_end = s->temporal_started+(first[3] & 65535u)*100u;
@@ -1446,6 +1554,12 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                 s->temporal_particle_system = 0;
                 s->temporal_particle_count = 0;
                 s->shot = 0;
+#ifdef SOLBREAKER_DLL
+                s->sense_item_own = 0;
+                s->sense_item_last_trigger = 0;
+                if (s->owner)
+                    sense_attachment_state(delta, s, s->owner, 0, 0);
+#endif
                 clear_view(s);
             } else if (status == 2 || status == 6) {
                 s->peer_duration = (first[3] & 65535u)*100u;
@@ -1476,7 +1590,12 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                 s->temporal_transition_position = (Vector){point.x, point.z, point.y + 1.15f};
                 s->temporal_transition_tick = clock_ms(delta);
                 s->temporal_returning = status >= 3;
+#ifdef SOLBREAKER_DLL
+                if (status == 1 || (status >= 3 && was_own))
+                    temporal_sound(delta, status);
+#else
                 temporal_sound(delta, status);
+#endif
             }
             if (status == 1 || status == 5)
                 temporal_update_hud(delta, s, clock_ms(delta));
@@ -1546,7 +1665,11 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         }
         return 1;
     }
+#ifdef SOLBREAKER_DLL
+    return tfs_recon_message(delta, first, end, second, second_end);
+#else
     return ((Original)(0x04b1cc42u + delta))(delta, first, end, second, second_end);
+#endif
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1558,7 +1681,12 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         sense_vfx_clear(delta, s);
         sense_attachment_clear(delta, s);
     }
+#ifdef SOLBREAKER_DLL
+    (void)(Original)0;
+    tfs_recon_reset(delta, layer);
+#else
     ((Original)(0x04b1ce1du + delta))(delta, layer);
+#endif
     if (s && s->thread == thread_id()) {
         s->score_active = 0;
         s->score_panel = 0;
@@ -1569,6 +1697,11 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         __builtin_memset(&s->vote, 0, sizeof(s->vote));
         __builtin_memset(&s->draw, 0, sizeof(s->draw));
         s->sense_objective_end = 0;
+#ifdef SOLBREAKER_DLL
+        s->cutscene_end = 0;
+        sb_shader_pack_set_cutscene(0.f, 0.f, 0.f);
+        if (s->temporal_end) temporal_sound(delta, 0);
+#endif
         s->supply_badge = s->supply_badge_level = 0;
         s->supply_displayed = 0;
         __builtin_memset(s->supply_pulses, 0, sizeof(s->supply_pulses));
@@ -1700,8 +1833,12 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
 }
 
 void sandbox_frame(uint32_t delta, uint32_t *rotator) {
+#ifdef SOLBREAKER_DLL
+    tfs_recon_aim_end(delta, rotator);
+#else
     typedef void (*Original)(uint32_t, uint32_t *);
     ((Original)(0x04b1d6cdu + delta))(delta, rotator);
+#endif
     Sandbox *s = rotator ? battle_state(delta, FIELD(rotator, 0x10)) : 0;
     if (!s) return;
     uint32_t now = clock_ms(delta);
@@ -1936,7 +2073,7 @@ void *THISCALL sandbox_compute_marker(void *rotator, const AimRay *ray, float di
 }
 
 __attribute__((section(".late_sandbox"), used, noinline))
-static void spread_ring_layout(void *layer, float dx, float dy) {
+SB_ASM_USED static void spread_ring_layout(void *layer, float dx, float dy) {
     float radius = .5f * root(dx*dx + dy*dy);
     if (!__builtin_isfinite(radius)) return;
 
@@ -1956,6 +2093,22 @@ static void spread_ring_layout(void *layer, float dx, float dy) {
     }
 }
 
+#ifdef SOLBREAKER_DLL
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    ".globl _sandbox_spread_ring\n"
+    "_sandbox_spread_ring:\n"
+    "sub esp, 8\n"
+    "movss [esp], xmm2\n"
+    "movss [esp+4], xmm1\n"
+    "push esi\n"
+    "call _spread_ring_layout\n"
+    "add esp, 12\n"
+    SB_JMP_INTEL(0x1bca15a)
+    ".att_syntax prefix\n"
+);
+#else
 __asm__(
     ".pushsection .late_sandbox,\"ax\"\n"
     ".intel_syntax noprefix\n"
@@ -1972,6 +2125,7 @@ __asm__(
     "jmp 0x1bca15a\n"
     ".att_syntax prefix\n"
     ".popsection\n");
+#endif
 
 void THISCALL sandbox_move(void *logic, const uint32_t *shooter, const uint32_t *shot,
         const Vector *position, const Vector *aux, const Vector *velocity,
@@ -2443,7 +2597,11 @@ static void supplier_team_hud(uint32_t delta, Sandbox *s, uint32_t camera, unsig
         float depth = 0;
         if (transform) {
             Vector p = *(const Vector *)(transform+0x38);
+#ifdef SOLBREAKER_DLL
+            if (!(p.x <= -2048.f && p.y <= -2048.f))
+#else
             if (p.x != -4096.f || p.y != -4096.f)
+#endif
                 depth = temporal_project(delta, camera, p, &point, 540.f);
         }
         if (depth) {
@@ -2517,7 +2675,11 @@ uint8_t THISCALL sandbox_marker_visible(void *marker) {
     uint32_t transform = entity ? FIELD(entity, 0x3c) : 0;
     if (!transform) return 1;
     const Vector *position = (const Vector *)(transform + 0x38);
+#ifdef SOLBREAKER_DLL
+    return !(position->x <= -2048.f && position->y <= -2048.f);
+#else
     return position->x != -4096.f || position->y != -4096.f;
+#endif
 }
 
 /* MarkerSystem projects the world positions during the scene update, before
@@ -2706,6 +2868,95 @@ void THISCALL sandbox_draw(void *scene) {
         s->blur_scene = (uint32_t)scene;
     }
     uint32_t now = clock_ms(delta);
+#ifdef SOLBREAKER_DLL
+    int cutscene_view = 0;
+    if (s->cutscene_end && (int32_t)(now - s->cutscene_end) < 0) {
+        uint32_t total = s->cutscene_end - s->cutscene_start;
+        float t = total ? (float)(now - s->cutscene_start) / (float)total : 1.f;
+        if (t < 0.f) t = 0.f; else if (t > 1.f) t = 1.f;
+        float lb = t < 0.06f ? t / 0.06f : (t > 0.92f ? (1.f - t) / 0.08f : 1.f);
+        /* Speedlines during accelerating flash-step rush (t = 0.16..0.58) */
+        float rush = (t > 0.16f && t < 0.58f) ? 1.f : 0.f;
+        /* Impact flash on final rear mega-slap at t = 2.45/3.55 = 0.69 */
+        float flash = (t >= 0.69f && t <= 0.75f) ? (1.f - (t - 0.69f) / 0.06f) : 0.f;
+        sb_shader_pack_set_cutscene(lb, rush, flash);
+        if (camera && !missile_view) {
+            Vector tgt = s->cutscene_target;
+            float lx, lz;
+            __asm__ volatile ("fsincos" : "=t"(lz), "=u"(lx) : "0"(s->cutscene_launch_yaw));
+            float rx = -lz, rz = lx;
+            float shake_s, shake_c;
+            float shake_amp = 0.f;
+            float fov_punch = 0.f;
+            /* Hit pulses at t = 0.00, 0.20, 0.32, 0.42, 0.51 and big hit at 0.69 */
+            if (t >= 0.69f && t <= 0.80f) {
+                shake_amp = 0.65f * (1.f - (t - 0.69f) / 0.11f);
+            } else if (t <= 0.05f || (t >= 0.19f && t <= 0.24f) || (t >= 0.31f && t <= 0.36f)
+                       || (t >= 0.41f && t <= 0.46f) || (t >= 0.50f && t <= 0.55f)) {
+                shake_amp = 0.30f;
+                fov_punch = -6.0f;
+            }
+            __asm__ volatile ("fsincos" : "=t"(shake_c), "=u"(shake_s) : "0"(t * 175.f));
+            Vector cam, look;
+            float desired_fov = 66.f + fov_punch;
+            if (t < 0.58f) {
+                /* Phases 1-2: accelerating dynamic orbit around the action with hit punches */
+                float p = t / 0.58f;
+                float accel_p = p * p * 0.55f + p * 0.45f;
+                float angle = 0.35f + accel_p * 2.55f;
+                float sa, ca;
+                __asm__ volatile ("fsincos" : "=t"(ca), "=u"(sa) : "0"(angle));
+                float dist = t < 0.16f ? (8.6f + (t / 0.16f) * 2.4f) : (11.2f - accel_p * 1.6f);
+                float height = t < 0.16f ? 1.95f : (3.4f + sa * 0.7f);
+                float dir_x = rx * ca + lx * sa;
+                float dir_z = rz * ca + lz * sa;
+                cam = (Vector){
+                    tgt.x + dir_x * dist + rx * (shake_s * shake_amp),
+                    tgt.y + height + shake_c * (shake_amp * 0.6f),
+                    tgt.z + dir_z * dist + rz * (shake_s * shake_amp),
+                };
+                look = (Vector){tgt.x, tgt.y + 1.35f, tgt.z};
+            } else if (t < 0.69f) {
+                /* Phase 3: dramatic quiet zoom-in behind attacker ("nothing personnel...") */
+                float zp = (t - 0.58f) / 0.11f;
+                float ease = zp * zp * (3.f - 2.f * zp);
+                desired_fov = 66.f - ease * 22.f; /* 66 -> 44 deg zoom */
+                float dist = 10.6f - ease * 1.8f;
+                cam = (Vector){
+                    tgt.x - lx * dist + rx * (2.6f - ease * 0.7f),
+                    tgt.y + 1.75f + ease * 0.25f,
+                    tgt.z - lz * dist + rz * (2.6f - ease * 0.7f),
+                };
+                look = (Vector){tgt.x, tgt.y + 1.40f, tgt.z};
+            } else {
+                /* Phase 4: explosive FOV pop (44 -> 82 deg) + track victim flying into the sky! */
+                float air_t = (t - 0.69f) * ((float)total * 0.001f);
+                float pop = air_t < 0.14f ? (air_t / 0.14f) : 1.f;
+                desired_fov = 44.f + pop * 38.f;
+                cam = (Vector){
+                    tgt.x - lx * (9.2f + air_t * 2.0f) + rx * (2.4f + shake_s * shake_amp),
+                    tgt.y + 1.85f + air_t * 0.6f + shake_c * (shake_amp * 0.65f),
+                    tgt.z - lz * (9.2f + air_t * 2.0f) + rz * (2.4f + shake_s * shake_amp),
+                };
+                look = (Vector){
+                    tgt.x + lx * (46.f * air_t),
+                    tgt.y + 1.45f + 27.f * air_t - 4.9f * air_t * air_t,
+                    tgt.z + lz * (46.f * air_t),
+                };
+            }
+            if (FIELD(camera, 0) == 0x0382da70u + delta) {
+                typedef void (THISCALL *SetFov)(void *, float);
+                ((SetFov)(0x015eaf10u + delta))((void *)camera, desired_fov);
+            }
+            CameraPose cpose = {{cam.x, cam.z, cam.y}, {look.x, look.z, look.y}};
+            previous = swap_pose(camera, cpose);
+            cutscene_view = 1;
+        }
+    } else if (s->cutscene_end) {
+        s->cutscene_end = 0;
+        sb_shader_pack_set_cutscene(0.f, 0.f, 0.f);
+    }
+#endif
     sample_temporal_glitch(delta, s, camera, now);
     if (camera && s->peer_started) temporal_clock(delta, s, camera, now);
     supplier_pulses(delta, s, camera, now);
@@ -2718,7 +2969,11 @@ void THISCALL sandbox_draw(void *scene) {
     lobby_vote_hud(delta, s, camera, now);
     sense_draw_hud(delta, s, now);
     draw(scene);
+#ifdef SOLBREAKER_DLL
+    if (missile_view || cutscene_view) swap_pose(camera, previous);
+#else
     if (missile_view) swap_pose(camera, previous);
+#endif
 }
 
 void sandbox_mouse(uint32_t delta, int32_t x, int32_t y) {
@@ -2750,6 +3005,25 @@ void THISCALL sandbox_boss_menu_open(void *menu, uint32_t action) {
     ((Open)(0x0194c490u + delta))(menu, action);
 }
 
+#ifdef SOLBREAKER_DLL
+uint32_t sandbox_delta(void) {
+    return g_sb_game_delta;
+}
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    ".globl _sandbox_mouse_hook\n"
+    "_sandbox_mouse_hook:\n"
+    "push ecx\n"
+    "push dword ptr [ebp+12]\n"
+    "push dword ptr [ebp+8]\n"
+    "push dword ptr [_g_sb_game_delta]\n"
+    "call _sandbox_mouse\n"
+    "add esp, 12\n"
+    "pop ecx\n"
+    SB_JMP_INTEL(0xaba090)
+    ".att_syntax prefix\n");
+#else
 __asm__(
     ".intel_syntax noprefix\n"
     ".globl sandbox_delta\n"
@@ -2770,6 +3044,7 @@ __asm__(
     "pop ecx\n"
     "jmp 0xaba090\n"
     ".att_syntax prefix\n");
+#endif
 
 /* Keep the wire options outside the editable description. The view's stock
  * setter receives the canonical room comment before it fills the text field. */
@@ -3161,7 +3436,51 @@ static void send_range_abilities(uint32_t delta, Sandbox *s, uint32_t changes, u
             s->pending_abilities &= ~mask;
             continue;
         }
+#ifdef SOLBREAKER_DLL
+        Vector origin = {0, 0, 0};
+        uint32_t value = slot;
+        uint32_t camera = s->scene ? battle_camera(delta, s->scene) : 0;
+        if (camera) {
+            const CameraPose *pose = (const CameraPose *)(camera + 0x38);
+            Vector bw_pos = {pose->position.x, pose->position.z, pose->position.y};
+            Vector bw_delta = {pose->target.x - pose->position.x,
+                               pose->target.z - pose->position.z,
+                               pose->target.y - pose->position.y};
+            float pos_len = root(bw_pos.x*bw_pos.x + bw_pos.y*bw_pos.y + bw_pos.z*bw_pos.z);
+            float dir_len = root(bw_delta.x*bw_delta.x + bw_delta.y*bw_delta.y + bw_delta.z*bw_delta.z);
+            if (__builtin_isfinite(pos_len) && pos_len <= 10000.f
+                    && __builtin_isfinite(dir_len) && dir_len > 1e-5f) {
+                float dx = bw_delta.x / dir_len;
+                float dy = bw_delta.y / dir_len;
+                float dz = bw_delta.z / dir_len;
+                float adx = dx < 0.f ? -dx : dx;
+                float ady = dy < 0.f ? -dy : dy;
+                float adz = dz < 0.f ? -dz : dz;
+                float l1 = adx + ady + adz;
+                if (l1 > 1e-6f) {
+                    float ox = dx / l1;
+                    float oz = dz / l1;
+                    if (dy < 0.f) {
+                        float aox = ox < 0.f ? -ox : ox;
+                        float aoz = oz < 0.f ? -oz : oz;
+                        float nx = (1.f - aoz) * (ox >= 0.f ? 1.f : -1.f);
+                        float nz = (1.f - aox) * (oz >= 0.f ? 1.f : -1.f);
+                        ox = nx;
+                        oz = nz;
+                    }
+                    int iu = (int)((ox * .5f + .5f) * 16383.f + .5f);
+                    int iv = (int)((oz * .5f + .5f) * 16383.f + .5f);
+                    if (iu < 0) iu = 0; else if (iu > 16383) iu = 16383;
+                    if (iv < 0) iv = 0; else if (iv > 16383) iv = 16383;
+                    origin = bw_pos;
+                    value = slot | 4u | ((uint32_t)iu << 3) | ((uint32_t)iv << 17);
+                }
+            }
+        }
+        if (send_control_value(delta, s, USE_ABILITY, origin, value)) {
+#else
         if (send_control_value(delta, s, USE_ABILITY, (Vector){0, 0, 0}, slot)) {
+#endif
             s->pending_abilities &= ~mask;
             s->last_report = now ? now : 1;
         }
@@ -4472,7 +4791,11 @@ static int setup_slider(uint32_t delta, void *slider, unsigned phase) {
 }
 
 __attribute__((section(".late_sandbox"), used, noinline))
-static void setup_receive(void *view, uint32_t index, uint32_t word) {
+#ifdef SOLBREAKER_DLL
+SB_ASM_USED void setup_receive(void *view, uint32_t index, uint32_t word) {
+#else
+SB_ASM_USED static void setup_receive(void *view, uint32_t index, uint32_t word) {
+#endif
     uint32_t delta = sandbox_delta();
     if (!view) return;
     void *form = (void *)FIELD(view, 4);
@@ -4500,7 +4823,9 @@ static void setup_receive(void *view, uint32_t index, uint32_t word) {
     }
 }
 
-/* Original frame at the pinned bot-settings response trampoline. */
+/* Original frame at the pinned bot-settings response trampoline.
+ * Under SOLBREAKER_DLL, battle_settings_bridge.c hooks 0x1E92B0D directly and calls setup_receive(). */
+#ifndef SOLBREAKER_DLL
 __asm__(
     ".section .late_sandbox,\"ax\"\n"
     ".globl sandbox_setup_reply\n"
@@ -4523,6 +4848,7 @@ __asm__(
     "je 0x4b1de82\n"
     "jmp 0x4b1de6a\n"
     ".text\n");
+#endif
 
 
 /* Keep the stock PC controls local even if the account options are rebuilt. */
@@ -4601,7 +4927,7 @@ void THISCALL sandbox_zoom_changed(void *toggle, unsigned event, void *input) {
 }
 
 __attribute__((section(".late_sandbox"), used, noinline))
-static int zoom_migrate(void *options) {
+SB_ASM_USED static int zoom_migrate(void *options) {
     uint32_t delta = sandbox_delta();
     SavedControls settings;
     load_controls(delta, &settings);
@@ -4628,7 +4954,7 @@ static int zoom_migrate(void *options) {
 /* Account method 41 has finished notifying its native options listeners.
  * Keep the local PC controls authoritative across a reconnect or server swap. */
 __attribute__((section(".late_sandbox"), used, noinline))
-static void restore_session_controls(void) {
+SB_ASM_USED static void restore_session_controls(void) {
     uint32_t delta = sandbox_delta();
     void *layout = keyboard_layout(delta);
     if (layout) {
@@ -4641,6 +4967,70 @@ static void restore_session_controls(void) {
         zoom_migrate((void *)desktop);
 }
 
+#ifdef SOLBREAKER_DLL
+__asm__(
+    ".text\n"
+    ".globl _sandbox_options_loaded\n"
+    "_sandbox_options_loaded:\n"
+    "pushal\n"
+    "call _restore_session_controls\n"
+    "popal\n"
+    "movb $0x2e, -0x4(%ebp)\n"
+    SB_JMP_ATT(0x177c8ab)
+);
+
+__asm__(
+    ".text\n"
+    ".globl _sandbox_zoom_migration\n"
+    "_sandbox_zoom_migration:\n"
+    "pushal\n"
+    "pushl %edi\n"
+    "call _zoom_migrate\n"
+    "addl $4, %esp\n"
+    "testl %eax, %eax\n"
+    "jz 1f\n"
+    "movb $0, -0x5d(%ebp)\n"
+    "1: popal\n"
+    "cmpb $0, -0x5d(%ebp)\n"
+    "movl $0, -0x18(%ebp)\n"
+    SB_JMP_ATT(0x1237313)
+);
+
+static const float g_minimap_1024[2] __attribute__((used)) = {1024.0f, 1024.0f};
+__asm__(
+    ".text\n"
+    ".globl _sandbox_minimap_extent\n"
+    "_sandbox_minimap_extent:\n"
+    "pushfl\n"
+    "pushal\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "leal 0x174eab5(%eax), %ecx\n"
+    "cmpl %ecx, 4(%ebp)\n"
+    "jne 2f\n"
+    "movl (%ebp), %edx\n"
+    "movl -0x50(%edx), %edx\n"
+    "testl %edx, %edx\n"
+    "jz 2f\n"
+    "movl 0x120(%edx), %edx\n"
+    "testl %edx, %edx\n"
+    "jz 2f\n"
+    "leal 0x37f86d0(%eax), %ecx\n"
+    "cmpl %ecx, (%edx)\n"
+    "jne 2f\n"
+    "movl 0x2c(%edx), %edx\n"
+    "testl %edx, %edx\n"
+    "jz 2f\n"
+    "leal 0x3844a04(%eax), %ecx\n"
+    "cmpl %ecx, (%edx)\n"
+    "jne 2f\n"
+    "cmpw $107, 0x14c(%edx)\n"
+    "jne 2f\n"
+    "movl $_g_minimap_1024, 52(%esp)\n"
+    "2: popal\n"
+    "popfl\n"
+    SB_JMP_ATT(0x1da4350)
+);
+#else
 __asm__(
     ".section .late_sandbox,\"ax\"\n"
     ".globl sandbox_options_loaded\n"
@@ -4713,6 +5103,7 @@ __asm__(
     "3: .float 1024.0, 1024.0\n"
     ".text\n"
 );
+#endif
 
 
 /* Lightning (3, 4) and Laser (5) have separate prototype loaders.
@@ -4728,6 +5119,19 @@ void THISCALL sandbox_prepare_tracer_effects(void *system) {
     ((PrepareOne)(0x1321d80u + delta))(system, 5);
 }
 
+#ifdef SOLBREAKER_DLL
+__asm__(
+    ".text\n"
+    ".globl _sandbox_optional_tracer_particle\n"
+    "_sandbox_optional_tracer_particle:\n"
+    "movl 0xc(%edi), %ecx\n"
+    "testl %ecx, %ecx\n"
+    "jnz 1f\n"
+    SB_JMP_ATT(0x1324041)
+    "1: pushl $0\n"
+    SB_JMP_ATT(0x1324029)
+);
+#else
 __asm__(
     ".pushsection .sense_effects,\"ax\"\n"
     ".globl sandbox_optional_tracer_particle\n"
@@ -4740,6 +5144,7 @@ __asm__(
     "jmp 0x1324029\n"
     ".popsection\n"
 );
+#endif
 
 /* Both auras use the native 0x1c attachment list. Each modifier owns one
  * particle and its attached Wwise events for the lifetime of the aura. */
@@ -4888,6 +5293,62 @@ void THISCALL sense_timed_equipment_effect(void *handler, const uint32_t *entity
     }
 }
 
+#ifdef SOLBREAKER_DLL
+void THISCALL sense_sacrifice_effect(void *handler, const uint32_t *entity,
+        const uint32_t *compact_id, const int32_t *argument) {
+    sense_timed_equipment_effect(handler, entity, compact_id, argument);
+}
+
+__asm__(
+    ".text\n"
+    ".globl _sense_lightning_effect\n"
+    "_sense_lightning_effect:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "jne 1f\n"
+    SB_JMP_ATT(0x1bb9490)
+    "1: leal 0x15c(%eax), %ecx\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl $0x1d55a10, %eax\n"
+    "call *%eax\n"
+    "testb %al, %al\n"
+    "jnz 2f\n"
+    SB_JMP_ATT(0x1bb94bf)
+    "2:\n"
+    SB_JMP_ATT(0x1bb9490)
+
+    ".globl _sense_hell_effects\n"
+    "_sense_hell_effects:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "jne 1f\n"
+    SB_JMP_ATT(0x1d64c11)
+    "1: cmpl $2, 0x194(%eax)\n"
+    SB_JMP_ATT(0x1d64c0b)
+
+    ".globl _sense_lunar_effects\n"
+    "_sense_lunar_effects:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "jne 1f\n"
+    SB_JMP_ATT(0x1d65c10)
+    "1: cmpl $3, 0x194(%eax)\n"
+    SB_JMP_ATT(0x1d65c0a)
+
+    ".globl _sense_boss_effects\n"
+    "_sense_boss_effects:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "jne 1f\n"
+    SB_JMP_ATT(0x1d65d1d)
+    "1: pushl $0x0ae4f8d1\n"
+    SB_JMP_ATT(0x1d65ce9)
+);
+#else
 void THISCALL sense_sacrifice_effect(void *handler, const uint32_t *entity,
         const uint32_t *compact_id, const int32_t *argument)
         __attribute__((alias("sense_timed_equipment_effect")));
@@ -4944,6 +5405,7 @@ __asm__(
     "jmp 0x1d65ce9\n"
     ".popsection\n"
 );
+#endif
 
 #include "sense_item_input.inc"
 #include "sense_attachment.inc"

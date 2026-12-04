@@ -65,6 +65,8 @@ def refresh_client_resources(lab, manifest, lighting):
     from .client_atmosphere import apply_preset, install_weather_maps
     from .proving_ground_map import install as install_proving_ground
     from .lobbymap import install as install_sense_lobby
+    from .client_dll import has_dll
+    from .client_patch import BUILD_SHA256
     from .client_sandbox import OUTPUT_SHA256
 
     manifest = upgrade_form(lab, manifest)
@@ -84,7 +86,9 @@ def refresh_client_resources(lab, manifest, lighting):
     if lighting != 'original' or manifest.get('mines_evening_overlay') or manifest.get('map_lighting_overlays'):
         _, manifest = ensure_lab(lab)
         apply_preset(lab, manifest, lighting, mines_only=legacy_lighting == 'evening')
-    if manifest.get('client_exe_sha256') == OUTPUT_SHA256:
+    if manifest.get('client_exe_sha256') == OUTPUT_SHA256 or (
+        has_dll(lab) and manifest.get('client_exe_sha256') == BUILD_SHA256
+    ):
         from .client_motion_blur import install_motion_blur
         _, manifest = ensure_lab(lab)
         install_motion_blur(lab, manifest)
@@ -103,13 +107,22 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         if executable.is_symlink():
             raise ValueError('Клиент отличается от подготовленной копии')
-        from . import client_atgm_aim, client_sandbox
-        if digest != client_sandbox.OUTPUT_SHA256 and digest not in client_sandbox.PREVIOUS_ENTRIES:
-            manifest = client_atgm_aim.upgrade(lab, manifest, digest)
-            digest = manifest['client_exe_sha256']
-        manifest = client_sandbox.upgrade(lab, manifest, digest)
+        from . import client_atgm_aim, client_dll, client_patch, client_sandbox
         from .resource_source import copied_game, is_prepared_copy
         standalone = is_prepared_copy(manifest)
+        dll_mode = client_dll.has_dll(lab)
+        if dll_mode:
+            if not standalone:
+                manifest = client_dll.restore_stock_executable(lab, manifest)
+                digest = manifest.get('client_exe_sha256', digest)
+            elif digest == client_patch.BUILD_SHA256 and manifest.get('client_exe_sha256') != client_patch.BUILD_SHA256:
+                manifest = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
+                client_patch._write_manifest(lab/'manifest.json', manifest)
+        else:
+            if digest != client_sandbox.OUTPUT_SHA256 and digest not in client_sandbox.PREVIOUS_ENTRIES:
+                manifest = client_atgm_aim.upgrade(lab, manifest, digest)
+                digest = manifest['client_exe_sha256']
+            manifest = client_sandbox.upgrade(lab, manifest, digest)
         if standalone:
             copied_game(lab, manifest, digest=digest if digest == manifest['client_exe_sha256'] else None)
         if profile is not None and refresh_lan and replay is None:
@@ -125,7 +138,7 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .client_ui import install_server_name
         install_server_name(lab)
         _, manifest = ensure_lab(lab)
-        if manifest.get('client_exe_sha256') == client_sandbox.OUTPUT_SHA256:
+        if manifest.get('client_exe_sha256') == client_sandbox.OUTPUT_SHA256 or dll_mode:
             from .sense_leakage.attachment_assets import install as install_sense_items
             from .sense_leakage.banana_assets import install as install_banana
             from .sense_leakage.banhammer_assets import install as install_banhammer
@@ -157,8 +170,10 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             from .login_preferences import configure_automatic_login
             configure_automatic_login(manifest['documents'], auto_login)
         from .client_tls import configure_environment
+        from .client_dll import configure_wine_environment
         environment = dict(os.environ, SteamAppId='444200', SteamGameId='444200')
         configure_environment(environment, lab, manifest)
+        configure_wine_environment(environment, lab)
         if sys.platform == 'win32':
             args = [str(executable)]
             if replay is not None:

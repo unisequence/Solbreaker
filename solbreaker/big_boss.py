@@ -62,6 +62,7 @@ CATALYST_DAMAGE = (1.15, 1.20, 1.25, 1.30, 1.35)
 CATALYST_RELOAD = (.95, .90, .85, .80, .75)
 CATALYST_AIM = (.75, .75, .75, .75, .50)
 TRAP_DURATION = 7.
+TRAP_ACTIVATION_DELAY = 1.5
 TRAP_RADIUS = (60., 65., 70., 75., 80.)
 TRAP_MASS = (70., 75., 80., 90., 100.)
 TRAP_SHIELD = (.10, .15, .20, .25, .30)
@@ -223,6 +224,7 @@ class GravityTrap(NamedTuple):
     center: tuple[float, float, float]
     level: int
     expires_at: float
+    activates_at: float = 0.
 
 
 @dataclass(slots=True)
@@ -289,8 +291,8 @@ class Effects:
             effects.append((2, 2, start, expires))
         return tuple(effects)
 
-    def pull(self, team, position, mass):
-        return gravity_pull(self.traps, team, position, mass)
+    def pull(self, team, position, mass, *, now=None):
+        return gravity_pull(self.traps, team, position, mass, now=now)
 
 
 class BigBoss(Effects):
@@ -399,11 +401,13 @@ def graviton_center(world, vehicle_position, ray, distance, view=None):
     return None
 
 
-def gravity_pull(traps, team, position, mass):
+def gravity_pull(traps, team, position, mass, *, now=None):
     """Combine signed directions, then amplify overlapping allied fields."""
     dx = dz = strength = overlap = 0.
     for trap in traps:
         if trap.team == team:
+            continue
+        if now is not None and now < trap.activates_at:
             continue
         depth = TRAP_RADIUS[trap.level] - math.dist(trap.center, position)
         if depth <= 0.:

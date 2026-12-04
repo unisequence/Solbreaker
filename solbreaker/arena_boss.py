@@ -258,7 +258,8 @@ class _ArenaBossMixin:
             if center is None or not state.activate(now):
                 return False
             trap = big_boss.GravityTrap(self.boss_effects.next_trap, entity, vehicle.team, center, level,
-                                       now+big_boss.TRAP_DURATION)
+                                       now+big_boss.TRAP_DURATION,
+                                       now+big_boss.TRAP_ACTIVATION_DELAY)
             self.boss_effects.next_trap += 1
             self.boss_effects.traps.append(trap)
             self.emit('gravitrap', entity, position=center, expires_at=trap.expires_at,

@@ -1,0 +1,327 @@
+"""Build and install the freestanding Win32 x86 d3d11.dll proxy and HLSL shader pack.
+
+Stage 1 of the client DLL architecture:
+- Replaces PE section hacks with a standard 32-bit Win32 DLL loaded via d3d11.dll
+  proxy (zero on-disk modification of wotblitz.exe).
+- Provides a reusable in-memory patcher engine (patcher.c) ready to absorb
+  sandbox_client.c and legacy byte patches in stages 2-3.
+- Ships a live-reloadable DX11 shader pack (ACES Filmic, Dual-Kawase Bloom,
+  Depth SSAO, Night Cyber preset, and DXBC pixel shader hash overrides).
+"""
+from __future__ import annotations
+
+import argparse
+from functools import lru_cache
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from .connection import atomic_write
+
+NATIVE_DIR = Path(__file__).resolve().parent / 'native' / 'client_dll'
+SHADERS_DIR = NATIVE_DIR / 'shaders'
+PREBUILT_DLL = NATIVE_DIR / 'd3d11.dll'
+
+C_SOURCES = (
+    'dllmain.c',
+    'log.c',
+    'patcher.c',
+    'dx11_hook.c',
+    'shader_pack.c',
+    'sandbox_bridge.c',
+    'core_patches.c',
+    'recon_bridge.c',
+    'battle_settings_bridge.c',
+)
+C_HEADERS = (
+    'win32_min.h',
+    'log.h',
+    'patcher.h',
+    'dx11_hook.h',
+    'shader_pack.h',
+    'sandbox_bridge.h',
+    'core_patches.h',
+    'recon_bridge.h',
+    'battle_settings_bridge.h',
+)
+SANDBOX_SOURCE = NATIVE_DIR.parent / 'sandbox_client.c'
+RECON_SOURCES = (
+    NATIVE_DIR.parent / 'recon_client.c',
+    NATIVE_DIR.parent / 'recon_wire.c',
+)
+RECON_HEADERS = (
+    'recon_client.h',
+    'recon_wire.h',
+)
+SANDBOX_INCLUDES = (
+    'sense_attachment.inc',
+    'sense_audio.inc',
+    'sense_item_input.inc',
+    'sense_vfx.inc',
+)
+IMPORT_DEFS = (
+    ('kernel32', 'imports_kernel32.def'),
+    ('user32', 'imports_user32.def'),
+)
+EXPORT_DEF = 'd3d11.def'
+SHADER_FILES = (
+    'post_vs.hlsl',
+    'ssao.hlsl',
+    'bloom_extract.hlsl',
+    'bloom_blur.hlsl',
+    'composite.hlsl',
+)
+
+EXPECTED_EXPORTS = (
+    'D3D11CreateDevice',
+    'D3D11CreateDeviceAndSwapChain',
+    'D3D11CoreCreateDevice',
+    'D3D11CoreCreateLayeredDevice',
+    'D3D11CoreGetLayeredDeviceSize',
+    'D3D11CoreRegisterLayers',
+    'CreateDirect3D11DeviceFromDXGIDevice',
+    'CreateDirect3D11SurfaceFromDXGISurface',
+)
+
+
+def _find_tool(*candidates: str) -> str:
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+    raise RuntimeError(f'Required LLVM/Win32 cross-build tool not found (tried {", ".join(candidates)})')
+
+
+def source_digest() -> str:
+    h = hashlib.sha256()
+    for name in (*C_SOURCES, *C_HEADERS, EXPORT_DEF, *(d for _, d in IMPORT_DEFS)):
+        path = NATIVE_DIR / name
+        h.update(name.encode('ascii') + b'\0')
+        h.update(path.read_bytes())
+    for path in (
+        SANDBOX_SOURCE,
+        *RECON_SOURCES,
+        *(NATIVE_DIR.parent / hdr for hdr in RECON_HEADERS),
+        *(NATIVE_DIR.parent / inc for inc in SANDBOX_INCLUDES),
+    ):
+        h.update(path.name.encode('ascii') + b'\0')
+        h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+def _run(cmd: list[str]) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or '').strip()
+        raise RuntimeError(f'Command failed ({proc.returncode}): {cmd[0]}\n{detail}')
+
+
+@lru_cache(maxsize=2)
+def _build_cached(_digest: str) -> tuple[bytes, str]:
+    clang = _find_tool('clang-19', 'clang-18', 'clang-17', 'clang')
+    lld_link = _find_tool('lld-link-19', 'lld-link-18', 'lld-link-17', 'lld-link')
+    dlltool = _find_tool('llvm-dlltool-19', 'llvm-dlltool-18', 'llvm-dlltool-17', 'llvm-dlltool')
+
+    with tempfile.TemporaryDirectory(prefix='solbreaker-d3d11-') as tmp:
+        work = Path(tmp)
+        libs = []
+        for lib_name, def_file in IMPORT_DEFS:
+            lib_path = work / f'{lib_name}.lib'
+            _run([dlltool, '-k', '-m', 'i386', '-d', str(NATIVE_DIR / def_file), '-l', str(lib_path)])
+            libs.append(str(lib_path))
+
+        objs = []
+        for src in C_SOURCES:
+            obj = work / f'{Path(src).stem}.obj'
+            _run([
+                clang,
+                '--target=i686-pc-windows-msvc',
+                '-O2',
+                '-Wall',
+                '-Wextra',
+                '-Werror',
+                '-ffreestanding',
+                '-fno-stack-protector',
+                '-mno-stack-arg-probe',
+                '-fno-builtin',
+                '-c',
+                str(NATIVE_DIR / src),
+                '-o',
+                str(obj),
+            ])
+            objs.append(str(obj))
+
+        for native_src in (SANDBOX_SOURCE, *RECON_SOURCES):
+            obj = work / f'{native_src.stem}.obj'
+            _run([
+                clang,
+                '--target=i686-pc-windows-msvc',
+                '-O2',
+                '-std=c11',
+                '-Wall',
+                '-Wextra',
+                '-Werror',
+                '-ffreestanding',
+                '-fno-stack-protector',
+                '-mno-stack-arg-probe',
+                '-fno-builtin',
+                '-msse2',
+                '-mfpmath=sse',
+                '-DSOLBREAKER_DLL',
+                f'-I{NATIVE_DIR.parent}',
+                '-c',
+                str(native_src),
+                '-o',
+                str(obj),
+            ])
+            objs.append(str(obj))
+
+        out_dll = work / 'd3d11.dll'
+        _run([
+            lld_link,
+            '/DLL',
+            '/MACHINE:X86',
+            '/NODEFAULTLIB',
+            '/ENTRY:DllMain',
+            '/Brepro',
+            f'/DEF:{NATIVE_DIR / EXPORT_DEF}',
+            f'/OUT:{out_dll}',
+            *objs,
+            *libs,
+        ])
+        raw = out_dll.read_bytes()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def build_dll(output: Path | None = None) -> tuple[bytes, str]:
+    """Compile the Win32 x86 d3d11.dll proxy, or use a bundled prebuilt DLL."""
+    try:
+        raw, digest = _build_cached(source_digest())
+    except RuntimeError:
+        if not PREBUILT_DLL.is_file():
+            raise
+        raw = PREBUILT_DLL.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+    if output is not None:
+        atomic_write(Path(output), raw)
+    return raw, digest
+
+
+def install(lab: Path, *, overwrite_shaders: bool = False) -> dict:
+    """Install d3d11.dll and default HLSL shader pack into a client lab."""
+    client = Path(lab) / 'client'
+    if not client.is_dir():
+        raise FileNotFoundError(f'Client directory not found: {client}')
+    raw, digest = build_dll()
+    dll_path = client / 'd3d11.dll'
+    atomic_write(dll_path, raw)
+
+    shaders_dst = client / 'shaders'
+    shaders_dst.mkdir(parents=True, exist_ok=True)
+    (shaders_dst / 'overrides').mkdir(exist_ok=True)
+    installed_shaders = []
+    for name in SHADER_FILES:
+        dst = shaders_dst / name
+        if overwrite_shaders or not dst.exists():
+            atomic_write(dst, (SHADERS_DIR / name).read_bytes())
+        installed_shaders.append(name)
+    return dict(dll=str(dll_path), sha256=digest, size=len(raw), shaders=tuple(installed_shaders))
+
+
+def uninstall(lab: Path) -> bool:
+    """Remove d3d11.dll proxy from a client lab (keeps user-edited shaders/)."""
+    dll_path = Path(lab) / 'client' / 'd3d11.dll'
+    if dll_path.exists():
+        dll_path.unlink()
+        return True
+    return False
+
+
+def has_dll(lab: Path) -> bool:
+    """Return True if the lab has a local d3d11.dll proxy installed."""
+    return (Path(lab) / 'client' / 'd3d11.dll').is_file()
+
+
+def restore_stock_executable(lab: Path, manifest: dict) -> dict:
+    """Restore unmodified stock wotblitz.exe from manifest['game'] when available.
+
+    Enables seamless 0.4.0 -> 0.5.0 migration on ordinary labs without re-downloading
+    game files. On standalone/copied labs where no unmodified source exists, leaves the
+    existing executable untouched (d3d11.dll patches both stock and legacy executables).
+    """
+    from . import client_patch
+
+    lab = Path(lab)
+    target = lab / 'client' / 'wotblitz.exe'
+    if not target.is_file() or target.is_symlink():
+        return manifest
+    with target.open('rb') as handle:
+        current = hashlib.file_digest(handle, 'sha256').hexdigest()
+    if current == client_patch.BUILD_SHA256:
+        if manifest.get('client_exe_sha256') != client_patch.BUILD_SHA256:
+            updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
+            client_patch._write_manifest(lab / 'manifest.json', updated)
+            return updated
+        return manifest
+
+    game = manifest.get('game')
+    if not game:
+        return manifest
+    stock = Path(game) / 'wotblitz.exe'
+    if not stock.is_file():
+        return manifest
+    with stock.open('rb') as handle:
+        stock_digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+    if stock_digest != client_patch.BUILD_SHA256:
+        return manifest
+
+    client_patch._write_client(target, stock.read_bytes())
+    updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
+    client_patch._write_manifest(lab / 'manifest.json', updated)
+    return updated
+
+
+def configure_wine_environment(environment: dict, lab: Path) -> dict:
+    """Ensure Wine/Proton loads the local d3d11.dll proxy before System32/DXVK."""
+    if not (Path(lab) / 'client' / 'd3d11.dll').is_file():
+        return environment
+    existing = environment.get('WINEDLLOVERRIDES', '')
+    parts = [p.strip() for p in existing.split(';') if p.strip()]
+    if not any(p.lower().startswith('d3d11=') for p in parts):
+        parts.append('d3d11=n,b')
+        environment['WINEDLLOVERRIDES'] = ';'.join(parts)
+    return environment
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description='Build/install Solbreaker Win32 d3d11.dll shader pack')
+    parser.add_argument('--lab', type=Path, help='Target lab directory containing client/')
+    parser.add_argument('--out', type=Path, help='Write compiled d3d11.dll to this path')
+    parser.add_argument('--overwrite-shaders', action='store_true', help='Overwrite existing shaders/*.hlsl in lab')
+    parser.add_argument('--restore-stock', action='store_true', help='Restore unmodified stock wotblitz.exe in --lab')
+    parser.add_argument('--remove', action='store_true', help='Remove d3d11.dll proxy from --lab')
+    args = parser.parse_args(argv)
+    if args.remove:
+        if not args.lab:
+            parser.error('--remove requires --lab')
+        removed = uninstall(args.lab)
+        print('Removed d3d11.dll' if removed else 'd3d11.dll was not installed')
+        return 0
+    if args.lab:
+        info = install(args.lab, overwrite_shaders=args.overwrite_shaders)
+        print(f"Installed {info['dll']} ({info['size']} bytes, sha256={info['sha256'][:16]}...)")
+        if args.restore_stock:
+            from .connection import ensure_lab
+            lab_path, manifest = ensure_lab(args.lab)
+            updated = restore_stock_executable(lab_path, manifest)
+            print(f"Executable sha256={updated.get('client_exe_sha256', 'unknown')[:16]}...")
+        return 0
+    raw, digest = build_dll(args.out)
+    print(f'Built d3d11.dll ({len(raw)} bytes, sha256={digest})')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
