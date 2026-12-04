@@ -86,7 +86,8 @@ def copied_game(lab, manifest, *, digest=None):
     if digest is None:
         with executable.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    if (executable.stat().st_nlink != 1 or digest == BUILD_SHA256
+    from .client_dll import has_dll
+    if (executable.stat().st_nlink != 1 or (digest == BUILD_SHA256 and not has_dll(lab))
             or digest != manifest['client_exe_sha256']
             or dvpl.read(game / 'Data/version.txt.dvpl').decode().strip() != VERSION):
         raise ValueError('Клиент отличается от подготовленной копии')

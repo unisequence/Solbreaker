@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.1
+
+- Fixed a client crash when opening or creating a training room under the
+  `d3d11.dll` proxy (`room_parameter` still called a removed `.mkray` address
+  instead of `bs_set_int`).
+- Fixed the **Sense Leakage** mode card and updated resources missing on
+  clients upgraded from 0.4.x (including Windows copied labs where
+  `refresh_client_resources` was skipped): `install_sandbox_bindings` now
+  re-patches `GameTypeScreen.yaml.dvpl` and the hangar UI files
+  (`SANDBOX_BINDINGS_VERSION = 56`).
+- Automatically install and update the bundled `d3d11.dll` on client launch so
+  existing 0.4.x labs migrate to the runtime proxy and stock `wotblitz.exe`
+  without manual steps.
+
+### Русский
+
+- Исправлен вылет клиента при открытии или создании тренировочной комнаты под
+  прокси `d3d11.dll` (`room_parameter` всё ещё обращался к старому адресу
+  удалённой секции `.mkray` вместо `bs_set_int`).
+- Исправлено отсутствие карточки режима **«Утечка смысла»** и новых ресурсов на
+  клиентах, обновлённых с 0.4.x (включая скопированные Windows-лабы, где раньше
+  пропускался `refresh_client_resources`): миграция теперь перепатчивает
+  `GameTypeScreen.yaml.dvpl` и файлы ангара (`SANDBOX_BINDINGS_VERSION = 56`).
+- Добавлена автоматическая установка и обновление встроенного `d3d11.dll` при
+  запуске клиента, чтобы старые лабы 0.4.x сами переходили на прокси и стоковый
+  `wotblitz.exe`.
+
 ## 0.5.0
 
 - Added the **Sense Leakage** free-for-all mode with random ability draws on

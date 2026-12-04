@@ -82,7 +82,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 55
+SANDBOX_BINDINGS_VERSION = 56
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -1196,7 +1196,8 @@ def install_sandbox_bindings(lab, manifest):
         GAME_TYPE_CARD: patched_resource(source/'Data'/GAME_TYPE_CARD, GAME_TYPE_CARD),
     }
     patches.update(sense_card_patches())
-    for relative in (*SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
+    for relative in (GAME_TYPES, HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL,
+                     *SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                      *SENSE_EFFECT_CATALOGS, COMMUNITY_LIST):
         original = source/'Data'/relative
         if original.is_file():

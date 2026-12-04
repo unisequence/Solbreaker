@@ -3058,6 +3058,10 @@ static const char *room_text(const NativeString *value) {
 }
 
 static void room_parameter(void *view, const char *name, int value) {
+#ifdef SOLBREAKER_DLL
+    extern void bs_set_int(void *view, const char *name, int32_t value);
+    bs_set_int(view, name, (int32_t)value);
+#else
     /* The battle settings adapter takes ECX=view, EDX=name, EAX=value,
      * and EBX=the relocated image base. */
     uint32_t base = 0x400000u + sandbox_delta();
@@ -3065,6 +3069,7 @@ static void room_parameter(void *view, const char *name, int value) {
         : "+c"(view), "+d"(name), "+a"(value)
         : [base]"r"(base), [entry]"S"(base + 0x471df29u)
         : "memory", "cc");
+#endif
 }
 
 typedef struct { int mode, lives, minutes, bots1, bots2, ammo, large_teams, difficulty; } RoomOptions;

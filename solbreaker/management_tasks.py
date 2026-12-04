@@ -110,6 +110,11 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from . import client_atgm_aim, client_dll, client_patch, client_sandbox
         from .resource_source import copied_game, is_prepared_copy
         standalone = is_prepared_copy(manifest)
+        if client_dll.PREBUILT_DLL.is_file():
+            prebuilt_bytes = client_dll.PREBUILT_DLL.read_bytes()
+            installed_dll = lab / 'client' / 'd3d11.dll'
+            if not installed_dll.is_file() or installed_dll.read_bytes() != prebuilt_bytes:
+                client_dll.install(lab)
         dll_mode = client_dll.has_dll(lab)
         if dll_mode:
             if not standalone:
@@ -133,7 +138,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         elif profile is not None or (url and not connection_url_matches(lab, url)):
             _apply_connection(lab, profile, url)
             lab, manifest = ensure_lab(lab)
-        if not standalone:
+        source_dir = manifest.get('source_game') or manifest.get('game')
+        if not standalone or (source_dir and Path(source_dir).is_dir()):
             refresh_client_resources(lab, manifest, lighting)
         from .client_ui import install_server_name
         install_server_name(lab)
