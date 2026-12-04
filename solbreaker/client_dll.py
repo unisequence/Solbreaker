@@ -13,12 +13,29 @@ from __future__ import annotations
 import argparse
 from functools import lru_cache
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
-from .connection import atomic_write
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='.tmp-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 NATIVE_DIR = Path(__file__).resolve().parent / 'native' / 'client_dll'
 SHADERS_DIR = NATIVE_DIR / 'shaders'
@@ -205,7 +222,7 @@ def build_dll(output: Path | None = None) -> tuple[bytes, str]:
         raw = PREBUILT_DLL.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
     if output is not None:
-        atomic_write(Path(output), raw)
+        _atomic_write(Path(output), raw)
     return raw, digest
 
 
@@ -216,7 +233,7 @@ def install(lab: Path, *, overwrite_shaders: bool = False) -> dict:
         raise FileNotFoundError(f'Client directory not found: {client}')
     raw, digest = build_dll()
     dll_path = client / 'd3d11.dll'
-    atomic_write(dll_path, raw)
+    _atomic_write(dll_path, raw)
 
     shaders_dst = client / 'shaders'
     shaders_dst.mkdir(parents=True, exist_ok=True)
@@ -225,7 +242,7 @@ def install(lab: Path, *, overwrite_shaders: bool = False) -> dict:
     for name in SHADER_FILES:
         dst = shaders_dst / name
         if overwrite_shaders or not dst.exists():
-            atomic_write(dst, (SHADERS_DIR / name).read_bytes())
+            _atomic_write(dst, (SHADERS_DIR / name).read_bytes())
         installed_shaders.append(name)
     return dict(dll=str(dll_path), sha256=digest, size=len(raw), shaders=tuple(installed_shaders))
 
