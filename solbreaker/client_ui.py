@@ -918,9 +918,16 @@ action SolbreakerSettingsSaved(int arg1)
         root, = document['Prototypes']
         if root.get('name') != 'GameType':
             raise ValueError('Unsupported game type card')
-        root.setdefault('bindings', []).append(['visible',
+        bindings = root.setdefault('bindings', [])
+        visible_binding = ['visible',
             'mode.gameMode == eGameMode.Regular or mode.gameMode == eGameMode.Rating or ('
-            + client_bot_mode.CARD_PROVING_GROUND + ') or (' + client_bot_mode.CARD_SENSE + ')'])
+            + client_bot_mode.CARD_PROVING_GROUND + ') or (' + client_bot_mode.CARD_SENSE + ')']
+        for index, row in enumerate(bindings):
+            if row and row[0] == 'visible':
+                bindings[index] = visible_binding
+                break
+        else:
+            bindings.append(visible_binding)
         client_bot_mode.patch_card(document)
     elif relative == GAME_TYPES:
         panes = [item for item in walk_dicts(document) if item.get('name') == 'Pane'
@@ -1042,13 +1049,14 @@ def community_icon_patches():
     }
 
 
-def install_chat_filter(lab, manifest):
+def install_chat_filter(lab, manifest, *, use_external_source=True):
     """Disable word filtering in the prepared client while retaining domain rules."""
     if manifest.get('chat_filter_version') == 2:
         return manifest
     from .connection import atomic_write
 
-    game = Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+    game = (Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+            if use_external_source else (lab/'client').resolve(strict=True))
     source = game/'Data/MessageFilters'
     patches = {}
     for original in sorted(source.glob('*_messenger_oldictionary.yaml.dvpl')):
@@ -1179,7 +1187,7 @@ def install_ui_guards(lab):
             "changed": changed, "files": list(patches)}
 
 
-def install_sandbox_bindings(lab, manifest):
+def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
     """Update sandbox controls, local labels and inventory in a prepared client."""
     if manifest.get('sandbox_bindings_version') == SANDBOX_BINDINGS_VERSION:
         return manifest
@@ -1188,24 +1196,29 @@ def install_sandbox_bindings(lab, manifest):
     data = lab/'client/Data'
     if not all((data/relative).is_file() for relative in (KEYBOARD_OPTIONS, *SANDBOX_BINDING_STRINGS)):
         return manifest
-    source = Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+    source = (Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+              if use_external_source else (lab/'client').resolve(strict=True))
     overrides = dict(manifest.get('ui_overrides', {}))
     patches = {
         KEYBOARD_OPTIONS: patched_resource(data/KEYBOARD_OPTIONS, KEYBOARD_OPTIONS),
-        INVENTORY_PANEL: patched_resource(source/'Data'/INVENTORY_PANEL, INVENTORY_PANEL),
-        GAME_TYPE_CARD: patched_resource(source/'Data'/GAME_TYPE_CARD, GAME_TYPE_CARD),
+        GAME_TYPE_CARD: patched_resource((source/'Data'/GAME_TYPE_CARD if use_external_source else data/GAME_TYPE_CARD),
+                                         GAME_TYPE_CARD),
     }
     patches.update(sense_card_patches())
-    for relative in (GAME_TYPES, HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL,
-                     *SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
-                     *SENSE_EFFECT_CATALOGS, COMMUNITY_LIST):
-        original = source/'Data'/relative
-        if original.is_file():
-            patches[relative] = patched_resource(original, relative)
-    if COMMUNITY_LIST in patches:
+    if use_external_source:
+        patches[INVENTORY_PANEL] = patched_resource(source/'Data'/INVENTORY_PANEL, INVENTORY_PANEL)
+        for relative in (GAME_TYPES, HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL,
+                         *SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
+                         *SENSE_EFFECT_CATALOGS, COMMUNITY_LIST):
+            original = source/'Data'/relative
+            if original.is_file():
+                patches[relative] = patched_resource(original, relative)
+        if COMMUNITY_LIST in patches:
+            patches.update(community_icon_patches())
+        from .server_identity import server_name
+        patches.update(_fallback_locale_patches(source, server_name(manifest)))
+    else:
         patches.update(community_icon_patches())
-    from .server_identity import server_name
-    patches.update(_fallback_locale_patches(source, server_name(manifest)))
     for relative in SANDBOX_BINDING_STRINGS:
         strings = yaml.load(dvpl.read(data/relative), Loader=_StringsLoader)
         strings.update(CONSUMABLE_STRINGS[relative])

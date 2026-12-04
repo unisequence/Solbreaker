@@ -56,7 +56,23 @@ def _launch_proton(args, lab, manifest, environment):
                                 print(f'Could not open replay folder: {error}', file=sys.stderr)
 
 
-def refresh_client_resources(lab, manifest, lighting):
+def _has_compatible_source(manifest):
+    from . import dvpl
+    from .build_info import VERSION
+
+    source_dir = manifest.get('source_game') or manifest.get('game')
+    if not source_dir:
+        return False
+    version_file = Path(source_dir) / 'Data' / 'version.txt.dvpl'
+    if not version_file.is_file():
+        return False
+    try:
+        return dvpl.read(version_file).decode().strip() == VERSION
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+
+
+def refresh_client_resources(lab, manifest, lighting, *, use_external_source=True):
     from .client_battle_settings import upgrade_form
     from .client_ui import install_chat_filter, install_sandbox_bindings, install_training_maps
     from .client_practice_picker import install as install_target_picker
@@ -69,26 +85,28 @@ def refresh_client_resources(lab, manifest, lighting):
     from .client_patch import BUILD_SHA256
     from .client_sandbox import OUTPUT_SHA256
 
-    manifest = upgrade_form(lab, manifest)
-    manifest = install_sandbox_bindings(lab, manifest)
-    manifest = install_chat_filter(lab, manifest)
+    extra = {} if use_external_source else {'use_external_source': False}
+    manifest = upgrade_form(lab, manifest, **extra)
+    manifest = install_sandbox_bindings(lab, manifest, **extra)
+    manifest = install_chat_filter(lab, manifest, **extra)
     install_target_picker(lab)
-    manifest = install_reticle(lab, manifest)
+    manifest = install_reticle(lab, manifest, **extra)
     install_time_stop(lab)
     install_training_maps(lab, manifest)
-    manifest = install_weather_maps(lab, manifest)
+    manifest = install_weather_maps(lab, manifest, **extra)
     install_proving_ground(lab, manifest)
     install_sense_lobby(lab, manifest)
     legacy_lighting = os.environ.get('SOLBREAKER_MINES_LIGHTING', 'day') if lighting is None else 'day'
     if legacy_lighting not in ('day', 'evening'):
         raise ValueError('SOLBREAKER_MINES_LIGHTING must be day or evening')
     lighting = lighting or ('evening' if legacy_lighting == 'evening' else 'original')
-    if lighting != 'original' or manifest.get('mines_evening_overlay') or manifest.get('map_lighting_overlays'):
+    if (use_external_source
+            and (lighting != 'original' or manifest.get('mines_evening_overlay') or manifest.get('map_lighting_overlays'))):
         _, manifest = ensure_lab(lab)
         apply_preset(lab, manifest, lighting, mines_only=legacy_lighting == 'evening')
-    if manifest.get('client_exe_sha256') == OUTPUT_SHA256 or (
+    if use_external_source and (manifest.get('client_exe_sha256') == OUTPUT_SHA256 or (
         has_dll(lab) and manifest.get('client_exe_sha256') == BUILD_SHA256
-    ):
+    )):
         from .client_motion_blur import install_motion_blur
         _, manifest = ensure_lab(lab)
         install_motion_blur(lab, manifest)
@@ -138,9 +156,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         elif profile is not None or (url and not connection_url_matches(lab, url)):
             _apply_connection(lab, profile, url)
             lab, manifest = ensure_lab(lab)
-        source_dir = manifest.get('source_game') or manifest.get('game')
-        if not standalone or (source_dir and Path(source_dir).is_dir()):
-            refresh_client_resources(lab, manifest, lighting)
+        refresh_client_resources(lab, manifest, lighting,
+                                 use_external_source=(not standalone or _has_compatible_source(manifest)))
         from .client_ui import install_server_name
         install_server_name(lab)
         _, manifest = ensure_lab(lab)

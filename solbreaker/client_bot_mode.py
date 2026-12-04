@@ -190,19 +190,27 @@ def patch_card(document):
             raise ValueError('Unsupported local bot card graphic: '+key)
         # The raw description key is the server's existing local-mode marker.
         # A genuine Rating mode7 from another server keeps its original icon.
-        matches[0][2] = ('when '+CARD_BOT_MODE+' -> "'+after+'", '+matches[0][2][5:])
+        if CARD_BOT_MODE not in matches[0][2]:
+            matches[0][2] = ('when '+CARD_BOT_MODE+' -> "'+after+'", '+matches[0][2][5:])
     sprite, = [row for row in values if row[:2] == ['string', 'sprite']]
-    sprite[2] = 'when '+CARD_PROVING_GROUND+' -> "'+PROVING_GROUND_COVER+'", '+sprite[2][5:]
-    sprite[2] = 'when '+CARD_SENSE+' -> "'+SENSE_COVER+'", '+sprite[2][5:]
+    if CARD_PROVING_GROUND not in sprite[2]:
+        sprite[2] = 'when '+CARD_PROVING_GROUND+' -> "'+PROVING_GROUND_COVER+'", '+sprite[2][5:]
+    if CARD_SENSE not in sprite[2]:
+        sprite[2] = 'when '+CARD_SENSE+' -> "'+SENSE_COVER+'", '+sprite[2][5:]
     # Keep the picker label short. The queue reads the rules-specific title.
+    patched_title = f'when {CARD_BOT_MODE} -> localize("{BOTS_TITLE}"), mode.gameModeOptions.title'
     title_node, = [node for node in _walk(root)
-                   if ['UITextComponent.text', 'mode.gameModeOptions.title'] in node.get('bindings', ())]
+                   if any(binding == ['UITextComponent.text', 'mode.gameModeOptions.title']
+                          or binding == ['UITextComponent.text', patched_title]
+                          for binding in node.get('bindings', ()))]
     title_node['components']['SizePolicy']['horizontalPolicy'] = 'PercentOfParent'
     title_node['components']['UITextComponent']['fitting'] = 'FITTING_REDUCE'
     title, = title_node['bindings']
-    title[1] = f'when {CARD_BOT_MODE} -> localize("{BOTS_TITLE}"), mode.gameModeOptions.title'
+    title[1] = patched_title
     content, = [child for child in root['children'] if child.get('name') == 'GameTypeContent']
     icon, = [child for child in content['children'] if child.get('name') == 'Icon']
     if any(row[0] == 'visible' for row in icon.get('bindings', [])):
         raise ValueError('Unsupported local bot card icon visibility')
-    icon.setdefault('children', []).append(_native_label(CARD_BOT_MODE, card=True))
+    children = icon.setdefault('children', [])
+    if not any(child.get('name') == BADGE_NAME for child in children):
+        children.append(_native_label(CARD_BOT_MODE, card=True))

@@ -20,16 +20,19 @@ _STOCK_RESOURCES = (
 )
 
 
-def install(lab, manifest):
+def install(lab, manifest, *, use_external_source=True):
     if manifest.get('reticle_ui_version') == _VERSION:
         return manifest
     from .client_ui import local_directory
 
-    source = Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+    source = (Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+              if use_external_source else (lab/'client').resolve(strict=True))
     data = lab/'client/Data'
+    if not use_external_source and not (data/_SPRITE_ROOT).is_dir():
+        return manifest
     resources = {}
     overrides = dict(manifest.get('ui_overrides', {}))
-    if manifest.get('reticle_ui_version'):
+    if manifest.get('reticle_ui_version') and use_external_source:
         for relative in _STOCK_RESOURCES:
             resources[data/relative] = (source/'Data'/relative).read_bytes()
             overrides.pop(relative, None)

@@ -163,7 +163,8 @@ def module_records(game, target):
 
 def install(lab):
     game = lab/'client'
-    if not (game/'Data/XML/item_defs/vehicles/common/nations.xml.dvpl').is_file():
+    if (not (game/'Data/XML/item_defs/vehicles/common/nations.xml.dvpl').is_file()
+            or not all((game/f'Data/Strings/{locale}.yaml.dvpl').is_file() for locale in ('en', 'ru'))):
         return
     path = lab/'documents'/INDEX
     if path.is_file() and path.stat().st_size == INDEX_SIZE:
