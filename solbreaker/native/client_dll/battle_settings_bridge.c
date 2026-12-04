@@ -85,7 +85,7 @@ static void bs_destroy_view(void *view) {
     ((DtorFn)FIELD(FIELD(view, 0), 0))(view, 1u);
 }
 
-static void bs_set_int(void *view, const char *name, int32_t value) {
+void bs_set_int(void *view, const char *name, int32_t value) {
     uint32_t d = g_sb_game_delta;
     uint8_t any_buf[20];
     uint8_t str_buf[24];
