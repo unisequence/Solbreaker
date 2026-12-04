@@ -36,7 +36,7 @@ def scene_path(name):
     return Path('3d/Maps')/name/(name+'.sc2.dvpl')
 
 
-def install_weather_maps(lab, manifest):
+def install_weather_maps(lab, manifest, *, use_external_source=True):
     """Build selectable variants from the pinned game beside each base scene."""
     import yaml
 
@@ -48,7 +48,8 @@ def install_weather_maps(lab, manifest):
     catalog = data/MAP_CATALOG_RESOURCE
     if not catalog.is_file() or manifest.get('weather_maps_version') == 1:
         return manifest
-    source = Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+    source = (Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+              if use_external_source else (lab/'client').resolve(strict=True))
     rows = yaml.safe_load(dvpl.read(catalog))
     maps = rows['maps']
     local_directory(data, source)

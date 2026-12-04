@@ -363,3 +363,50 @@ class ClientRepairs(unittest.TestCase):
                 self.assertEqual((self.client/t49.USA/relative).read_bytes(), b'modern atlas')
                 alias = self.client/t49.USA/relative.replace('A100_T49', 'T49P_OLD')
                 self.assertEqual(digest(alias.read_bytes()), originals[relative])
+
+    def test_standalone_source_check_and_idempotent_card_patch(self):
+        from solbreaker import client_bot_mode, client_ui
+        from solbreaker.build_info import VERSION
+        from solbreaker.management_tasks import _has_compatible_source
+        import yaml
+
+        (self.game/'Data').mkdir(parents=True, exist_ok=True)
+        (self.game/'Data/version.txt.dvpl').write_bytes(dvpl.encode(VERSION.encode()))
+        self.assertTrue(_has_compatible_source({'game': str(self.game)}))
+        (self.game/'Data/version.txt.dvpl').write_bytes(dvpl.encode(b'11.22.0.999 release/11.22.0 WOTB_Win7'))
+        self.assertFalse(_has_compatible_source({'game': str(self.game)}))
+
+        card = {
+            'Prototypes': [{
+                'name': 'GameType',
+                'components': {
+                    'UIDataLocalBindingsComponent': {
+                        'data': [
+                            ['string', 'sprite', 'when mode.gameMode == eGameMode.Rating -> "~res:/Gfx/UI/Hangar/GameTypes/battle-type_rating", "~res:/Gfx/UI/Hangar/GameTypes/battle-type_regular"'],
+                            ['string', 'gameModeSprite', 'when mode.gameMode == eGameMode.Rating -> "~res:/Gfx/Shared/icons/icon_game-mode_rating_colored", ""'],
+                        ]
+                    }
+                },
+                'children': [{
+                    'name': 'GameTypeContent',
+                    'children': [
+                        {'name': 'Title', 'components': {'SizePolicy': {}, 'UITextComponent': {}},
+                         'bindings': [['UITextComponent.text', 'mode.gameModeOptions.title']]},
+                        {'name': 'Icon', 'children': []},
+                    ],
+                }],
+            }]
+        }
+        card_path = self.root/'GameTypeSelector.yaml.dvpl'
+        card_path.write_bytes(dvpl.encode(yaml.safe_dump(card, sort_keys=False).encode()))
+        first = client_ui.patched_resource(card_path, client_ui.GAME_TYPE_CARD)
+        card_path.write_bytes(first)
+        second = client_ui.patched_resource(card_path, client_ui.GAME_TYPE_CARD)
+        doc = yaml.safe_load(dvpl.decode(second))
+        root = doc['Prototypes'][0]
+        visible = [b for b in root['bindings'] if b[0] == 'visible']
+        self.assertEqual(len(visible), 1)
+        self.assertIn(client_bot_mode.CARD_SENSE, visible[0][1])
+        icon = [c for c in root['children'][0]['children'] if c['name'] == 'Icon'][0]
+        badges = [c for c in icon['children'] if c.get('name') == client_bot_mode.BADGE_NAME]
+        self.assertEqual(len(badges), 1)

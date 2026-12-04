@@ -1092,7 +1092,7 @@ def patch_room(document):
 BATTLE_SETTINGS_UI_VERSION = 77
 
 
-def upgrade_form(lab, manifest):
+def upgrade_form(lab, manifest, *, use_external_source=True):
     """Refresh the installed native battle settings form in an idle client."""
     if manifest.get('battle_settings_ui_version') == BATTLE_SETTINGS_UI_VERSION:
         return manifest
@@ -1177,7 +1177,7 @@ def upgrade_form(lab, manifest):
             document = yaml.safe_load(dvpl.read(room))
             patch_room(document)
         else:
-            game = Path(manifest.get('source_game') or manifest['game'])
+            game = Path(manifest.get('source_game') or manifest['game']) if use_external_source else lab/'client'
             document = yaml.safe_load(dvpl.read(game/'Data'/ROOM))
             patch_room(document)
         content = dvpl.encode(yaml.safe_dump(document, sort_keys=False, allow_unicode=True,
@@ -1191,7 +1191,7 @@ def upgrade_form(lab, manifest):
     if actions.read_bytes() != actions_content:
         staged[actions] = actions_content
     overrides[ACTIONS] = sha256(actions_content).hexdigest()
-    source = manifest.get('source_game') or manifest.get('game')
+    source = (manifest.get('source_game') or manifest.get('game')) if use_external_source else None
     if source:
         from .client_ui import local_directory
         game = Path(source).resolve(strict=True)

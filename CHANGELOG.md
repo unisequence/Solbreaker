@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.2
+
+- Fixed `Proving ground requires the pinned SC2 map resources` on copied
+  (`resource_policy=copy`) clients when the original Steam installation of
+  World of Tanks Blitz has auto-updated to 11.22+. Client resource refresh now
+  checks `Data/version.txt.dvpl` before reading from the external game folder
+  and falls back to the lab's own pinned 11.21.0 copy for maps, weather
+  variants, and idempotent UI/card upgrades.
+
+### Русский
+
+- Исправлена ошибка `Proving ground requires the pinned SC2 map resources` на
+  скопированных клиентах (`resource_policy=copy`), если оригинальная папка
+  World of Tanks Blitz в Steam успела обновиться до 11.22+. Перед чтением
+  внешней папки игры теперь проверяется `Data/version.txt.dvpl`, а при
+  несовпадении версии обновление карт, погоды и карточек режимов берёт
+  ресурсы из собственной копии 11.21.0 внутри лабы.
+
 ## 0.5.1
 
 - Fixed a client crash when opening or creating a training room under the

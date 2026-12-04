@@ -118,18 +118,37 @@ def install(lab, manifest, *, bundle=BUNDLE, authored=_PROVING_GROUND):
             time.sleep(.15)
 
 
+def _source_has_pinned_version(source):
+    from .build_info import VERSION
+
+    version_file = Path(source)/'Data/version.txt.dvpl'
+    if not version_file.is_file():
+        return False
+    try:
+        return dvpl.read(version_file).decode().strip() == VERSION
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+
+
 def _install(lab, manifest, bundle, authored):
     from .client_ui import local_directory
     from .dev_map import _relative_path
+    from .resource_source import is_prepared_copy
 
     lab = Path(lab).resolve(strict=True)
     client = lab/'client'
     data = client/'Data'
     private = lab/'private'
-    source = Path(manifest.get('source_game',manifest['game'])).resolve(strict=True)
+    source = Path(manifest.get('source_game',manifest['game']))
+    if is_prepared_copy(manifest) and not _source_has_pinned_version(source):
+        source = client
+        if not private.is_dir() or not (source/'Data'/PARENT/f'{PARENT.name}.sc2.dvpl').is_file():
+            return
+    source = source.resolve(strict=True)
+    allow_self_source = is_prepared_copy(manifest) and source == client
     if (manifest_client_path(manifest['client']) != client or client.resolve(strict=True) != client
             or data.resolve(strict=True) != data or private.resolve(strict=True) != private
-            or lab.is_relative_to(source) or source.is_relative_to(lab)):
+            or lab.is_relative_to(source) or (source.is_relative_to(lab) and not allow_self_source)):
         raise ValueError('Proving ground requires a private Solbreaker installation')
     bundle_bytes = bundle.read_bytes()
     revision = f'{authored.compiler_version}-' + _digest(bundle_bytes)
