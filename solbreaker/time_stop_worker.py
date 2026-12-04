@@ -5,6 +5,7 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 import time
 
+from . import big_boss
 from .collision import Pose
 from .time_stop import (LEVELS, BurstState, EffectLedger, Level, MergeVisual, ProjectileTrace,
                         ReturnMotion, Snapshot, TimelineSimulation, prepare_world)
@@ -64,6 +65,9 @@ class Frame:
     shot_age: float | None = None
     movement_dispersion: float = 1.
     aim_progress: float = 0.
+    supply_next: float = 0.
+    owner_shield_until: float = 0.
+    shot_visuals: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,16 @@ def _frame(branch):
         spin = world.flight_spin(entity) if entity in world.dynamic_bodies else None
         return_motion = ReturnMotion(world.motion[entity], world._road_poses[entity],
                                      world._lean_states.get(entity), spin, branch.ground_motion)
+    original_uses = {slot.spec.ident: slot.uses for slot in branch.snapshot.consumables}
+    old_shield = branch.snapshot.suspended_shield
+    owner_shield_until = max(
+        (slot.activated_at + big_boss.SHIELD_DURATION[level]
+         for level, spec in enumerate(big_boss.SHIELD_SPECS)
+         if (slot := branch.consumables.get(spec.ident)) and slot.uses > original_uses.get(spec.ident, 0)),
+        default=0.)
+    if old_shield is not None:
+        owner_shield_until = max(owner_shield_until, old_shield.expires)
+    shot_visuals = branch.take_shot_visuals()
     return Frame(
         branch=branch.snapshot.ident, seconds=branch.time, pose=branch.pose,
         aim=branch.world.gun_angles[branch.entity], gun_packed=branch.gun.packed(),
@@ -123,10 +137,11 @@ def _frame(branch):
         consumables=tuple(branch.consumables.values()) if branch.ended else (),
         aim_lock=branch.aim_lock, autoaim_lost=autoaim_lost,
         ledger=branch.ledger if branch.ended else None, return_motion=return_motion,
-        merge_visuals=tuple(branch.merge_visuals) if return_motion is not None else (),
+        merge_visuals=branch.return_visuals() if return_motion is not None else (),
         burst=BurstState.capture(branch) if branch.ended else None,
         shot_age=None if branch.last_shot_at is None else branch.time - branch.last_shot_at,
-        movement_dispersion=branch.gun.movement_dispersion, aim_progress=branch.gun.aim_progress)
+        movement_dispersion=branch.gun.movement_dispersion, aim_progress=branch.gun.aim_progress,
+        supply_next=branch.supply_next, owner_shield_until=owner_shield_until, shot_visuals=shot_visuals)
 
 
 def _run_branch(requests, replies, geometry, rules, activation, world=None):

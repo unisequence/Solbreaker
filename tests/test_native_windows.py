@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from solbreaker.arena_owner import ArenaOwner, AsyncArenaOwner, Command, OwnerError
 from solbreaker.owner_channel import FramedChannel, configured_ipc
-from tools.rapier_fixture import library_path
 
 
 class EchoHandler:
@@ -40,10 +39,6 @@ def failing_factory():
 
 
 class NativeWindowsTests(unittest.TestCase):
-    def test_rapier_selects_native_windows_dll(self):
-        with patch('tools.rapier_fixture.sys.platform', 'win32'):
-            self.assertEqual(library_path().name, 'tfs_rapier_dynamic.dll')
-
     def test_socket_transport_is_available_on_windows(self):
         with patch('solbreaker.owner_channel.os.name', 'nt'):
             self.assertEqual(configured_ipc('socket'), 'socket')

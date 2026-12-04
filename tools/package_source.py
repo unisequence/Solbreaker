@@ -23,13 +23,11 @@ FILES = ('README.md', 'README.ru.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURI
 FOLDERS = ('solbreaker', 'tools', 'tests', 'examples', 'licenses', 'docs', 'requirements', '.github')
 OPTIONAL = ('LICENSE', 'LICENSE.md', 'LICENSE.txt')
 CRATES = ('sim_core', 'impact_core', 'armor_query', 'physics_core')
-SOURCE_CRATES = (*CRATES, 'rapier_dynamic')  # Historical fixture reader and Linux update compatibility.
+SOURCE_CRATES = CRATES
 WINDOWS_LIBRARIES = {crate: 'tfs_'+crate+'.dll' for crate in CRATES}
 WINDOWS_LIBRARIES['physics_core'] = 'solbreaker_physics_core.dll'
 LINUX_LIBRARIES = {crate: f'tfs_{crate}.so' for crate in CRATES}
 LINUX_LIBRARIES['physics_core'] = 'libsolbreaker_physics_core.so'
-# The Linux updater shipped through 0.3.0 validates this filename before replacing its own code.
-LINUX_LIBRARIES['rapier_dynamic'] = 'libtfs_rapier_dynamic.so'
 WHEEL = 'pybullet-3.2.7-cp312-cp312-win_amd64.whl'
 DEPOT_BUNDLE = 'tools/depotdownloader'
 DEPOT_NOTICES = {'LICENSE', 'DepotDownloader-source.tar.gz', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt'}

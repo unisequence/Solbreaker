@@ -141,10 +141,6 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(archive.read('Solbreaker/'+path), contact.read_bytes())
                 checksums = archive.read('Solbreaker/SHA256SUMS').decode()
                 self.assertIn(hashlib.sha256(contact.read_bytes()).hexdigest() + '  ' + path, checksums)
-                # The already-shipped 0.3.0 updater checks this path before loading the new updater.
-                legacy = 'solbreaker/native/rapier_dynamic/libtfs_rapier_dynamic.so'
-                self.assertEqual(archive.read('Solbreaker/'+legacy),
-                                 (native/'rapier_dynamic/libtfs_rapier_dynamic.so').read_bytes())
 
     def test_windows_package_accepts_rebuilt_contact_module(self):
         with TemporaryDirectory() as temporary:
@@ -259,7 +255,6 @@ class PackagingTests(unittest.TestCase):
                 target = root/'solbreaker/native'/crate/'target'
                 target.mkdir(parents=True)
                 (target/'secret').write_text('build')
-            (root/'solbreaker/native/rapier_dynamic/tfs_rapier_dynamic.dll').write_bytes(b'old')
             (root/'solbreaker/native/physics_core/libsolbreaker_physics_core.so').write_bytes(b'build')
             (root/'solbreaker/native/physics_core/solbreaker_physics_core.dll').write_bytes(b'build')
             self.write_file_list(root)

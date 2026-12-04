@@ -58,7 +58,7 @@ jobs:
         run: |
           rustup toolchain install 1.85.0 --profile minimal
           export CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target"
-          RUSTUP_TOOLCHAIN=1.85.0 python tools/build_native.py --jobs 2 --with-legacy-fixture
+          RUSTUP_TOOLCHAIN=1.85.0 python tools/build_native.py --jobs 2
           python tools/build_contact_queries.py --output-dir "$RUNNER_TEMP/linux-contact"
       - name: Build Windows physics libraries from the same sources
         run: |

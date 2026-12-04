@@ -55,7 +55,7 @@ class NavigationCacheTests(unittest.TestCase):
         self.addCleanup(self.scene.close)
         self.store.load(self.scene, self.terrain)
 
-    def build(self, *, cached=True, entity=201, width=.7, engine_power=380.):
+    def build(self, *, cached=True, entity=201, width=.7, engine_power=380., defer_landmarks=False):
         world = CollisionWorld.__new__(CollisionWorld)
         world.assets = self.scene
         world.terrain = self.terrain
@@ -69,7 +69,8 @@ class NavigationCacheTests(unittest.TestCase):
         if not cached:
             self.scene.mesh_files.prepared = None
         try:
-            return finish(Navigation.build(world, (entity,), {entity: (7., 0., 7.)}))
+            return finish(Navigation.build(world, (entity,), {entity: (7., 0., 7.)},
+                                           defer_landmarks=defer_landmarks))
         finally:
             self.scene.mesh_files.prepared = prepared
 
@@ -107,6 +108,33 @@ class NavigationCacheTests(unittest.TestCase):
         self.assertGreater(stronger.build_timings['nav_cache_hits'], 0)
         self.assert_nav_equal(self.build(cached=False, width=1.9), wide)
         self.assert_nav_equal(self.build(cached=False, engine_power=550.), stronger)
+
+    def test_deferred_landmarks_leave_initial_search_usable(self):
+        nav = self.build(defer_landmarks=True)
+        initial = nav.searches[201]
+        self.assertTrue(nav.actor_climb_costs[201])
+        self.assertFalse(initial.landmark_terms)
+        self.assertFalse(initial.done)
+        nav.step(budget=1)
+        self.assertFalse(nav._landmark_fields)
+        for _ in range(100):
+            nav.step()
+            if nav._landmark_builder is None:
+                break
+        self.assertIsNone(nav._landmark_builder)
+        self.assertTrue(initial.path)
+        self.assertFalse(initial.landmark_terms)
+        later = nav.request(201, (7., 0., 7.), (-7., 0., -7.))
+        self.assertTrue(later.landmark_terms)
+        while nav.queue:
+            nav.step()
+        self.assertTrue(later.path)
+
+    def test_close_cancels_deferred_landmarks(self):
+        nav = self.build(defer_landmarks=True)
+        nav.close()
+        self.assertIsNone(nav._landmark_builder)
+        self.assertFalse(nav._landmark_fields)
 
     def test_derived_corruption_rebuilds_exact_bytes(self):
         self.build()

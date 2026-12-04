@@ -26,7 +26,8 @@ LIGHT_BLAST_AIR_DAMPING = .0017
 CLIENT_GAME_MODE = 27
 # Vehicle.publicStateModifiers key. The client maps this to particle extra 23.
 BOSS_AURA_MODIFIER = 129
-# Per-level public vehicle extras. 128 is the Megashot charger.
+# Per-level public vehicle extras.
+MEGASHOT_CHARGED_MODIFIER = 128
 # All five native healing modifiers use the same visual callbacks.
 # Reuse the fourth visual for a level-five healer and reserve 122 for Supply.
 HEAL_AURA_MODIFIERS = (118, 119, 120, 121, 121)
@@ -108,6 +109,75 @@ ROLE_EFFECTS = frozenset(spec.compact_id for role in (BOMBER, REGENERATOR)
 HEAL_SHOT_EFFECTS = tuple(((53+level) << 8) | 0xfd for level in range(5))
 
 
+# Provisions share native item numbers with consumables. Their separate input
+# IDs keep a life containing both unambiguous in the three ability slots.
+def _provision(tag, ident, native):
+    return ConsumableSpec(tag, ident, (native << 8) | 0xfd, 0., 0.)
+
+
+TECH_AMPLIFIER = _provision('bigBoss', 210, 47)
+KINETIC_SHIELD = _provision('permanentDamageShieldL1', 211, 48)
+HEALING_SHOT = _provision('healingShotL1', 212, 53)
+CATALYST_BOOST = _provision('killerPassiveL1', 213, 58)
+BOMBER_BOOST = _provision('kamikazePassiveL1', 214, 63)
+
+
+# Original provision numbers occupy consecutive ranges. Input IDs above
+# the native consumable range leave all five grades independently routable.
+RANKED_PROVISIONS = {
+    base: (base, *(_provision(base.tag[:-1] + str(level+1), 215 + family*4 + level-1,
+                             (base.compact_id >> 8) + level) for level in range(1, ROLE_LEVEL_COUNT)))
+    for family, base in enumerate((KINETIC_SHIELD, HEALING_SHOT, CATALYST_BOOST, BOMBER_BOOST))
+}
+_RANKS = {spec.ident: (base.ident, level)
+          for base, family in RANKED_PROVISIONS.items() for level, spec in enumerate(family)}
+_RANKS.update((spec.ident, (family[0].ident, level))
+              for family in (*ROLE_ACTIVE.values(), SHIELD_SPECS) for level, spec in enumerate(family))
+
+
+def rank(slots, family, at=None):
+    """Strongest installed grade, optionally limited to a currently active use."""
+    best = None
+    for state in slots:
+        if state is None or at is not None and (not state.uses or at >= state.active_until):
+            continue
+        grade = _RANKS.get(state.spec.ident)
+        if grade and grade[0] == family.ident and (best is None or grade[1] > best):
+            best = grade[1]
+    return best
+
+
+def carries(slots, spec):
+    return any(slot is not None and slot.spec.ident == spec.ident for slot in slots)
+
+
+def healing_wave(slots, due):
+    family = ROLE_ACTIVE[REGENERATOR][0].ident
+    active = [s for s in slots if s and s.uses and s.activated_at < due <= s.active_until + 1e-8
+              and _RANKS.get(s.spec.ident, (None,))[0] == family]
+    if not active:
+        return None
+    ends = max(s.active_until for s in active)
+    count = 1 + math.floor((ends - due + 1e-8) / HEAL_INTERVAL)
+    return count, max(_RANKS[s.spec.ident][1] for s in active)
+
+
+def sense_shell(shell, slots, now):
+    """Snapshot independent provisions and poison when firing a FFA round."""
+    damage = shell.damage
+    if carries(slots, TECH_AMPLIFIER):
+        damage *= SHELL_DAMAGE
+    catalyst = rank(slots, CATALYST_BOOST)
+    if catalyst is not None:
+        damage *= CATALYST_DAMAGE[catalyst]
+    poison = rank(slots, ROLE_ACTIVE[CATALYST][0], now)
+    heal = rank(slots, HEALING_SHOT)
+    if damage != shell.damage or poison is not None or heal is not None:
+        return replace(shell, damage=damage, poison_level=poison if poison is not None else shell.poison_level,
+                       healing_level=heal if heal is not None else shell.healing_level)
+    return shell
+
+
 def hud_consumable_id(compact_id):
     return SUPPLY_HUD_ID if compact_id in SUPPLY_LEVELS else compact_id
 
@@ -121,10 +191,16 @@ def role_shell(shell, role, level, *, poisoned=False):
     return shell
 
 
-def megashot(shell):
+def megashot(shell, *, native_effect=True):
+    # Sense uses the railgun tracer on the projectile separately from the
+    # original shell's impact effect. Guided and specialised shell effects
+    # need the ordinary impact fallback when fired as a railgun.
+    effect = MEGASHOT_EFFECT if native_effect else shell.effect_index
+    if not native_effect and (shell.missile is not None or not 0 <= effect <= 15):
+        effect = 4  # mediumArmorPiercing in the pinned shot_effects.xml
     return replace(shell, kind='ARMOR_PIERCING', railgun=True,
                    damage=shell.damage*MEGASHOT_DAMAGE, speed=MEGASHOT_SPEED,
-                   gravity=0., missile=None, effect_index=MEGASHOT_EFFECT)
+                   gravity=0., missile=None, effect_index=effect)
 
 
 class Poison(NamedTuple):
@@ -156,7 +232,68 @@ class SupplyAura:
     next_pulse: float
 
 
-class BigBoss:
+def effects(arena):
+    """Combat state on an authoritative arena or a role-only replay/test mirror."""
+    return getattr(arena, 'boss_effects', None) or getattr(arena, 'big_boss', None)
+
+
+def branch_supply(slots, branch_time, now, next_pulse):
+    """Move a personal supply aura between world clocks without an extra pulse."""
+    active = [s for s in slots if s.spec.compact_id in SUPPLY_LEVELS and s.uses and s.active_until > branch_time]
+    if active:
+        return SupplyAura(now + max(s.active_until for s in active) - branch_time,
+                          max(SUPPLY_LEVELS[s.spec.compact_id] - 1 for s in active),
+                          now + max(0., next_pulse - branch_time))
+    return None
+
+
+class Effects:
+    """Temporary combat effects shared with FFA, independent of tickets and roles."""
+    def __init__(self):
+        self.impulses = {}
+        self.blast_landings = {}
+        self.traps = []
+        self.next_trap = 1
+        self.heal_waves = {}
+        self.supply_auras = {}
+        self.supply_bonuses = {}
+        self.shields = {}
+        self.next_shield = 1
+        self.poison = {}
+
+    def grant_shield(self, entity, now, duration):
+        self.shields[entity] = RegeneratorShield(self.next_shield, now, now+duration)
+        self.next_shield += 1
+
+    def active_shield(self, entity, now):
+        shield = self.shields.get(entity)
+        return shield if shield is not None and shield.started <= now < shield.expires else None
+
+    def take_shield(self, entity, now, *, ident=None):
+        shield = self.active_shield(entity, now)
+        if shield is None or (ident is not None and shield.ident != ident):
+            return False
+        del self.shields[entity]
+        return True
+
+    def vehicle_effects(self, entity):
+        effects = []
+        if entity in self.shields:
+            shield = self.shields[entity]
+            effects.append((1, 1, shield.started, shield.expires))
+        poisons = self.poison.get(entity)
+        if poisons:
+            start = min(poison.started for poison in poisons.values())
+            expires = max(poison.next_tick + (poison.remaining-1)*POISON_INTERVAL
+                          for poison in poisons.values())
+            effects.append((2, 2, start, expires))
+        return tuple(effects)
+
+    def pull(self, team, position, mass):
+        return gravity_pull(self.traps, team, position, mass)
+
+
+class BigBoss(Effects):
     def __init__(self, vehicles, seed, *, endless=False, bosses_per_team=1):
         if type(bosses_per_team) is not int or bosses_per_team < 1:
             raise ValueError('Big Boss requires at least one boss per team')
@@ -173,20 +310,11 @@ class BigBoss:
             self.bosses.update(vehicle.entity_id for vehicle in selected)
         self.lives = dict.fromkeys(self.bosses, LIVES)
         self.tickets = [] if endless else [TICKETS * bosses_per_team] * 2
-        self.impulses = {}
-        self.blast_landings = {}
+        super().__init__()
         self._role_rng = random.Random(seed + ':minions')
         self.roles = {}
         self.levels = {}
         self.experience = {}
-        self.traps = []
-        self.next_trap = 1
-        self.heal_waves = {}
-        self.supply_auras = {}
-        self.supply_bonuses = {}
-        self.shields = {}
-        self.next_shield = 1
-        self.poison = {}
         for entity in sorted(vehicles):
             if entity not in self.bosses:
                 self.assign_role(entity)
@@ -226,42 +354,11 @@ class BigBoss:
         cards = (((ROLE_PROVISION[role] + level) << 8) | 0xfd, ROLE_ACTIVE[role][level].compact_id)
         return (*cards, SHIELD_SPECS[level].compact_id) if role == REGENERATOR else cards
 
-    def grant_shield(self, entity, now, duration):
-        self.shields[entity] = RegeneratorShield(self.next_shield, now, now+duration)
-        self.next_shield += 1
-
-    def active_shield(self, entity, now):
-        shield = self.shields.get(entity)
-        return shield if shield is not None and shield.started <= now < shield.expires else None
-
-    def take_shield(self, entity, now, *, ident=None):
-        shield = self.active_shield(entity, now)
-        if shield is None or (ident is not None and shield.ident != ident):
-            return False
-        del self.shields[entity]
-        return True
-
-    def vehicle_effects(self, entity):
-        effects = []
-        if entity in self.shields:
-            shield = self.shields[entity]
-            effects.append((1, 1, shield.started, shield.expires))
-        poisons = self.poison.get(entity)
-        if poisons:
-            start = min(poison.started for poison in poisons.values())
-            expires = max(poison.next_tick + (poison.remaining-1)*POISON_INTERVAL
-                          for poison in poisons.values())
-            effects.append((2, 2, start, expires))
-        return tuple(effects)
-
     def mobility(self, entity):
         return BOMB_MOBILITY[self.levels[entity]] if self.roles.get(entity) == BOMBER else 1.
 
     def damage_factor(self, entity):
         return 1. - TRAP_SHIELD[self.levels[entity]] if self.roles.get(entity) == GRAVITON else 1.
-
-    def pull(self, team, position, mass):
-        return gravity_pull(self.traps, team, position, mass)
 
     def destroyed(self, vehicle):
         entity = vehicle.entity_id

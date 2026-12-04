@@ -7,6 +7,25 @@ import yaml
 
 from . import dvpl
 from .client_battle_settings import STRINGS, _walk, patch_boss_screen
+from .client_sense_hud import (
+    RECOVERY_ART,
+    RECOVERY_ATLAS,
+    RECOVERY_KEY,
+    SUPPLIER_KEY,
+    SUPPLY_HP_ANCHOR,
+    SUPPLY_STATS_ANCHOR,
+    _install_recovery_art,
+    _lobby_vote_hud,
+    _range_ability_hud,
+    _recovery_warning_hud,
+    _sense_draw_hud,
+    _supplier_badge,
+    _supplier_team_hud,
+    _supply_bonus_icon,
+    _supply_pulse_hud,
+    supply_consumables,
+    supply_hud_anchors,
+)
 
 SHADER = Path('Materials/Shaders/2d/scene-blit-fp.sl.dvpl')
 SHADER_SHA256 = '42f1c765ab13bf23d1ba8ab598dc70cd6916e5b08acb99943cc89a25d0a8d5e8'
@@ -16,204 +35,6 @@ HUD_LAYER = Path('UI/Screens/Battle/HUDLayer.yaml.dvpl')
 CONSUMABLES = Path('UI/Screens/Battle/ConsumablesPanel.yaml.dvpl')
 RECEIPT = 'motion_blur_shader_sha256'
 LABEL_KEY = '#solbreaker:MotionBlur'
-RECOVERY_KEY = '#solbreaker:Battle/AutoRecovery'
-SUPPLIER_KEY = '#solbreaker:Battle/Supplier'
-SUPPLY_HP_ANCHOR = 'SolbreakerSupplyHealth'
-SUPPLY_STATS_ANCHOR = 'SolbreakerSupplyStats'
-
-
-def _range_ability_hud():
-    icon_root = '~res:/Gfx/Shared/tank-supply/consumables'
-    icons = (
-        '2021_Lunar/normal/consumable_jump_s',
-        '2020_Mad-games/normal/consumable_dash_s',
-        '2020_Mad-games/normal/consumable_forsage_s',
-    )
-
-    def label(name, position, size, font, *, text=''):
-        return {'class': 'UIStaticText', 'name': name, 'input': False,
-                'position': position, 'size': size, 'components': {'UITextComponent': {
-                    'text': text, 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': font,
-                    'color': [1., 1., 1., 1.], 'colorInheritType': 'COLOR_IGNORE_PARENT',
-                    'align': ['HCENTER', 'VCENTER'], 'shadowColor': [0., 0., 0., .9],
-                    'shadowOffset': [1., 1.]}}}
-
-    rows = []
-    for i, icon in enumerate(icons):
-        rows.append({'class': 'UIControl', 'name': f'Slot{i}', 'input': False, 'visible': False,
-                     'position': [i * 53., 0.], 'size': [48., 48.],
-                     'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [.07, .11, .14, .85]}},
-                     'children': [
-                         {'class': 'UIControl', 'name': 'Icon', 'input': False,
-                          'position': [4., 4.], 'size': [40., 40.], 'components': {'Background': {
-                              'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE', 'sprite': f'{icon_root}/{icon}'}}},
-                         {'class': 'UIControl', 'name': 'Dim', 'input': False, 'visible': False,
-                          'size': [48., 48.], 'components': {'Background': {
-                              'drawType': 'DRAW_FILL', 'color': [.02, .03, .04, .64]}}},
-                         label('Time', [0., 0.], [48., 48.], 23.),
-                         label('Key', [0., 48.], [48., 15.], 13., text=str(7 + i)),
-                     ]})
-    rows.append(_supply_bonus_icon())
-    return {'class': 'UIControl', 'name': 'SolRangeAbilities', 'input': False, 'size': [154., 63.],
-            'components': {'Anchor': {'rightAnchorEnabled': True, 'rightAnchor': 15.,
-                                      'bottomAnchorEnabled': True, 'bottomAnchor': 100.}},
-            'children': rows}
-
-
-def _supply_bonus_icon():
-    return {'class': 'UIControl', 'name': 'Slot3', 'input': False, 'visible': False,
-            'size': [20., 20.], 'components': {
-                'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
-                               'sprite': '~res:/SolbreakerSupply/ammo'},
-                'UIAttachLayoutSlaveComponent': {
-                    'attachId': SUPPLY_HP_ANCHOR, 'masterAlign': 'RightCenter',
-                    'slaveAlign': 'LeftCenter', 'additionalOffset': [8., 0.],
-                },
-            }}
-
-
-def supply_hud_anchors(source):
-    document = yaml.safe_load(dvpl.decode(source))
-    nodes = [node for root in document['Prototypes'] for node in _walk(root)]
-    changed = False
-    for control, attach_id in (('HealthBarContainer', SUPPLY_HP_ANCHOR),
-                               ('DamageStatisticsContainer', SUPPLY_STATS_ANCHOR)):
-        target, = (node for node in nodes if node.get('name') == control)
-        components = target.setdefault('components', {})
-        attach = {'attachId': attach_id}
-        if components.get('UIAttachLayoutMasterComponent') != attach:
-            components['UIAttachLayoutMasterComponent'] = attach
-            changed = True
-    return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode()) if changed else source
-
-
-RECOVERY_ATLAS = 'auto-recovery.packed.webp'
-RECOVERY_ART = 'SolbreakerRecovery'
-
-
-def _recovery_warning_hud():
-    def label(name, text, y, height, font, color):
-        return {
-            'class': 'UIStaticText', 'name': name, 'input': False,
-            'position': [0., y], 'size': [152., height],
-            'components': {'UITextComponent': {
-                'text': text, 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf',
-                'fontSize': font, 'align': ['HCENTER', 'VCENTER'], 'color': color,
-                'colorInheritType': 'COLOR_IGNORE_PARENT',
-                'shadowColor': [0., 0., 0., .9], 'shadowOffset': [0., 1.],
-            }},
-        }
-
-    rings = [
-        {'class': 'UIControl', 'name': f'Ring{seconds}', 'input': False, 'visible': False,
-         'size': [112., 112.], 'position': [20., 0.], 'components': {'Background': {
-             'drawType': 'DRAW_SCALE_TO_RECT', 'sprite': f'~res:/{RECOVERY_ART}/ring{seconds}',
-         }}}
-        for seconds in range(1, 4)
-    ]
-    return {
-        'class': 'UIControl', 'name': 'SolAutoRecovery', 'input': False,
-        'visible': False, 'size': [152., 131.],
-        'components': {'Anchor': {'hCenterAnchorEnabled': True,
-                                  'vCenterAnchorEnabled': True, 'vCenterAnchor': 150.}},
-        'children': [
-            *rings,
-            label('Time', '3', 60., 34., 33., [1., .97, 1., 1.]),
-            label('Recovery', RECOVERY_KEY, 111., 19., 16., [.91, .84, 1., 1.]),
-        ],
-    }
-
-
-def _install_recovery_art(data):
-    from .connection import atomic_write
-
-    directory = data / RECOVERY_ART
-    directory.mkdir(exist_ok=True)
-    if directory.resolve(strict=True) != directory:
-        raise ValueError('Auto-recovery art requires a private resource directory')
-    atlas = Path(__file__).with_name('assets') / RECOVERY_ATLAS
-    files = {RECOVERY_ATLAS: atlas.read_bytes()}
-    for seconds in range(1, 4):
-        x = (seconds - 1) * 256 + 16
-        files[f'ring{seconds}.txt'] = (
-            f'1\n{RECOVERY_ATLAS}\n224 224\n1\n{x} 16 224 224 0 0 0 frame0\n'.encode())
-    for name, payload in files.items():
-        target = directory / f'{name}.dvpl'
-        encoded = dvpl.encode(payload)
-        if target.is_symlink() or not target.is_file() or target.read_bytes() != encoded:
-            atomic_write(target, encoded, replace_symlink=True)
-
-
-def _supplier_badge():
-    def label(name, text, position, size, *, centered=False):
-        return {'class': 'UIStaticText', 'name': name, 'input': False,
-                'position': position, 'size': size,
-                'components': {'UITextComponent': {
-                    'text': text, 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': 16.,
-                    'fitting': 'FITTING_REDUCE', 'colorInheritType': 'COLOR_IGNORE_PARENT',
-                    'align': ['HCENTER' if centered else 'LEFT', 'VCENTER'],
-                    'color': [.96, .96, .96, 1.],
-                    'shadowColor': [0., 0., 0., .9], 'shadowOffset': [1., 1.],
-                }}}
-
-    return {'class': 'UIControl', 'name': 'SolSupplierBadge', 'input': False, 'visible': False,
-            'position': [26., 248.], 'size': [172., 62.],
-            'components': {'UIAttachLayoutSlaveComponent': {
-                'attachId': SUPPLY_STATS_ANCHOR, 'masterAlign': 'TopLeft',
-                'slaveAlign': 'BottomLeft', 'additionalOffset': [16., -8.],
-            }},
-            'children': [
-                {'class': 'UIControl', 'name': 'Caption', 'input': False,
-                 'position': [32., 25.], 'size': [144., 26.],
-                 'components': {'Background': {'drawType': 'DRAW_SCALE_TO_RECT',
-                                               'sprite': '~res:/SolbreakerSupply/role-caption'}}},
-                {'class': 'UIControl', 'name': 'Emblem', 'input': False,
-                 'position': [-1., -3.], 'size': [64., 64.], 'components': {'Background': {
-                     'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE', 'sprite': '~res:/SolbreakerSupply/role'}}},
-                label('Role', SUPPLIER_KEY, [68., 25.], [95., 26.]),
-                label('Level', '', [23., 46.], [18., 18.], centered=True),
-            ]}
-
-
-def _supply_pulse_hud():
-    return {'class': 'UIControl', 'name': 'SolSupplyPulses', 'input': False,
-            'children': [
-                {'class': 'UIControl', 'name': f'Pulse{index:02}', 'input': False, 'visible': False,
-                 'pivot': [.5, .5], 'size': [30., 30.], 'components': {
-                     'UIOpacityComponent': {},
-                     'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
-                                    'sprite': '~res:/SolbreakerSupply/ammo'}}}
-                for index in range(30)
-            ]}
-
-
-def _supplier_team_hud():
-    from .client_boss_supply import MARKER_SPRITE
-
-    return {'class': 'UIControl', 'name': 'SolSupplierTeam', 'input': False,
-            'children': [
-                {'class': 'UIControl', 'name': f'Supplier{index:02}', 'input': False,
-                 'visible': False, 'pivot': [.5, .5], 'size': [24., 22.],
-                 'components': {'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE',
-                                               'sprite': f'~res:/SolbreakerSupply/{MARKER_SPRITE}'}}}
-                for index in range(30)
-            ]}
-
-
-def supply_consumables(source):
-    document = yaml.safe_load(dvpl.decode(source))
-    slot, = (node for node in _walk(document['Prototypes'][0]) if node.get('name') == 'equipment3')
-    overrides = slot.setdefault('children', [])
-    if any(node.get('path') == 'iconContainer' for node in overrides):
-        return source
-    overrides.append({'path': 'iconContainer', 'children': [
-        {'class': 'UIControl', 'name': 'SolSupplyIcon', 'input': False, 'visible': False,
-         'components': {'Background': {
-             'drawType': 'DRAW_SCALE_PROPORTIONAL_ONE', 'sprite': '~res:/SolbreakerSupply/ability'},
-             'Anchor': {f'{edge}Anchor{suffix}': value for edge in ('left', 'right', 'top', 'bottom')
-                        for suffix, value in (('Enabled', True), ('', 8.))}}}
-    ]})
-    return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
 
 
 def battle_framebuffer(source):
@@ -222,26 +43,44 @@ def battle_framebuffer(source):
     document = yaml.safe_load(dvpl.decode(source))
     root, = document['Prototypes']
     names = {node.get('name') for node in root['children']}
+    vote_hud = _lobby_vote_hud()
+    old_vote = next((node for node in root['children'] if node.get('name') == 'SolSenseVote'), None)
+    if old_vote != vote_hud:
+        if old_vote is not None:
+            root['children'].remove(old_vote)
+        root['children'].insert(-1, vote_hud)
+    draw_hud = _sense_draw_hud()
+    old_draw = next((node for node in root['children'] if node.get('name') == 'SolSenseDraw'), None)
+    if old_draw != draw_hud:
+        if old_draw is not None:
+            root['children'].remove(old_draw)
+        root['children'].insert(-1, draw_hud)
+    passive_hud = _range_ability_hud(passive=True)
+    old_passives = next((node for node in root['children'] if node.get('name') == 'SolSensePassives'), None)
+    if old_passives != passive_hud:
+        if old_passives is not None:
+            root['children'].remove(old_passives)
+        root['children'].insert(-1, passive_hud)
     if 'SolAimTime' in names:
         picker = next((node for node in root['children'] if node.get('name') == 'SolBossPicker'), {})
         supplier = next((node for node in _walk(picker) if node.get('name') == 'Role6'), None)
         badge = next((node for node in root['children'] if node.get('name') == 'SolSupplierBadge'), None)
         badge_current = badge == _supplier_badge()
         ability_hud = next((node for node in root['children'] if node.get('name') == 'SolRangeAbilities'), None)
-        bonus = next((node for node in ability_hud['children'] if node.get('name') == 'Slot3'), None) if ability_hud else None
-        bonus_current = bonus == _supply_bonus_icon()
+        bonus_current = ability_hud == _range_ability_hud()
         if supplier is not None:
             artwork, = (node['components']['Background'] for node in supplier['children']
                         if node.get('path', '').endswith('/icon'))
             artwork_current = artwork['sprite'] == '~res:/SolbreakerSupply/role'
-            if artwork_current and badge_current and bonus_current and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam'} <= names:
+            if (artwork_current and badge_current and bonus_current and old_passives == passive_hud
+                    and old_vote == vote_hud and old_draw == draw_hud
+                    and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam'} <= names):
                 return source
             artwork['sprite'] = '~res:/SolbreakerSupply/role'
             if ability_hud is None:
                 root['children'].insert(-1, _range_ability_hud())
             elif not bonus_current:
-                ability_hud['children'] = [node for node in ability_hud['children']
-                                           if node.get('name') != 'Slot3'] + [_supply_bonus_icon()]
+                ability_hud.update(_range_ability_hud())
         else:
             root['children'][:] = [node for node in root['children']
                                    if node.get('name') not in ('SolBossPicker', 'SolRangeAbilities')]
@@ -373,7 +212,7 @@ def graphics_slider(source):
 
 def install_motion_blur(lab, manifest, *, copied=False):
     from .client_boss_supply import install as install_supply
-    from .client_ui import STRINGS_EN, STRINGS_RU, _StringsLoader, local_directory
+    from .client_ui import STRINGS_EN, STRINGS_RU, _StringsLoader, _local_labels, local_directory
     from .connection import atomic_write
 
     previous = manifest.get(RECEIPT)
@@ -402,7 +241,7 @@ def install_motion_blur(lab, manifest, *, copied=False):
             raise ValueError('A motion blur resource already has a different local modification')
         changes[relative] = (target, current, modified)
     _install_recovery_art(data)
-    install_supply(data)
+    install_supply(data, source)
     manifest_path = lab/'manifest.json'
     manifest = dict(manifest)
     receipts = {key.as_posix(): hashlib.sha256(row[2]).hexdigest()
@@ -414,8 +253,36 @@ def install_motion_blur(lab, manifest, *, copied=False):
         (STRINGS_RU, 'ru', {SUPPLIER_KEY: 'Снабженец', LABEL_KEY: 'РАЗМЫТИЕ В ДВИЖЕНИИ', RECOVERY_KEY: 'Автопереворот'}),
     ):
         # Standalone upgrades refresh these strings without rebuilding the battle settings UI.
+        labels['#solbreaker:TimeStop/Name'] = 'Остановка времени' if locale == 'ru' else 'Time Stop'
+        for name, english, russian in (
+            ('HealingAura', 'Restoration Zone', 'Зона восстановления'),
+            ('SupplyAura', 'Inspiration', 'Воодушевление'),
+            ('BossBoost', 'Boss Tech Amplifier', 'Усилитель босса'),
+            ('BomberBoost', 'Bomber Tech Amplifier', 'Усилитель бомбардира'),
+            ('CatalystBoost', 'Catalyst Tech Amplifier', 'Усилитель катализатора'),
+        ):
+            labels[f'#solbreaker:Sense/{name}'] = russian if locale == 'ru' else english
         labels.update({f'Local/BattleSettings/{key}': value for key, value in STRINGS[locale].items()
                        if key.startswith('BossRole6Value2L')})
+        labels.update({
+            'Local/Sense/VotePrompt': 'Заедь в зону выбранной карты' if locale == 'ru' else 'Drive into a zone to vote for its map',
+            'Local/Sense/Votes': 'Голоса' if locale == 'ru' else 'Votes',
+            'Local/Sense/VoteWinner': 'Выбрана' if locale == 'ru' else 'Selected',
+            '#artefacts:respawn_moonwalk/name': 'Маскировка при возрождении' if locale == 'ru' else 'Respawn Cloak',
+            'provisions/fortuneMedium/Name': 'Удача I' if locale == 'ru' else 'Fortune I',
+            'provisions/fortuneStrong/Name': 'Удача II' if locale == 'ru' else 'Fortune II',
+        })
+        local_labels = _local_labels(relative)
+        for key in (
+            'Local/Sense/PortableProblems/Name', 'Local/Sense/Draw/Description/248',
+            'Local/Sense/Fish/Name', 'Local/Sense/Draw/Description/247',
+            'Local/Sense/Banhammer/Name', 'Local/Sense/Draw/Description/246',
+            'Local/Sense/Plunger/Name', 'Local/Sense/Draw/Description/245',
+            'Local/Sense/Banana/Name', 'Local/Sense/Draw/Description/251',
+            'Local/Sense/Megaphone/Name', 'Local/Sense/Draw/Description/252',
+            'Local/Sense/Swapper/Name', 'Local/Sense/Draw/Description/253',
+        ):
+            labels[key] = local_labels[key]
         target = data/relative
         document = yaml.load(dvpl.read(target), Loader=_StringsLoader)
         if any(document.get(key) != value for key, value in labels.items()):

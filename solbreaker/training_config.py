@@ -15,16 +15,20 @@ import tempfile
 
 from .bot_ai import DEFAULT_DIFFICULTY, DIFFICULTIES, training_bot_requested
 from .roster import LARGE_BATTLE_SIZE, LARGE_TEAM_SIZE, TEAM_SIZE
+from .sense_leakage.match import MODE as SENSE_MODE
 
 SCHEMA_VERSION = 1
 FILE_NAME = 'training.json'
 # The native client registers the arcade queue as ID 8 in its eGameMode registry.
 PROVING_GROUND_MODE = 8
+# HellGames is a registered arcade queue in the pinned client.
+SENSE_QUEUE = 23
 PROVING_GROUND_ID = 107
 PROVING_GROUND_KEY = 'solbreaker_proving_ground'
 MAX_BYTES = 4096
 MODES = ('target', 'bots')
 BATTLE_MODES = ('elimination', 'encounter', 'supremacy', 'gravity', 'big_boss', 'mad_games', 'uprising')
+SHARED_BATTLE_MODES = (*BATTLE_MODES, SENSE_MODE)
 # The player occupies one slot of team 1.
 MAX_ENEMIES = TEAM_SIZE
 MAX_ALLIES = TEAM_SIZE-1
@@ -43,8 +47,11 @@ class RoomBattleSettings:
     unlimited_ammo: bool = False
     large_teams: bool = False
     bot_difficulty: str = DEFAULT_DIFFICULTY
+    sense_autopilot: bool = False
 
     def __post_init__(self):
+        if type(self.sense_autopilot) is not bool:
+            raise ValueError('Autopilot must be boolean')
         if type(self.unlimited_lives) is not bool:
             raise ValueError('Unlimited lives must be boolean')
         if type(self.unlimited_ammo) is not bool:
@@ -193,11 +200,6 @@ def _read(path):
         raise ValueError(f'Training config is not valid JSON: {exc.msg}') from exc
 
 
-def load_training_config(path):
-    document = _read(path)
-    return TrainingConfig() if document is _MISSING else TrainingConfig.from_dict(document)
-
-
 def save_training_config(path, config):
     """Write via a same-directory temporary file and an atomic replace."""
     if not isinstance(config, TrainingConfig):
@@ -238,14 +240,3 @@ def effective_training_config(manifest, path, environ=None):
     if env.get('SOLBREAKER_TRAINING_BOT') is not None or document is _MISSING:
         config = replace(config, mode='bots' if legacy else 'target')
     return config
-
-
-def verify_running_training_config(running, requested):
-    """Runner check that a reused server serves the requested settings."""
-    try:
-        actual = TrainingConfig.from_dict(running.get('training_config'))
-    except (TypeError, ValueError):
-        actual = None
-    if actual != requested:
-        raise ValueError('The running server has different or unknown training settings. '
-                         'Stop that server and restart the requested session.')

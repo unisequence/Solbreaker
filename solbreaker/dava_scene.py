@@ -12,6 +12,15 @@ import numpy as np
 from .dvpl import read
 
 
+_NUMBER_LAYOUTS = {kind: struct.Struct('<' + kind) for kind in 'BifIqQdbhH'}
+_SCALAR_LAYOUTS = {kind: _NUMBER_LAYOUTS[fmt] for kind, fmt in
+                   ((1, 'B'), (2, 'i'), (3, 'f'), (7, 'I'), (9, 'q'), (10, 'Q'),
+                    (21, 'd'), (22, 'b'), (23, 'B'), (24, 'h'), (25, 'H'))}
+_VECTOR_LAYOUTS = {kind: struct.Struct('<' + 'f' * count) for kind, count in
+                   ((11, 2), (12, 3), (13, 4), (14, 4), (15, 9), (16, 16),
+                    (17, 4), (19, 6), (29, 10))}
+
+
 class Archive:
     def __init__(self, data, strings=None):
         self.data, self.pos, self.strings = data, 0, strings
@@ -28,16 +37,26 @@ class Archive:
         # surrogateescape keeps ordinary UTF-8 intact and round-trips other bytes.
         return self.take(length).decode('utf-8', 'surrogateescape')
 
+    def _unpack(self, layout):
+        start = self.pos
+        end = start + layout.size
+        if end > len(self.data):
+            raise ValueError('Truncated DAVA archive')
+        self.pos = end
+        return layout.unpack_from(self.data, start)
+
     def number(self, fmt):
-        return struct.unpack('<'+fmt, self.take(struct.calcsize('<'+fmt)))[0]
+        layout = _NUMBER_LAYOUTS.get(fmt)
+        if layout is None:
+            layout = struct.Struct('<' + fmt)
+        return self._unpack(layout)[0]
 
     def value(self, kind, version):
-        formats = {1:'B', 2:'i', 3:'f', 7:'I', 9:'q', 10:'Q', 21:'d',
-                   22:'b', 23:'B', 24:'h', 25:'H'}
         if kind == 0:
             return None
-        if kind in formats:
-            return self.number(formats[kind])
+        layout = _SCALAR_LAYOUTS.get(kind)
+        if layout is not None:
+            return self._unpack(layout)[0]
         if kind in (4, 5, 18, 20):
             if version != 1:
                 return self.strings[self.number('I')]
@@ -50,10 +69,9 @@ class Archive:
             if child.pos != len(child.data):
                 raise ValueError('Trailing nested archive data')
             return result
-        lengths = {11:2, 12:3, 13:4, 14:4, 15:9, 16:16, 17:4, 19:6, 29:10}
-        if kind in lengths:
-            n = lengths[kind]
-            return struct.unpack('<'+'f'*n, self.take(n*4))
+        layout = _VECTOR_LAYOUTS.get(kind)
+        if layout is not None:
+            return self._unpack(layout)
         if kind == 27:
             count = self.number('I')
             if count > len(self.data)-self.pos:
@@ -156,7 +174,7 @@ class Mesh:
     material_ids: np.ndarray | None = None
 
 
-def geometry(path):
+def geometry(path, *, exclude=()):
     reader = Archive(read(Path(path)))
     if reader.take(4) != b'SCPG' or reader.number('I') != 1:
         raise ValueError('Unsupported geometry archive')
@@ -166,6 +184,9 @@ def geometry(path):
     result = {}
     for _ in range(count):
         group = reader.load()
+        ident = int.from_bytes(group['#id'], 'little')
+        if ident in exclude:
+            continue
         n = group['vertexCount']
         if n <= 0 or len(group['vertices']) % n or not group['vertexFormat'] & 1:
             raise ValueError('Invalid vertex buffer')
@@ -192,7 +213,7 @@ def geometry(path):
             if not np.all(np.isfinite(ids)) or not np.all(ids == np.floor(ids)):
                 raise ValueError('Invalid collision material IDs')
             material_ids = ids.astype(np.int32)
-        result[int.from_bytes(group['#id'], 'little')] = Mesh(vertices, triangles, material_ids)
+        result[ident] = Mesh(vertices, triangles, material_ids)
     if reader.pos != len(reader.data):
         raise ValueError('Trailing geometry data')
     return result

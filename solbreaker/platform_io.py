@@ -158,35 +158,6 @@ def _windows_api():
     return _WindowsAPI()
 
 
-@contextmanager
-def hold_windows_directory(path):
-    """Pin existing non-reparse ancestors across a pathname-based replacement.
-
-    CreateFileW omits FILE_SHARE_DELETE, so Windows cannot rename/swap any
-    validated ancestor until the caller completes its atomic file operation.
-    Native Windows acceptance is separate from the mocked API contract tests.
-    """
-    if _platform() != 'win32':
-        raise ValueError('Windows directory guard requires Windows')
-    api = _windows_api()
-    path = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
-    held = []
-    try:
-        current = Path(path.anchor)
-        for part in ('', *path.parts[1:]):
-            if part:
-                current /= part
-            handle = api.open(current, 0, _OPEN_EXISTING, _OPEN_REPARSE | _BACKUP_SEMANTICS)
-            held.append(handle)
-            info = api.information(handle)
-            if info['attributes'] & _REPARSE or not info['attributes'] & _DIRECTORY or not info['disk']:
-                raise ValueError('Directory must be regular, without reparse points')
-        yield path
-    finally:
-        for handle in reversed(held):
-            api.close(handle)
-
-
 def _open_windows(private, filename, create, writable, exclusive, *, create_directories=True,
                   allow_readonly_hardlinks=False):
     api = _windows_api()

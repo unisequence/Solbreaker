@@ -59,18 +59,6 @@ class ReconRules:
         return max(self.min_chance, min(self.max_chance, value))
 
 
-def server_test_requested(environ=None):
-    """Enable authoritative recon only for an explicit server-only test.
-
-    This flag does not advertise native client support or send marker data.
-    """
-    import os
-    value = (os.environ if environ is None else environ).get('SOLBREAKER_RECON_SERVER_TEST', '0')
-    if value not in ('0', '1'):
-        raise ValueError('SOLBREAKER_RECON_SERVER_TEST must be 0 or 1')
-    return value == '1'
-
-
 class ReconState:
     """One battle's personal locks, team transmissions and recipient alerts.
 

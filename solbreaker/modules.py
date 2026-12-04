@@ -35,6 +35,13 @@ from copy import copy
 from dataclasses import dataclass
 import math
 
+# Pinned common/vehicle.xml extra indices, confirmed against native registry.
+TRACK_EXTRAS = {'chassis_track_L': 34, 'chassis_track_R': 35}
+ENGINE_EXTRA = 31  # engineHealth
+AMMO_RACK_EXTRA = 32  # ammoBayHealth
+FUEL_EXTRA = 33  # fuelTankHealth; orange even at zero HP
+GUN_EXTRA = 36  # gunHealth: the external gun, not gunBreech
+
 
 def _number(value, name):
     if isinstance(value, bool) or not isinstance(value, (int, float)):

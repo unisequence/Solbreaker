@@ -40,11 +40,4 @@ python -m unittest tests.test_native_physics tests.test_unified_dynamics tests.t
 The release workflow builds the Windows controller from the tagged source.
 Setup verifies the native libraries and controller ABI. Developers can select
 the historical Python ground path with `SOLBREAKER_NATIVE_PHYSICS=0`.
-The separate Rapier crate and `tools/rapier_fixture.py` are retained for
-offline comparison of historical fixture files.
-
-Dedicated Linux release bundles retain the Rapier fixture library for the
-updater shipped through 0.3.0, which validates its filename before installing
-the new updater. Build these release inputs with
-`python tools/build_native.py --jobs 2 --with-legacy-fixture`.
 Live arenas use the Bullet world described above.

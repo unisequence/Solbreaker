@@ -40,6 +40,9 @@ class StepOutput(C.Structure):
 
 
 STEP_PACKER = struct.Struct('<II32dII8d')
+# StepOutput through support_count, before the aligned CachedSupport array.
+# The contiguous double block holds pose/road, motion, lean, rest, spin and recoil.
+STEP_RESULT = struct.Struct('=35d4Ii3I')
 
 
 def fixture(world):
@@ -102,7 +105,9 @@ def load_library():
         library.solbreaker_physics_abi_sizes.restype = C.c_uint64
         expected = (C.sizeof(StepInput) << 32) | C.sizeof(StepOutput)
         if (library.solbreaker_physics_abi_sizes() != expected
-                or STEP_PACKER.size != StepInput.support_count.offset):
+                or STEP_PACKER.size != StepInput.support_count.offset
+                or STEP_RESULT.size != StepOutput.supports.offset
+                or StepOutput.moved.offset != 35 * C.sizeof(C.c_double)):
             raise RuntimeError('Incompatible native physics ABI')
         signatures = {
             'attach_grid': ([C.c_int32, C.c_char_p, C.c_char_p, C.POINTER(C.c_uint16), C.c_size_t], C.c_void_p),
@@ -239,17 +244,14 @@ class NativePhysics:
                 raise RuntimeError(f'Native physics step failed ({status}): {self.error()}')
             self.steps += 1
             events = self.query(operation='events') if output.event_count else None
-        def pose(value):
-            return Pose((value.x, value.y, value.z), value.yaw, value.pitch, value.roll)
-        result, road = pose(output.pose), pose(output.road)
-        values = (*result.position, result.yaw, result.pitch, result.roll,
-            *road.position, road.yaw, road.pitch, road.roll,
-            *output.motion.velocity, *output.motion.suspension, *output.motion.angular,
-            *output.lean, output.rest, *output.spin, *output.recoil)
-        if not all(math.isfinite(value) for value in values):
+        values = STEP_RESULT.unpack_from(output)
+        if not all(map(math.isfinite, values[:35])):
             raise RuntimeError('Nonfinite native physics result')
-        if output.support_count > 16 or output.contact not in range(4):
+        moved, grounded, blocked, supported, contact, has_recoil, _, support_count = values[35:]
+        if support_count > 16 or not 0 <= contact < 4:
             raise RuntimeError('Invalid native physics result metadata')
+        result = Pose(values[:3], *values[3:6])
+        road = Pose(values[6:9], *values[9:12])
         if events:
             for event in events['destroyed']:
                 key = event['key']
@@ -261,31 +263,31 @@ class NativePhysics:
                         point[index] = tuple(point[index])
                 world._record_ground_contacts(event['entity'], event['points'],
                     Pose(tuple(value[:3]), *value[3:]))
-        state.velocity = tuple(output.motion.velocity)
-        state.suspension_velocity = tuple(output.motion.suspension)
-        state.support_angular_rates = tuple(output.motion.angular)
-        state.grounded = bool(output.grounded)
-        world._lean_states[entity] = tuple(output.lean)
+        state.velocity = values[12:15]
+        state.suspension_velocity = values[15:18]
+        state.support_angular_rates = values[18:20]
+        state.grounded = bool(grounded)
+        world._lean_states[entity] = values[20:24]
         world._road_poses[entity] = road
-        world._drive_blocked[entity] = bool(output.blocked)
-        world._carrying_supported[entity] = bool(output.carrying_supported)
+        world._drive_blocked[entity] = bool(blocked)
+        world._carrying_supported[entity] = bool(supported)
         world._contact_support_cache[entity] = [(row.body, row.x, row.z, row.height)
-            for row in output.supports[:output.support_count]]
+            for row in output.supports[:support_count]]
         if output.has_latch:
             world._wall_recoil_latches[entity] = tuple(output.latch)
         else:
             world._wall_recoil_latches.pop(entity, None)
-        world.last_contact = (None, 'map', 'tank', 'slope_or_border')[output.contact]
-        if output.has_recoil:
-            nx, nz, closing, rebound, vx, vy, vz = output.recoil
+        world.last_contact = (None, 'map', 'tank', 'slope_or_border')[contact]
+        if has_recoil:
+            nx, nz, closing, rebound, vx, vy, vz = values[28:35]
             world.last_wall_recoil = dict(entity=entity, normal=(nx,nz),
                 closing_speed=closing, rebound_speed=rebound, velocity=(vx,vy,vz))
         if not state.grounded:
             world._begin_fall(entity, result)
-            world.short_flight_spins[entity] = tuple(output.spin)
+            world.short_flight_spins[entity] = values[25:28]
             world._support_memory.pop(entity, None)
         world.poses[entity] = result
-        return result, bool(output.moved), output.rest
+        return result, bool(moved), values[24]
 
     def arena_alive(self):
         # Unlike PyBullet's small integer CID, this token is never recycled.

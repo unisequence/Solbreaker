@@ -12,15 +12,17 @@ import os
 import random
 import uuid
 
-from . import big_boss, mad_games
+from . import big_boss, mad_games, uprising
 from .aiming import GunAim, disperse_shot, dispersion_tangent
 from .ammunition import (advance_pump, apply_burst_shell_switch, apply_queued_shell,
                          finish_magazine_reload, magazine_reload_allowed, spend_round,
-                         start_pump_refill, switch_shell)
+                         start_pump_refill, switch_empty_shell, switch_shell)
 from .ballistics import BodyState, Projectile, TrackContact, advance, body_states, missile_guidance_target
 from .bot_roster import vehicle_class
 from .collision import CollisionWorld, GroundMotion, Motion, Pose
-from .consumables import READY, SHIELDED_SHELL_KINDS
+from .consumables import ACTIVE, READY, SHIELDED_SHELL_KINDS
+from .sense_leakage.abilities import BRANCH_ACTIONS, TIME_STOP
+from .sense_leakage import hellgames
 from .entities import BattleEvent
 from .map_catalog import map_team_capacity
 from .mobility import (advance_speed, braking_acceleration, powered_acceleration,
@@ -96,6 +98,12 @@ class Rules:
 
 
 @dataclass(frozen=True)
+class AbilityEffect:
+    name: str
+    data: tuple
+
+
+@dataclass(frozen=True)
 class Entity:
     ident: int
     generation: int
@@ -125,6 +133,12 @@ class FrozenTank:
     gun_chance: float
     regenerator_shield: big_boss.RegeneratorShield | None
     visible: bool = True
+    mad_reflector: bool = False
+    uranium_ready: bool = False
+    toxic_stare: bool = False
+    berserk: bool = False
+    play_dead: int = 0
+    hunter_mark_remaining: float = 0.
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +181,7 @@ class DriveSnapshot:
     lateral_grip: float = 1.
 
     @classmethod
-    def capture(cls, arena, vehicle):
+    def capture(cls, arena, vehicle, item=None):
         world, entity = arena.world, vehicle.entity_id
         engine = arena.engines.get(entity)
         power = vehicle.engine_factor * (1.5 if arena.gravity_mode else 1.)
@@ -176,11 +190,16 @@ class DriveSnapshot:
         if support is not None:
             pose, heights, speeds = support
             support = (pose, heights.copy(), speeds.copy())
+        speed = arena._drive_speed_factor(vehicle)
+        rotation = vehicle.effective_hull_rotation_factor
+        if item is not None:
+            speed /= item.speed
+            power /= item.engine
+            rotation /= item.traverse
         return cls(vehicle.speed, copy(world.motion[entity]), copy(world.ground_motion[entity]),
                    world._road_poses[entity], world._lean_states.get(entity),
                    support, world._carrying_supported.get(entity, True),
-                   arena._drive_speed_factor(vehicle), power,
-                   vehicle.effective_hull_rotation_factor, (vehicle.forward_speed_bias, vehicle.reverse_speed_bias),
+                   speed, power, rotation, (vehicle.forward_speed_bias, vehicle.reverse_speed_bias),
                    any(track.broken for track in vehicle.tracks.values()), bool(engine and engine.destroyed),
                    world.flight_spin(entity) if entity in world.dynamic_bodies else None,
                    stat_percent(vehicle, STAT_BRAKE), stat_bonus(vehicle, STAT_REVERSE),
@@ -202,14 +221,17 @@ class BurstState:
     effect: int
     remaining: int
     switch: int
+    duplet_pending: bool = False
 
     @classmethod
     def capture(cls, gun):
-        return cls(gun.burst_shell, gun.burst_effect, gun.burst_remaining, gun.burst_switch_shell)
+        return cls(gun.burst_shell, gun.burst_effect, gun.burst_remaining,
+                   gun.burst_switch_shell, getattr(gun, 'duplet_pending', False))
 
     def restore(self, gun):
         gun.burst_shell, gun.burst_effect = self.shell, self.effect
         gun.burst_remaining, gun.burst_switch_shell = self.remaining, self.switch
+        gun.duplet_pending = self.duplet_pending
 
 
 @dataclass(frozen=True)
@@ -289,21 +311,26 @@ class Snapshot:
     aim_lock: tuple[Entity, tuple] | None = None
     poisoned_targets: frozenset[int] = frozenset()
     open_map_border: bool = False
+    supply_next_pulse: float | None = None
+    starting_ammo: tuple = ()
 
     @classmethod
     def capture(cls, arena, account_id, wall_time):
+        player = arena.players.get(account_id)
+        if not player or not player.loaded or not player.attached or account_id in arena.hangar_players:
+            raise ValueError('Time Stop requires an attached player')
+        return cls.capture_vehicle(arena, arena.vehicle_for(account_id), wall_time)
+
+    @classmethod
+    def capture_vehicle(cls, arena, vehicle, wall_time):
         if (not math.isfinite(wall_time) or not arena.started or arena.finished_at
                 or arena.world is None or not arena.world.build_ready
                 or arena.retiring or arena.closed):
             raise ValueError('Time Stop requires a live battle')
-        player = arena.players.get(account_id)
-        if not player or not player.loaded or not player.attached or account_id in arena.hangar_players:
-            raise ValueError('Time Stop requires an attached player')
-        vehicle = arena.vehicle_for(account_id)
         if not vehicle.alive or vehicle.entity_id in arena.respawn_at:
             raise ValueError('Time Stop owner is unavailable')
         bodies = body_states(arena.vehicles)
-        boss = arena.big_boss
+        boss = big_boss.effects(arena)
         now = arena.simulation_time
         tanks = tuple(FrozenTank(Entity.of(v), bodies[v.entity_id], v.team,
                                 v.alive, v.sandbox_god_mode, v.gun.packed(), v.health,
@@ -311,13 +338,21 @@ class Snapshot:
                                 getattr(v.definition, 'mass', big_boss.BLAST_REFERENCE_MASS),
                                 vehicle_class(arena._boss_game, v.definition)
                                 if boss is not None and v.definition is not None else None,
+                                arena._boss_damage_factor(v) if getattr(arena, 'sense_match', None) else
                                 boss.damage_factor(v.entity_id) if boss is not None else 1.,
                                 getattr(v.definition, 'he_damage_factor', 1.),
                                 arena._shield_factor(v, now), arena._armor_mover_factor(v, now),
                                 arena.guns[v.entity_id].spec.projectile_chance
                                 if v.entity_id in arena.guns else 0.,
                                 boss.active_shield(v.entity_id, now) if boss is not None else None,
-                                not mad_games.concealed(v, vehicle.team))
+                                not mad_games.concealed(v, vehicle.team),
+                                mad_games.active(v, mad_games.REFLECTOR, now),
+                                any(s and s.spec is mad_games.URANIUM_SHIELD
+                                    and s.state_at(now).state == READY for s in v.consumables),
+                                mad_games.has_passive(v, mad_games.TOXIC_STARE),
+                                uprising.active(v, uprising.BERSERK, now),
+                                hellgames.active_play_dead(v, now),
+                                hellgames.mark_remaining(arena, vehicle, v, now))
                       for v in arena.vehicles.values())
         projectiles = tuple(ProjectileTrace.capture(p) for p in arena.projectiles.values())
         shell = arena.shell_for(vehicle)
@@ -328,9 +363,14 @@ class Snapshot:
             heal_wave = max(0., due-now), count, level
         role, level = None, 0
         shield, poison = None, ()
+        if arena.big_boss is not None:
+            role = big_boss.BOSS if arena._is_boss(vehicle) else arena.big_boss.roles.get(vehicle.entity_id)
+            level = arena.big_boss.levels.get(vehicle.entity_id, 0)
+        supply_at = None
         if boss is not None:
-            role = big_boss.BOSS if arena._is_boss(vehicle) else boss.roles.get(vehicle.entity_id)
-            level = boss.levels.get(vehicle.entity_id, 0)
+            aura = boss.supply_auras.get(vehicle.entity_id)
+            if aura is not None and getattr(arena, 'sense_match', None):
+                supply_at = max(0., aura.next_pulse-now)
             shield = boss.shields.get(vehicle.entity_id)
             if shield is not None:
                 shield = shield._replace(started=shield.started-now, expires=shield.expires-now)
@@ -342,19 +382,26 @@ class Snapshot:
             target is not None and target.alive and arena._player_attached(target)
             and not mad_games.concealed(target, vehicle.team)
             and vehicle.autoaim_offset is not None) else None
+        equipment = getattr(arena, 'sense_equipment', None)
+        item = equipment.mobility(vehicle) if equipment is not None else None
+        gun = copy(vehicle.gun)
+        if item is not None:
+            # Equipped items are stowed when the branch begins.
+            gun.set_factors(gun.yaw_factor / item.traverse, gun.pitch_factor)
         return cls(uuid.uuid4().hex, arena.step_count, Entity.of(vehicle), wall_time,
                    tanks, projectiles, frozenset(arena.world.destroyed),
                    vehicle.ammo, vehicle.clip, vehicle.clip_size, vehicle.shell_id,
                    _remaining(vehicle.reload_at, arena.simulation_time),
-                   copy(vehicle.gun), shell.max_distance if shell is not None else 500.,
-                   DriveSnapshot.capture(arena, vehicle), GunSnapshot.capture(arena, vehicle, shell),
+                   gun, shell.max_distance if shell is not None else 500.,
+                   DriveSnapshot.capture(arena, vehicle, item), GunSnapshot.capture(arena, vehicle, shell),
                    tuple(arena.world.object_health.items()), consumables, heal_wave,
                    role, level, arena.unlimited_ammo or arena.practice, arena.gun_destroyed(vehicle),
                    shield, poison, aim_lock, frozenset(boss.poison if boss is not None else ()),
-                   vehicle.entity_id in getattr(arena.world, 'open_map_borders', ()))
+                   vehicle.entity_id in getattr(arena.world, 'open_map_borders', ()),
+                   supply_at, tuple(vehicle.starting_ammo))
 
     def restore_owner_status(self, arena):
-        boss = arena.big_boss
+        boss = big_boss.effects(arena)
         if boss is None:
             return
         entity, now = self.owner.ident, arena.simulation_time
@@ -482,6 +529,8 @@ class EffectLedger:
                     and value.amount >= 0 and 0 <= value.level < big_boss.ROLE_LEVEL_COUNT)
                 or (kind == 'impulse' and isinstance(value, Impulse))
                 or (kind == 'module' and isinstance(value, TrackContact))
+                or (kind == 'ability' and isinstance(value, AbilityEffect))
+                or (kind == 'ability_cost' and type(value) is int and value > 0)
                 or (kind == 'poison' and isinstance(value, PoisonContinuation)))
         if not valid or not math.isfinite(at) or at < 0.:
             raise ValueError('Invalid Time Stop effect')
@@ -608,12 +657,23 @@ class EffectLedger:
         target = arena.vehicles.get(effect.target.ident)
         if target is None or Entity.of(target) != effect.target or not target.alive:
             return False
+        if effect.kind == 'ability_cost':
+            if target is not source or value >= target.health:
+                return False
+            target.health -= value
+            arena.emit('health', target.entity_id, target.entity_id, health=target.health)
+            return True
+        if effect.kind == 'ability':
+            loadouts = getattr(arena, 'sense_abilities', None)
+            return bool(loadouts and source.alive and Entity.of(source) == effect.source
+                        and arena._player_attached(source) and arena._player_attached(target)
+                        and loadouts.apply_branch_effect(arena, source, target, value, now))
         if effect.kind == 'heal':
             if target.team != source.team or target.entity_id in arena._suspended_entities():
                 return False
             if not isinstance(value, RegeneratorHeal):
                 return arena._heal_health(source, target, value) > 0
-            if arena.big_boss is None:
+            if big_boss.effects(arena) is None:
                 return arena._heal_health(source, target, value.amount) > 0
             applied = arena._boss_heal(source, target, value.amount)
             if value.shot or applied:
@@ -632,9 +692,10 @@ class EffectLedger:
             return arena._track_contact(replace(value, at=now, shot=BRANCH_SHOT_BASE+effect.action),
                                         now, probability_checked=True)
         if effect.kind == 'poison':
-            if arena.big_boss is None:
+            boss = big_boss.effects(arena)
+            if boss is None:
                 return False
-            poisons = arena.big_boss.poison.setdefault(target.entity_id, {})
+            poisons = boss.poison.setdefault(target.entity_id, {})
             existing = poisons.get(source.entity_id)
             poisons[source.entity_id] = big_boss.Poison(
                 existing.damage if existing else value.damage,
@@ -650,19 +711,19 @@ class EffectLedger:
         applied = world.deferred_impulse(entity, value.velocity, value.spin, dt=arena.STEP,
                                          max_speed=value.max_speed,
                                          damping=big_boss.LIGHT_BLAST_AIR_DAMPING if value.light else None)
-        if applied and arena.big_boss is not None:
-            arena.big_boss.impulses[entity] = source.entity_id, now + (12. if value.light else 4.)
+        boss = big_boss.effects(arena)
+        if applied and boss is not None:
+            boss.impulses[entity] = source.entity_id, now + (12. if value.light else 4.)
             if entity in world.dynamic_bodies:
-                arena.big_boss.blast_landings.setdefault(entity, target.pose if not airborne else None)
+                boss.blast_landings.setdefault(entity, target.pose if not airborne else None)
         return applied
 
 
 def prepare_world(geometry):
     """Build an independent world before any player asks to fork."""
     return CollisionWorld(geometry.assets, geometry.terrain, vehicles=geometry.poses,
-        vehicle_assets=geometry.vehicle_assets, experimental_6dof=geometry.experimental_6dof,
-        experimental_ground_impacts=False, wall_trampoline=geometry.wall_trampoline,
-        sprung_tracks=geometry.sprung_tracks, gravity=geometry.gravity)
+        vehicle_assets=geometry.vehicle_assets, experimental_ground_impacts=False,
+        gravity=geometry.gravity)
 
 
 class TimelineSimulation:
@@ -710,6 +771,23 @@ class TimelineSimulation:
         self.aim_lock, self.autoaim_lost = snapshot.aim_lock, False
         self.health = {entity: tank.health for entity, tank in self.tanks.items()}
         self.consumables = {slot.spec.ident: copy(slot) for slot in snapshot.consumables}
+        self.branch_actions = BRANCH_ACTIONS if TIME_STOP.ident in self.consumables else {}
+        self.current_ability_action = None
+        self.ability_marks = {}
+        self.hellgames_marks = {t.identity: t.hunter_mark_remaining for t in self.tanks.values()
+                                if t.hunter_mark_remaining}
+        self.play_dead = {t.identity: t.play_dead for t in self.tanks.values() if t.play_dead}
+        self.play_dead_shots = set()
+        self.uranium_ready = {tank.identity for tank in self.tanks.values() if tank.uranium_ready}
+        self.octane = self.consumables.get(mad_games.HIGH_OCTANE.ident) if self.branch_actions else None
+        self.initial_octane = bool(self.octane and self.octane.uses and self.octane.active_until > 0.)
+        self.berserk = self.consumables.get(uprising.BERSERK.ident) if self.branch_actions else None
+        self.initial_berserk = bool(self.berserk and self.berserk.uses and self.berserk.active_until > 0.)
+        self.berserk_on = self.initial_berserk
+        self.supplies = tuple(s for s in self.consumables.values() if self.branch_actions
+                              and s.spec.compact_id in big_boss.SUPPLY_LEVELS)
+        self.initial_supply_rate = self.supply_rate = self._supply_reload(0.) if snapshot.supply_next_pulse is not None else 1.
+        self.supply_next = snapshot.supply_next_pulse or 0.
         for slot in self.consumables.values():
             slot.ready_at = max(0., slot.ready_at)/level.cooldown_multiplier
         self.heal_wave = (0, *snapshot.heal_wave) if snapshot.heal_wave is not None else None
@@ -731,6 +809,7 @@ class TimelineSimulation:
         self.projectiles = {}
         self.shot_ends = []
         self.merge_visuals = []
+        self.pending_shot_visuals = []
         self.world = prepare_world(geometry) if world is None else world
         try:
             if set(self.world.bodies) != set(initial):
@@ -758,6 +837,7 @@ class TimelineSimulation:
         except BaseException:
             self.world.close()
             raise
+        hellgames.record_branch_rewind(self)
 
     @property
     def pose(self):
@@ -824,6 +904,39 @@ class TimelineSimulation:
             self._aim_at_lock()
         return self.gun.target_ray(pose.position, rotation)
 
+    def target_ahead(self, distance=None):
+        origin, direction = self._ability_ray()
+        body, _, _ = self.world.shot_path(
+            origin, direction, self.aim_range if distance is None else distance,
+            ignore_entity=self.entity, ignore_entities=self.hidden_targets)
+        entity = next((i for i, candidate in self.world.bodies.items() if body == candidate), None)
+        target = self.tanks.get(entity)
+        return target if self._enemy(target) and target.attached else None
+
+    def queue_ability_effect(self, target, effect_name, data):
+        identity = target if isinstance(target, Entity) else target.identity
+        self.ledger.record(self.current_ability_action, self.time, identity,
+                           'ability', AbilityEffect(effect_name, data), shell_hit=False)
+        return True
+
+    def queue_shot_visual(self, at, action, kind, target=0, **data):
+        visual = MergeVisual(at, action, BattleEvent(kind, self.entity, target, data))
+        self.pending_shot_visuals.append(visual)
+        self.merge_visuals.append(visual)
+
+    def take_shot_visuals(self):
+        ready = tuple(visual for visual in self.pending_shot_visuals if visual.at <= self.time + 1e-9)
+        self.pending_shot_visuals[:] = (visual for visual in self.pending_shot_visuals
+                                       if visual.at > self.time + 1e-9)
+        return tuple(visual.event for visual in sorted(ready, key=lambda visual: visual.at))
+
+    def return_visuals(self):
+        pending = {id(visual) for visual in self.pending_shot_visuals}
+        return tuple(
+            replace(visual, event=replace(visual.event, data={**visual.event.data, 'skip_owner': True}))
+            if visual.event.kind in ('uprising_inferno_fx', 'uprising_lightning_fx') and id(visual) not in pending
+            else visual for visual in self.merge_visuals)
+
     @property
     def shell_id(self):
         return self.selected_shell
@@ -837,7 +950,7 @@ class TimelineSimulation:
         origin, direction = self._shot_ray()
         shell = self.shells.get(self.shell_id)
         speed = shell.speed if shell is not None else 0.
-        if self.snapshot.role == big_boss.BOSS:
+        if self.snapshot.role == big_boss.BOSS or self.branch_actions:
             charge = self.consumables.get(big_boss.MEGASHOT.ident)
             if charge is not None and charge.state_at(self.time).state == READY:
                 speed = big_boss.MEGASHOT_SPEED
@@ -846,8 +959,10 @@ class TimelineSimulation:
     def shot_dispersion(self):
         loadout = self.snapshot.gun_loadout
         shot_age = None if self.last_shot_at is None else self.time - self.last_shot_at
+        factor = loadout.dispersion_factor * uprising.BERSERK_DISPERSION_FACTOR ** (
+            int(self.berserk_on) - int(self.initial_berserk))
         return dispersion_tangent(loadout.aiming, shot_age=shot_age,
-                                  factor=loadout.dispersion_factor, aim_factor=loadout.aiming_time_factor,
+                                  factor=factor, aim_factor=loadout.aiming_time_factor,
                                   movement_factor=self.gun.movement_dispersion, gun_damaged=loadout.gun_damaged)
 
     def _drive(self, flags):
@@ -870,6 +985,18 @@ class TimelineSimulation:
             pitch = world.drive_pitch(entity)
             cos_pitch = max(.05, math.cos(pitch))
             mobility = terrain_at(world.terrain, definition, self.pose.position)
+            if self.octane:
+                # The captured drive already includes modifiers active on entry.
+                active = bool(self.octane.uses and self.time < self.octane.active_until)
+                exponent = int(active) - int(self.initial_octane)
+                spec = self.octane.spec
+                drive = replace(drive, power_factor=drive.power_factor * spec.engine_factor ** exponent,
+                                speed_factor=drive.speed_factor * mad_games.SPEED_FACTOR ** exponent,
+                                rotation_factor=drive.rotation_factor * spec.rotation_factor ** exponent)
+                if active:
+                    mobility = replace(mobility, resistance=mobility.resistance * mad_games.TERRAIN_RESISTANCE_FACTOR)
+                    drive = replace(drive, lateral_grip=drive.lateral_grip * mad_games.HIGH_OCTANE_LATERAL_GRIP)
+            drive = hellgames.branch_drive(self, drive) if self.branch_actions else drive
             cap = (assets.forward_speed + drive.speed_bias[0] if forward > 0
                    else (assets.reverse_speed + drive.speed_bias[1]) * drive.reverse_bonus)
             target = forward * cap * drive.speed_factor * cos_pitch
@@ -931,6 +1058,8 @@ class TimelineSimulation:
         if world.dynamic_bodies or world.pending_dynamics:
             world.dynamic_commit(self.STEP)
         state = world.motion[entity]
+        if state.grounded:
+            state.protect_jump_landing = False
         vx, _, vz = state.velocity
         if ground is not None:
             if state.grounded:
@@ -963,6 +1092,7 @@ class TimelineSimulation:
                                    shot_age=None if self.last_shot_at is None else self.time+self.STEP-self.last_shot_at)
         self.world.set_turret(self.gun.yaw, self.entity, self.gun.pitch)
         self.steps += 1
+        self._refresh_berserk()
         if self.world.destruction_events:
             self.ledger.reserve_free_action()
             for obj, yaw, _ in self.world.destruction_events:
@@ -985,10 +1115,24 @@ class TimelineSimulation:
         self._advance_abilities()
         if self.burst_pending and self.time + 1e-9 >= self.reload_at:
             self._fire_burst_next()
+        hellgames.record_branch_rewind(self)
         return True
 
     def activate(self, action, ident, view=None):
         slot = self.consumables.get(ident)
+        if ident in self.branch_actions and slot is not None and not self.ended:
+            if slot.state_at(self.time).state != READY or not self.ledger.charge(action, 0):
+                return False
+            self.current_ability_action = action
+            try:
+                if not self.branch_actions[ident](self):
+                    return False
+            finally:
+                self.current_ability_action = None
+            slot.activate(self.time)
+            slot.ready_at = self.time + (slot.ready_at - self.time) / self.level.cooldown_multiplier
+            self._refresh_berserk()
+            return True
         recipe = ABILITY_RECIPES.get(ident)
         if self.ended or slot is None or recipe is None:
             return False
@@ -1010,7 +1154,8 @@ class TimelineSimulation:
         self.abilities_used += 1
         self.last_ability = kind, level, slot.spec.compact_id
         if kind == 'healing':
-            self.heal_wave = (action, self.time+big_boss.HEAL_INTERVAL, level+2, level)
+            due = self.heal_wave[1] if self.branch_actions and self.heal_wave else self.time + big_boss.HEAL_INTERVAL
+            self.heal_wave = (action, due, level+2, level)
         elif kind == 'graviton':
             trap = big_boss.GravityTrap(action | 0x40000000, self.entity, self.tanks[self.entity].team,
                                        tuple(center), level, self.time+big_boss.TRAP_DURATION)
@@ -1054,17 +1199,46 @@ class TimelineSimulation:
                 self.ledger.record(action, at, target.identity, 'impulse',
                     Impulse((pull[0]*strength, 0., pull[1]*strength), max_speed=big_boss.TRAP_MAX_SPEED))
 
+    def _supply_reload(self, at):
+        level = big_boss.rank(self.supplies, big_boss.ROLE_ACTIVE[big_boss.SUPPLIER][0], at)
+        return big_boss.SUPPLY_RELOAD[level] if level is not None else 1.
+
     def _advance_abilities(self):
+        if self.supplies:
+            rate = self._supply_reload(self.time)
+            if rate != self.supply_rate:
+                self._scale_reload(rate / self.supply_rate)
+                if self.supply_rate == 1.:
+                    self.supply_next = self.time
+                self.supply_rate = rate
+            if rate != 1. and self.time >= self.supply_next:
+                self.supply_next += big_boss.SUPPLY_INTERVAL
+                for shell, count in self.snapshot.starting_ammo:
+                    if self.ammo_by_shell.get(shell, 0) < count:
+                        self.ammo_by_shell[shell] = self.ammo_by_shell.get(shell, 0) + 1
+                self.ammo = self.ammo_by_shell[self.shell_id]
+                if self.ammo and not self.burst_pending and not self.reload_at and not self.clip:
+                    if self.pump_times and not self.pump_at and not self.pump_waiting:
+                        self._pump_segment(self.time)
+                    elif not self.pump_times:
+                        self._start_reload('reload', self.snapshot.gun_loadout.full_reload)
         if self.heal_wave is not None and self.time >= self.heal_wave[1]:
             action, due, count, level = self.heal_wave
+            if self.branch_actions:
+                count, level = big_boss.healing_wave(self.consumables.values(), due) or (1, level)
             self.heal_wave = (action, due+big_boss.HEAL_INTERVAL, count-1, level) if count > 1 else None
             origin = self.pose.position
             team = self.tanks[self.entity].team
             for entity, target in self.tanks.items():
-                if not target.alive or not target.attached or target.team != team:
+                if not target.alive or not target.attached:
                     continue
                 own = entity == self.entity
                 if not own and math.dist(origin, target.body.pose.position) > big_boss.HEAL_RADIUS:
+                    continue
+                if target.team != team:
+                    if self.branch_actions and not target.sandbox_god_mode:
+                        self.ledger.record(action, due, target.identity, 'damage',
+                                           round(target.max_health * big_boss.HEAL_ENEMY_FRACTION), shell_hit=False)
                     continue
                 amount = min(target.max_health-self.health[entity],
                              round(target.max_health*big_boss.HEAL_FRACTION*(.5 if own else 1.)))
@@ -1086,7 +1260,28 @@ class TimelineSimulation:
                 else:
                     del self.poison[entity]
 
+    def _refresh_berserk(self):
+        on = bool(self.berserk and self.berserk.uses and self.berserk.active_until > self.time)
+        if self.berserk_on == on:
+            return
+        scale = uprising.BERSERK.reload_speed_factor ** (int(self.berserk_on) - int(on))
+        self.berserk_on = on
+        self._scale_reload(scale)
+
+    def _scale_reload(self, scale):
+        self.pump_times = tuple(t * scale for t in self.pump_times)
+        if self.pump_at > self.time:
+            self.pump_total *= scale
+            self.pump_at = self.time + (self.pump_at - self.time) * scale
+        if self.reload_kind == 'reload' and self.reload_at > self.time:
+            self.reload_total *= scale
+            self.reload_at = self.time + (self.reload_at - self.time) * scale
+        self.gun_revision += 1
+
     def _start_reload(self, kind, cooldown):
+        if kind == 'reload':
+            cooldown *= uprising.BERSERK.reload_speed_factor ** (int(self.initial_berserk) - int(self.berserk_on))
+            cooldown *= self.supply_rate / self.initial_supply_rate
         self.reload_kind = kind
         self.reload_total = cooldown/self.level.cooldown_multiplier
         self.reload_at = self.time+self.reload_total
@@ -1094,7 +1289,8 @@ class TimelineSimulation:
 
     def _start_burst_interval(self):
         self.reload_kind = 'interval'
-        self.reload_total = self.snapshot.gun_loadout.burst_interval
+        self.reload_total = (uprising.DUPLET_DELAY if self.duplet_pending and self.burst_remaining == 1
+                             else self.snapshot.gun_loadout.burst_interval)
         self.reload_at = self.time+self.reload_total
         self.gun_revision += 1
 
@@ -1149,56 +1345,78 @@ class TimelineSimulation:
             shell = replace(shell, damage=shell.damage*big_boss.SHELL_DAMAGE)
         following = min(loadout.burst_count-1, self.clip-1,
                         self.ammo-int(not self.snapshot.infinite_ammo))
+        self.duplet_pending = (bool(self.branch_actions)
+                               and any(hellgames.UPGRADE_BY_ID.get(ident) is uprising.DUPLET
+                                       for ident in self.consumables))
         visible_count = following+1
         if self.rules.shot_cost:
             visible_count = min(visible_count, 1+self.ledger.energy//self.rules.shot_cost)
+            if self.duplet_pending:
+                following = visible_count-1
         self._launch_round(action, shell, shell.effect_index, visible_count)
-        if following:
+        if self.pump_times:
+            # A fire action discards a partial refill before any partner round
+            # can be scheduled, including in an isolated timeline.
+            self.pump_at = self.pump_total = 0.
+            self.pump_waiting = False
+        if following or self.duplet_pending:
             self.burst_shell, self.burst_effect = shell, shell.effect_index
-            self.burst_remaining = following
+            self.burst_remaining = following + self.duplet_pending
             self._start_burst_interval()
             return True
 
-        if self.pump_times:
-            self.pump_at = self.pump_total = 0.
-            if self.clip:
-                self._start_reload('interval', loadout.interval)
-                self.pump_waiting = True
-            else:
-                apply_queued_shell(self)
-                self._pump_segment(self.time)
-                self.gun_revision += 1
-        else:
-            kind = 'interval' if self.clip else 'reload'
-            self._start_reload(kind, loadout.interval if self.clip else cooldown)
+        self._after_shot(cooldown)
         return True
+
+    def _after_shot(self, cooldown, switched=0):
+        loadout = self.snapshot.gun_loadout
+        if self.pump_times and not self.clip:
+            if not switched:
+                apply_queued_shell(self) or switch_empty_shell(self)
+            self._pump_segment(self.time)
+            self.gun_revision += 1
+            return
+        if not switched:
+            switch_empty_shell(self)
+        if self.clip:
+            self._start_reload('interval', loadout.interval)
+            self.pump_waiting = bool(self.pump_times)
+        else:
+            self._start_reload('reload', cooldown)
 
     def _fire_burst_next(self):
         loadout = self.snapshot.gun_loadout
         action = BURST_ACTION_BASE+self.shots_fired
-        if self.ledger.charge(action, self.rules.shot_cost):
-            self._launch_round(action, self.burst_shell, self.burst_effect, 0)
+        extra = self.duplet_pending and self.burst_remaining == 1
+        if self.ledger.charge(action, 0 if extra else self.rules.shot_cost):
+            shooting_count = uprising.DUPLET_SHOOTING if extra else 0
+            self._launch_round(action, self.burst_shell, self.burst_effect, shooting_count, bonus=extra)
             self.burst_remaining -= 1
             if self.burst_remaining:
                 self._start_burst_interval()
                 return
         self.burst_remaining = 0
+        self.duplet_pending = False
         self.burst_shell, self.burst_effect = None, 0
-        kind = 'interval' if self.clip else 'reload'
-        self._start_reload(kind, loadout.interval if self.clip else loadout.full_reload)
-        apply_burst_shell_switch(self)
+        self.reload_at = 0.
+        self._after_shot(loadout.full_reload, apply_burst_shell_switch(self))
 
-    def _launch_round(self, action, shell, effect, shooting_count):
+    def _launch_round(self, action, shell, effect, shooting_count, *, bonus=False):
         origin, direction = self._shot_ray()
         direction = disperse_shot(direction, self.shot_dispersion(), self.dispersion_rng, self.gun.aim_progress)
         self.gun.aim_progress = 0.
         self.last_shot_at = self.time
         decorated = self._decorate_shell(shell)
-        if decorated.effect_index != shell.effect_index:
+        if decorated.railgun:
+            effect = big_boss.MEGASHOT_EFFECT
+        elif decorated.effect_index != shell.effect_index:
             effect = decorated.effect_index
         factor = self.snapshot.gun_loadout.damage_factor
+        if self.branch_actions:
+            factor *= hellgames.branch_shell_factor(self)
         shell = replace(decorated, damage=decorated.damage * factor) if factor != 1. else decorated
-        spend_round(self, self.snapshot.infinite_ammo)
+        if not bonus:
+            spend_round(self, self.snapshot.infinite_ammo)
         self.shots_fired += 1
         velocity = tuple(v*shell.speed for v in direction)
         projectile = Projectile(action, self.entity, shell, origin, velocity, self.time, trace_effect=effect)
@@ -1207,11 +1425,18 @@ class TimelineSimulation:
 
     def _decorate_shell(self, shell):
         role, level = self.snapshot.role, self.snapshot.role_level
-        if role == big_boss.BOSS:
+        if self.branch_actions:
+            shell = big_boss.sense_shell(shell, self.consumables.values(), self.time)
+        if self.berserk_on:
+            shell = replace(shell, damage=shell.damage * uprising.BERSERK_OUTGOING)
+        discharge = self.consumables.get(mad_games.DISCHARGE.ident)
+        if discharge and discharge.state_at(self.time).state == ACTIVE:
+            shell = replace(shell, damage=shell.damage * mad_games.DISCHARGE_DAMAGE)
+        if role == big_boss.BOSS or self.branch_actions:
             charge = self.consumables.get(big_boss.MEGASHOT.ident)
             if charge is not None and charge.activate(self.time):
                 charge.ready_at = self.time+(charge.ready_at-self.time)/self.level.cooldown_multiplier
-                return big_boss.megashot(shell)
+                return big_boss.megashot(shell, native_effect=not self.branch_actions)
         poisoned = False
         if role == big_boss.CATALYST:
             spec = big_boss.ROLE_ACTIVE[role][level]
@@ -1242,6 +1467,7 @@ class TimelineSimulation:
             if kind == 0:
                 if (self._enemy(target) and not target.sandbox_god_mode
                         and contact.penetrated and contact.shell.damage_devices > 0
+                        and not self._break_play_dead(action, at, target, shell=True)
                         and (contact.hit.part in ('chassis_track_L', 'chassis_track_R')
                              or target.gun_chance >= 1.
                              or 0. < target.gun_chance > self.rng.random())):
@@ -1265,37 +1491,81 @@ class TimelineSimulation:
     def _enemy(self, target):
         return target is not None and target.alive and target.team != self.tanks[self.entity].team
 
+    def _break_play_dead(self, action, at, target, *, shell):
+        key = action, target.identity
+        if shell and key in self.play_dead_shots:
+            return True
+        uses = self.play_dead.pop(target.identity, None)
+        if not uses:
+            return False
+        if shell:
+            self.play_dead_shots.add(key)
+        self.ledger.record(action, at, target.identity, 'ability',
+                           AbilityEffect('hellgames:breakPlayDead', (uses,)), shell_hit=False)
+        return True
+
     def _damage(self, action, at, target, amount, *, shell=None, blocks_on_shield=False):
+        if amount > 0 and self._break_play_dead(action, at, target, shell=shell is not None):
+            return False
         factor = target.damage_factor
         if shell is not None:
             if target.sandbox_god_mode:
                 return False
             factor *= target.armor_mover_factor
+            if target.berserk:
+                factor *= uprising.BERSERK_INCOMING
             if shell.kind == 'HIGH_EXPLOSIVE':
                 factor *= target.anti_he_factor
             elif shell.kind in SHIELDED_SHELL_KINDS:
                 factor *= target.shield_factor
+        if at < self.ability_marks.get(target.identity, 0.):
+            factor *= mad_games.IRRADIATED_DAMAGE
+        if shell is not None and at < self.hellgames_marks.get(target.identity, 0.):
+            factor *= uprising.MARK_DAMAGE
         rounded = int(amount*factor+.5)
         if rounded > 0 and (shell is not None or blocks_on_shield):
             shield = self.shields.pop(target.identity.ident, None)
             if shield is not None:
                 self.ledger.record(action, at, target.identity, 'shield', shield, shell_hit=False)
                 return False
+        if (shell is not None and target.identity in self.uranium_ready
+                and rounded > target.max_health * mad_games.SHIELD_THRESHOLD):
+            self.uranium_ready.remove(target.identity)
+            self.ledger.record(action, at, target.identity, 'ability',
+                               AbilityEffect('mad:uranium', ()), shell_hit=False)
+            rounded = round(rounded * mad_games.SHIELD_DAMAGE)
         if rounded > 0:
             self.ledger.record(action, at, target.identity, 'damage', rounded, shell_hit=shell is not None)
         return rounded > 0
 
-    def _shell_damage(self, action, at, target, amount, shell):
+    def _shell_damage(self, action, at, target, amount, shell, *, direct=True):
         if not self._damage(action, at, target, amount, shell=shell):
             return
+        if target.mad_reflector:
+            reflected = amount * mad_games.REFLECTED_DAMAGE
+            self.health[self.entity] = max(0, self.health[self.entity] - round(reflected))
+            self.ledger.record(action, at, target.identity, 'ability',
+                               AbilityEffect('mad:reflect', (reflected,)), shell_hit=False)
+        if target.toxic_stare:
+            self.ledger.record(action, at, target.identity, 'ability',
+                               AbilityEffect('mad:toxic_stare', ()), shell_hit=False)
+        if direct and self.branch_actions and shell.healing_level is not None:
+            owner = self.tanks[self.entity]
+            level = shell.healing_level
+            heal = shell.damage * (big_boss.HEAL_SHOT[level] + self.rng.uniform(-.15, .15))
+            amount = min(owner.max_health - self.health[self.entity], round(heal))
+            self.health[self.entity] += amount
+            self.poisoned_targets.discard(self.entity)
+            self.ledger.record(action, at, owner.identity, 'heal', RegeneratorHeal(amount, level, shot=True))
         if shell.poison_level is not None:
             entity = target.identity.ident
             previous = self.poison.get(entity)
+            damage = max(1, round(target.max_health*big_boss.POISON_DAMAGE[shell.poison_level]))
             if previous:
                 _, poison = previous
-                state = poison._replace(remaining=big_boss.POISON_TICKS)
+                state = poison._replace(damage=max(poison.damage, damage) if self.branch_actions else poison.damage,
+                                        remaining=big_boss.POISON_TICKS)
             else:
-                damage = max(1, round(target.max_health*big_boss.POISON_DAMAGE[shell.poison_level]))
                 state = big_boss.Poison(damage, at+big_boss.POISON_INTERVAL, big_boss.POISON_TICKS, at)
             self.poison[entity] = action, state
 
@@ -1315,6 +1585,10 @@ class TimelineSimulation:
             self.ledger.record(action, impact.at, target.identity, 'heal',
                                RegeneratorHeal(amount, shell.healing_level, shot=True, grant_shield=grant_shield))
             return
+        if self._enemy(target) and (impact.result.hit is not None or impact.result.damage > 0):
+            self._break_play_dead(action, impact.at, target, shell=True)
+        if self.branch_actions:
+            impact = hellgames.branch_impact(self, action, impact, target)
         if impact.obstacle is not None:
             direction = impact.direction[::2]
             self.world.destroy(impact.obstacle, direction, damage=shell.damage)
@@ -1331,7 +1605,7 @@ class TimelineSimulation:
                     contact=impact.result.hit if direct else None, rotation=state.rotation,
                     movable_state=state.armor_state)
                 damage = blast.damage or (impact.result.damage if direct else 0)
-                self._shell_damage(action, impact.at, tank, damage, shell)
+                self._shell_damage(action, impact.at, tank, damage, shell, direct=direct)
         elif self._enemy(target) and impact.result.damage > 0:
             self._shell_damage(action, impact.at, target, impact.result.damage, shell)
 
@@ -1354,6 +1628,7 @@ class TimelineSimulation:
         self.finish()
         self.ledger.abort()
         self.merge_visuals.clear()
+        self.pending_shot_visuals.clear()
 
     def close(self):
         if not self.ended:
@@ -1387,6 +1662,12 @@ def safe_return(world, entity, preferred, activation, *, grounded=True, activati
 
 def return_spawn(arena, owner):
     """Use a validated team spawn if both points on the battle map are blocked."""
+    if getattr(arena, 'sense_match', None):
+        for x, z, yaw in arena.sense_match.respawns(owner, arena.vehicles):
+            pose = arena.world.training_placement(owner.entity_id, x, z, yaw, stationary=True)
+            if pose is not None:
+                return pose
+        return None
     for slot in range(map_team_capacity(arena.map_id)):
         x, z = training_spawn(arena.map_spec, owner.team, slot)
         yaw = training_yaw(arena.map_spec, owner.team, slot)
@@ -1440,7 +1721,7 @@ def merge_frame(arena, snapshot, frame, *, rules=Rules(), defer_hit=None):
     player = arena.players.get(owner.account_id) if owner is not None else None
     if (ledger.aborted or arena.finished_at or owner is None or not owner.alive
             or Entity.of(owner) != snapshot.owner or arena.world is None
-            or player is None or not player.attached
+            or not (player and player.attached or snapshot.owner.ident in getattr(arena, 'training_bots', ()))
             or owner.shell_id != snapshot.selected_shell):
         ledger.abort()
         return None
@@ -1473,10 +1754,9 @@ def merge_frame(arena, snapshot, frame, *, rules=Rules(), defer_hit=None):
     owner.shots += frame.shots_fired
     owner.last_shot_at = None if frame.shot_age is None else arena.simulation_time - frame.shot_age
     owner.ammo_by_shell.update(frame.ammo_by_shell)
-    owner.reload_at = arena.simulation_time + frame.reload_remaining if frame.reload_remaining else 0.
-    owner.reload_kind, owner.reload_total = frame.reload_kind, frame.reload_total
-    owner.pump_at = arena.simulation_time + frame.pump_remaining if frame.pump_remaining else 0.
-    owner.pump_total, owner.pump_waiting = frame.pump_total, frame.pump_waiting
+    # Refresh the live equipment rates with the fork's gun clock paused.
+    # The returned timers already include every rate change inside the fork.
+    owner.reload_at = owner.pump_at = 0.
     frame.burst.restore(owner)
     by_id = {slot.spec.ident: slot for slot in frame.consumables}
     now = arena.simulation_time
@@ -1488,13 +1768,34 @@ def merge_frame(arena, snapshot, frame, *, rules=Rules(), defer_hit=None):
             # Live ability dispatch selects the arena's installed spec by identity.
             restored.spec = slot.spec
             owner.consumables = (*owner.consumables[:index], restored, *owner.consumables[index+1:])
-    if arena.big_boss is not None and frame.heal_wave is not None:
-        _, due, count, role_level = frame.heal_wave
-        if arena.big_boss.roles.get(owner.entity_id) == big_boss.REGENERATOR:
-            arena.big_boss.heal_waves[owner.entity_id] = (now + max(0., due-frame.seconds), count, role_level)
+    boss = big_boss.effects(arena)
+    if boss is not None and frame.heal_wave is not None:
+        _, due, count, level = frame.heal_wave
+        if arena.big_boss is None or arena.big_boss.roles.get(owner.entity_id) == big_boss.REGENERATOR:
+            boss.heal_waves[owner.entity_id] = (now + max(0., due-frame.seconds), count, level)
     snapshot.restore_owner_status(arena)
+    if getattr(arena, 'sense_match', None):
+        original_uses = {s.spec.ident: s.uses for s in snapshot.consumables}
+        shield_ttl = max((state.activated_at + big_boss.SHIELD_DURATION[level] - frame.seconds
+                          for level, spec in enumerate(big_boss.SHIELD_SPECS)
+                          if (state := by_id.get(spec.ident)) and state.uses > original_uses.get(spec.ident, 0)),
+                         default=0.)
+        previous = boss.active_shield(owner.entity_id, now)
+        if shield_ttl > 0. and (previous is None or now + shield_ttl > previous.expires):
+            boss.grant_shield(owner.entity_id, now, shield_ttl)
+            arena._emit_boss_vehicle_effects(owner)
+        aura = big_boss.branch_supply(by_id.values(), frame.seconds, now, frame.supply_next)
+        if aura is not None:
+            boss.supply_auras[owner.entity_id] = aura
+            boss.supply_bonuses[owner.entity_id] = aura.level
+            arena.emit('supply_bonus', owner.entity_id, level=aura.level)
+        arena._publish_state_modifiers(owner)
     owner.consumable_clock = now
     arena._consumables(owner, now, refresh_cooldowns=True)
+    owner.reload_at = now + frame.reload_remaining if frame.reload_remaining else 0.
+    owner.reload_kind, owner.reload_total = frame.reload_kind, frame.reload_total
+    owner.pump_at = now + frame.pump_remaining if frame.pump_remaining else 0.
+    owner.pump_total, owner.pump_waiting = frame.pump_total, frame.pump_waiting
     if owner.shell_id != previous_shell:
         arena.emit('shell_selected', owner.entity_id, shell=owner.shell_id)
     arena.emit('ammo', owner.entity_id)

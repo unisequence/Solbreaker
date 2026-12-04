@@ -26,9 +26,9 @@ class ClientRepairs(unittest.TestCase):
         # a JNE directly, so the swapped operands preserve the branch.
         normalized = bytearray(blob)
         for offset, ubuntu, reference in (
-            (0x1dd9, '3b037525', '39037525'),
-            (0xae55, '39c80f853c060000', '39c10f853c060000'),
-            (0xaf09, '39c80f8588050000', '39c10f8588050000'),
+            (0x1f04, '3b037525', '39037525'),
+            (0xb9de, '39c80f85c6060000', '39c10f85c6060000'),
+            (0xba90, '39c80f8514060000', '39c10f8514060000'),
         ):
             expected = bytes.fromhex(reference)
             window = slice(offset, offset + len(expected))

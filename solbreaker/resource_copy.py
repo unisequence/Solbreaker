@@ -18,22 +18,6 @@ def _link(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
 
 
-def disk_allocation_unit(path):
-    if os.name == 'nt':
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.GetDiskFreeSpaceW.argtypes = [wintypes.LPCWSTR, *(ctypes.POINTER(wintypes.DWORD),) * 4]
-        kernel.GetDiskFreeSpaceW.restype = wintypes.BOOL
-        sectors, size, free, total = (wintypes.DWORD() for _ in range(4))
-        root = str(Path(path).resolve().anchor)
-        if not kernel.GetDiskFreeSpaceW(root, ctypes.byref(sectors), ctypes.byref(size),
-                                        ctypes.byref(free), ctypes.byref(total)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return sectors.value * size.value
-    return max(512, os.statvfs(path).f_frsize)
-
-
 def resource_tree_facts(source, *, allocation_unit=4096, include_change_time=True):
     """Bounded streaming metadata inventory, not a resource-content hash.
 

@@ -14,7 +14,6 @@ class Hit(C.Structure):
     _fields_=[('part',C.c_uint32),('triangle',C.c_uint32),('distance',C.c_double)]
 
 _F64=np.dtype('float64')
-_U8=np.dtype('uint8')
 _HIT_DTYPE=np.dtype([('part','u4'),('triangle','u4'),('distance','f8')],align=True)
 _PART_PACK=struct.Struct('@PI7d')
 _FUNCTIONS=(np.einsum,np.cross,np.divide,np.zeros_like,np.array,np.asarray,
@@ -118,61 +117,10 @@ def load_library():
         lib._query_call=fn
         if _numerical_contract(lib):
             _LIBRARY=lib
-            lib._marker_spheres_source=None
-            marker=getattr(lib,'tfs_marker_spheres',None)
-            version=getattr(lib,'tfs_marker_spheres_abi',None)
-            if marker is not None and version is not None:
-                version.argtypes=[];version.restype=C.c_uint32
-                if version()==1:
-                    marker.argtypes=[C.c_void_p,C.c_uint32,C.c_void_p,C.c_uint32,C.c_void_p]
-                    marker.restype=C.c_int32
-                    lib._marker_spheres_source=marker
-                    lib._marker_spheres_signature=tuple(marker.argtypes)
-                    if not _marker_spheres_contract(lib):
-                        lib._marker_spheres_source=None
     except (AttributeError,OSError,TypeError,ValueError):
         pass
     return _LIBRARY
 
-
-def marker_spheres(lib,rays,spheres):
-    """Conservative misses only; all survivors retain the original predicate."""
-    fn=getattr(lib,'_marker_spheres_source',None)
-    if (not _functions_unchanged()
-            or fn is None or lib.tfs_marker_spheres is not fn or fn.argtypes is None
-            or tuple(fn.argtypes)!=lib._marker_spheres_signature
-            or fn.restype is not C.c_int32 or getattr(fn,'errcheck',None) is not None
-            or any(type(a) is not np.ndarray or a.dtype!=_F64 or a.ndim!=2
-                   or not a.flags.c_contiguous or not a.flags.aligned for a in (rays,spheres))
-            or rays.shape[1]!=7 or spheres.shape[1]!=4
-            or not 1<=len(rays)<=64 or not 1<=len(spheres)<=256):
-        return None
-    output=np.empty((len(rays),len(spheres)),dtype=_U8)
-    status=fn(rays.ctypes.data,len(rays),spheres.ctypes.data,len(spheres),output.ctypes.data)
-    if status:
-        return None
-    if np.any(output>1):
-        raise RuntimeError('Invalid native marker sphere result')
-    return output
-
-
-def _marker_spheres_contract(lib):
-    rays=np.array(((0.,0.,0.,0.,0.,1.,10.),(0.,0.,0.,1e-8,0.,0.,10.),
-                   (999000.,999000.,999000.,-1.,0.,0.,999000.)))
-    spheres=np.array(((1.,0.,10.,1.),(0.,0.,11.,1.),(0.,0.,5.,1.),
-                     (998000.,999001.,999000.,1.),(100.,100.,100.,1.)))
-    flags=marker_spheres(lib,rays,spheres)
-    if flags is None or not np.any(flags==0):
-        return False
-    for i,row in enumerate(rays):
-        origin=tuple(map(float,row[:3]));direction=tuple(map(float,row[3:6]))
-        length2=sum(d*d for d in direction)
-        for j,target in enumerate(spheres):
-            delta=tuple(c-o for c,o in zip(target[:3],origin))
-            t=max(0.,min(float(row[6]),sum(c*d for c,d in zip(delta,direction))/length2))
-            if not flags[i,j] and sum((c-d*t)**2 for c,d in zip(delta,direction))<=target[3]:
-                return False
-    return True
 
 def query(parts,origin,direction,turret_rot,turret_position,gun_position,pitch,distance,*,matrix_fn):
     """Return prepared transforms and original-order hits, or None for NumPy."""

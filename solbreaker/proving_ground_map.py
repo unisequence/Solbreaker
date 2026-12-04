@@ -1,5 +1,6 @@
 """Install a separate arena on the private game client or dedicated server."""
 import base64
+from dataclasses import dataclass
 import gzip
 import hashlib
 import json
@@ -21,9 +22,26 @@ PARENT = Path('3d/Maps/06_rudniki_rd')
 DESCRIPTOR = 'private/proving-ground.json'
 BUNDLE = Path(__file__).with_name('assets')/'proving-ground.json.gz'
 TEAM_SPAWNS = [[[x,z] for x in range(-30,31,10)] for z in (-14,14)]
-COMPILER_VERSION = 19
+COMPILER_VERSION = 22
 SOURCE_HASHES = {'sc2': '9426da20cdd7d6cb6b589c3840c98ca49aa1cc138a88978ebfad043be7b38f5a',
                  'scg': 'd340e5b0598e52ff055ca9bfd8de7fda27994e72eb09ff003459643a9df4d0d2'}
+
+
+@dataclass(frozen=True)
+class AuthoredMap:
+    key: str
+    map_id: int
+    descriptor: str
+    team_spawns: tuple
+    public: bool = True
+    bounds: tuple = (-504, -504, 504, 504)
+    landscape_bbox: tuple = (-512, -512, 0, 512, 512, 100)
+    texture_prefix: str = 'solbreaker_range'
+    compact: bool = False
+    compiler_version: int = COMPILER_VERSION
+
+
+_PROVING_GROUND = AuthoredMap(KEY, MAP_ID, DESCRIPTOR, tuple(TEAM_SPAWNS))
 
 
 def _digest(raw):
@@ -36,41 +54,45 @@ def _current_resource(client, relative, digest):
             and _digest(path.read_bytes()) == digest)
 
 
-def _marked_catalog(catalog, original):
+def _marked_catalog(catalog, original, authored=_PROVING_GROUND):
     rows = yaml.safe_load(dvpl.read(catalog if catalog.exists() else original))
     maps = rows['maps']
-    if any(row.get('id') == MAP_ID for name,row in maps.items() if name != KEY):
-        raise ValueError(f'Map ID {MAP_ID} is already in use')
-    row = dict(maps['rudniki'],id=MAP_ID,localName=f'{PARENT.name}/{KEY}.sc2',
-               avaliableInTrainingRoom=True, availableModes=[0],
+    if any(row.get('id') == authored.map_id for name,row in maps.items() if name != authored.key):
+        raise ValueError(f'Map ID {authored.map_id} is already in use')
+    row = dict(maps['rudniki'],id=authored.map_id,localName=f'{PARENT.name}/{authored.key}.sc2',
+               avaliableInTrainingRoom=authored.public, availableModes=[0],
                assaultRespawnPoints={side:[dict(respawnNumber=1,points=pts)]
-                                    for side,pts in zip(('allies','enemies'),TEAM_SPAWNS)})
+                                    for side,pts in zip(('allies','enemies'),authored.team_spawns)})
     row.pop('tags',None)
-    if maps.get(KEY) == row:
+    if maps.get(authored.key) == row:
         return None
-    maps[KEY] = row
+    maps[authored.key] = row
     return dvpl.encode(yaml.safe_dump(rows,sort_keys=False,allow_unicode=True).encode())
 
 
-def _sound_registration(target, source):
+def _sound_registration(target, source, key=KEY):
     document = yaml.safe_load(dvpl.read(target if target.exists() else source))
     changed = False
     for section in ('ambient','music_play'):
         values = document[section]
-        if values.get(KEY) != values['rudniki']:
-            values[KEY] = values['rudniki']
+        if values.get(key) != values['rudniki']:
+            values[key] = values['rudniki']
             changed = True
     if changed:
         return dvpl.encode(yaml.safe_dump(document,sort_keys=False,allow_unicode=True).encode())
     return None
 
 
-def _height_lookup(raw):
-    size,tile = struct.unpack_from('<II', raw)
-    if (size,tile) != (1024,16):
+def _height_samples(raw):
+    size, tile = struct.unpack_from('<II', raw)
+    if (size, tile) != (1024, 16) or len(raw) != 8 + size*size*2:
         raise ValueError('Unexpected proving ground heightfield')
-    heights = np.frombuffer(raw, dtype='<u2', offset=8).reshape(
-        size//tile, size//tile, tile, tile).transpose(0,2,1,3).reshape(size,size)
+    return np.frombuffer(raw, dtype='<u2', offset=8).reshape(
+        size//tile, size//tile, tile, tile).transpose(0, 2, 1, 3).reshape(size, size)
+
+
+def _height_lookup(heights):
+    size = len(heights)
     def height(x,z):
         i,j = max(0,min(size-1,x+512)), max(0,min(size-1,z+512))
         ix,iz = math.floor(i),math.floor(j)
@@ -81,7 +103,7 @@ def _height_lookup(raw):
     return height
 
 
-def install(lab, manifest, *, bundle=BUNDLE):
+def install(lab, manifest, *, bundle=BUNDLE, authored=_PROVING_GROUND):
     """Install atomically, publishing the descriptor after every companion exists."""
     from .platform_io import PrivateFileBusy, private_lock
     lab = Path(lab).resolve(strict=True)
@@ -89,14 +111,14 @@ def install(lab, manifest, *, bundle=BUNDLE):
     while True:
         try:
             with private_lock(lab/'private', 'proving-ground.lock'):
-                return _install(lab, manifest, bundle)
+                return _install(lab, manifest, bundle, authored)
         except PrivateFileBusy:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(.15)
 
 
-def _install(lab, manifest, bundle):
+def _install(lab, manifest, bundle, authored):
     from .client_ui import local_directory
     from .dev_map import _relative_path
 
@@ -110,16 +132,17 @@ def _install(lab, manifest, bundle):
             or lab.is_relative_to(source) or source.is_relative_to(lab)):
         raise ValueError('Proving ground requires a private Solbreaker installation')
     bundle_bytes = bundle.read_bytes()
-    revision = f'{COMPILER_VERSION}-' + _digest(bundle_bytes)
-    descriptor = lab/DESCRIPTOR
+    revision = f'{authored.compiler_version}-' + _digest(bundle_bytes)
+    key = authored.key
+    descriptor = lab/authored.descriptor
     catalog = data/'maps.yaml.dvpl'
     source_catalog = source/'Data/maps.yaml.dvpl'
     if not catalog.is_file() and not source_catalog.is_file():
         # A minimal client-only repair layout can launch without map assets.
         return
-    catalog_bytes = _marked_catalog(catalog, source_catalog)
+    catalog_bytes = _marked_catalog(catalog, source_catalog, authored)
     sound = data/'sounds.yaml.dvpl'
-    sound_bytes = (_sound_registration(sound,source/'Data'/sound.name)
+    sound_bytes = (_sound_registration(sound,source/'Data'/sound.name, key)
                    if (client/'wotblitz.exe').is_file() else None)
     if descriptor.is_file() and not descriptor.is_symlink():
         try:
@@ -140,7 +163,7 @@ def _install(lab, manifest, bundle):
         raise ValueError('Unsupported authored proving ground')
     files = {str(_relative_path(name).as_posix()):base64.b64decode(payload,validate=True)
              for name,payload in layout['resources'].items()}
-    heightmap = files[(PARENT/'landscape'/f'{KEY}.heightmap').as_posix()]
+    heightmap = files[(PARENT/'landscape'/f'{key}.heightmap').as_posix()]
     donor = source/'Data'/PARENT/PARENT.name
     original = {}
     for ext, expected in SOURCE_HASHES.items():
@@ -148,15 +171,20 @@ def _install(lab, manifest, bundle):
         if _digest(raw) != expected:
             raise ValueError(f'Proving ground requires the pinned {ext.upper()} map resources')
         original[ext] = dvpl.decode(raw)
-    codes = files[(PARENT/'blitz'/f'{KEY}.mkm').as_posix()][24:]
+    codes = files[(PARENT/'blitz'/f'{key}.mkm').as_posix()][24:]
     def surface(x,z):
         i = max(0,min(1023,int(x+512))) + 1024*max(0,min(1023,int(z+512)))
         return (codes[i//4] >> (2*(i%4))) & 3
-    scene, meshes, index = compile_scene(original['sc2'], original['scg'],
-                                         layout['objects'], _height_lookup(heightmap), surface)
-    files.update({(PARENT/(KEY+'.sc2')).as_posix():scene,
-                  (PARENT/(KEY+'.scg')).as_posix():meshes,
-                  (PARENT/'blitz'/(KEY+'.lka')).as_posix():index})
+    heights = None if authored.compact else _height_samples(heightmap)
+    height = None if heights is None else _height_lookup(heights)
+    scene, meshes, index = compile_scene(
+        original['sc2'], original['scg'], layout['objects'], height, surface,
+        key=key, bounds=authored.bounds, landscape_bbox=authored.landscape_bbox,
+        texture_prefix=authored.texture_prefix, compact=authored.compact,
+        aim_heights=heights)
+    files.update({(PARENT/(key+'.sc2')).as_posix():scene,
+                  (PARENT/(key+'.scg')).as_posix():meshes,
+                  (PARENT/'blitz'/(key+'.lka')).as_posix():index})
     hashes = {}
     for relative, content in files.items():
         path = data/(relative+'.dvpl')
@@ -175,8 +203,8 @@ def _install(lab, manifest, bundle):
         atomic_write(catalog,catalog_bytes,replace_symlink=True)
     if sound_bytes is not None:
         atomic_write(sound,sound_bytes,replace_symlink=True)
-    doc = dict(format='solbreaker-dev-map/v1',name=KEY,base_key=KEY,wire_id=MAP_ID,
-               revision=revision,team_spawns=TEAM_SPAWNS,files=hashes)
+    doc = dict(format='solbreaker-dev-map/v1',name=key,base_key=key,wire_id=authored.map_id,
+               revision=revision,team_spawns=authored.team_spawns,files=hashes)
     atomic_write(descriptor,(json.dumps(doc,indent=2)+'\n').encode())
     from .map_catalog import _load_map_spec
     _load_map_spec.cache_clear()

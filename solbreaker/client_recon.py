@@ -356,25 +356,6 @@ def patch(data, blob=None, entries=None):
     return patch_navigation(bytes(result))
 
 
-def _allowed_changes():
-    """Input file offsets the bridge may change; everything else must be equal."""
-    allowed = set()
-    from .client_battle_settings import NAVIGATION_OFFSET, NAVIGATION_RELOCATIONS
-    allowed.update(range(NAVIGATION_OFFSET, NAVIGATION_OFFSET + len(NAVIGATION_BEFORE)))
-    for va, before in SAVE_REPLY_WINDOWS:
-        offset = va - BASE - TEXT_FILE_DELTA
-        allowed.update(range(offset, offset + len(before)))
-    for offset, _ in NAVIGATION_RELOCATIONS:
-        allowed.update((offset, offset + 1))
-    for at in (DATA_HEADER + 8, MKRAY_HEADER + 8, MKRAY_HEADER + 16, 0x1FC, 0x230):
-        allowed.update(range(at, at + 4))
-    for _, va, before, _ in HOOKS:
-        at = va - BASE - TEXT_FILE_DELTA
-        allowed.update(range(at, at + len(before) // 2))
-    allowed.update(range(MKRAY_RAW + CODE_OFFSET, MKRAY_RAW + 0x400))
-    return allowed
-
-
 def upgrade(lab):
     """Install atomically after the statistics patch; idempotent and restartable."""
     from . import client_patch as cp

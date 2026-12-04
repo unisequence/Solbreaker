@@ -48,6 +48,7 @@ class BotVehicle:
     definition: VehicleDefinition
     vehicle_class: str | None
     sandbox_preset: tuple[int, ...] = ()
+    nickname: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

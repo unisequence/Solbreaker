@@ -800,7 +800,7 @@ class RustDrive:
                 and max(abs(value) for value in state.suspension_velocity) < .001
                 and not any(abs(value) > .01 for value in world._drive_efforts.get(entity,()))):
             return None
-        if (not world.experimental_6dof or world.wall_trampoline or not world._has_suspension(entity)
+        if (not world._has_suspension(entity)
                 or not state.grounded or entity in world.dynamic_bodies or entity in world.pending_dynamics
                 or entity not in world._road_poses or world._contact_support_cache.get(entity)
                 or entity in world._wall_recoil_latches or dt is None or dt <= 0.

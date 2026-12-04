@@ -14,7 +14,7 @@ from .arena_commands import apply_at_tick, decode_input
 from .arena_owner import (AddressedPayload, Command, CommandRejected, HandlerOutput,
                           MotionPayload, SettlementData, SettlementRecord, SpawnData)
 from .battle import (event_messages, initial_messages, motion_messages, present_vehicles,
-                     spawn_batches, reconnect_batches, world_motion_messages)
+                     spawn_batches, reconnect_batches, world_motion_by_team, world_motion_messages)
 from .collision import CollisionScene
 from .map_catalog import load_map_spec
 from .map_cache import MapCache
@@ -46,23 +46,29 @@ def snapshot(arena: Arena, events=(), *, account_id=None, training_error=None) -
         'finished_at': arena.finished_at,
         'finish_reason': arena.finish_reason,
         'winner': arena.winner,
-        'players': tuple((aid, p.attached, p.loaded, p.departure_reason)
-                         for aid, p in sorted(arena.players.items())),
-        'vehicles': tuple((eid, v.pose, v.speed, v.health, v.max_health, v.flags,
+        'players': tuple([(aid, p.attached, p.loaded, p.departure_reason)
+                          for aid, p in sorted(arena.players.items())]),
+        'vehicles': tuple([(eid, v.pose, v.speed, v.health, v.max_health, v.flags,
                            v.shots, v.hits, v.damage, v.ammo, v.clip, v.selected_shell,
                            v.reload_at, v.reload_total, v.engine_mode,
                            tuple(v.ammo_by_shell.items()), v.gun.yaw, v.gun.pitch)
-                          for eid, v in vehicles),
+                          for eid, v in vehicles]),
         'game_events': tuple(events),
         'simulation': runtime_status(arena.world, arena.drive_workers),
     }
+    if arena.sense_lobby:
+        state['sense_votes'] = arena.sense_vote_positions()
+    if arena.sense_lobby or arena.sense_match:
+        state['sense_members'] = tuple([(aid, player.vehicle_id) for aid, player in arena.players.items()])
+        if arena.sense_match:
+            state['sense_scores'] = tuple([(v.entity_id, v.kills, v.generation) for v in arena.vehicles.values()])
     if account_id is not None:
         state['account_id'] = account_id
         # Parent-side reconnect/fault handling can change flags or player
         # attachment while an earlier input is still outstanding. Keep the
         # complete cheap player/flag rows so observation restores the same
         # mirror as a full snapshot at this boundary.
-        state['flags'] = tuple((eid, v.flags) for eid, v in sorted(arena.vehicles.items()))
+        state['flags'] = tuple([(eid, v.flags) for eid, v in sorted(arena.vehicles.items())])
     else:
         state['training_reentry'] = training_reentry_enabled(arena)
         if training_error is not None:
@@ -94,6 +100,14 @@ class TrainingTank:
     camouflage: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class SenseJoin:
+    account: dict
+    definition: VehicleDefinition
+    scene_settings: dict
+    entity_id: int | None = None
+
+
 class GameArenaHandler:
     def __init__(self, arena: Arena, scene: CollisionScene, *, compact_inputs=False, game=None):
         if type(compact_inputs) is not bool:
@@ -119,23 +133,42 @@ class GameArenaHandler:
             return tuple(MotionPayload(account, None, b'') for account in recipients)
         arena = self.arena
         timeline = getattr(arena, 'time_stop', None)
-        if arena.team_spotting:
-            by_team = {team: world_motion_messages(arena, frame, team=team)
-                       for team in {arena.players[account].team for account in recipients}}
-            return tuple(MotionPayload(account, frame.tick, motion_messages(
-                arena, arena.players[account], frame, world_messages=by_team[arena.players[account].team]))
-                for account in recipients)
-        world_messages = (world_motion_messages(arena, frame)
-                          if timeline is None or recipients != (timeline.account,) else None)
-        return tuple(MotionPayload(account, frame.tick,
-            motion_messages(arena, arena.players[account], frame, world_messages=world_messages))
-            for account in recipients)
+        if arena.sense_spotting and len(recipients) >= 4:
+            teams = (arena.players[account].team for account in recipients
+                     if timeline is None or timeline.account != account)
+            by_team = world_motion_by_team(arena, frame, teams)
+            concealed_teams = ()
+            rows = None
+        else:
+            # Teams without a concealed tank share one ordinary snapshot.
+            concealed_teams = {vehicle.team for vehicle in arena.vehicles.values()
+                               if mad_games.concealed(vehicle, None)}
+            by_team = {}
+            rows = {} if len(recipients) > 1 and (arena.sense_spotting or concealed_teams) else None
+        payloads = []
+        for account in recipients:
+            player = arena.players[account]
+            world = None
+            if timeline is None or timeline.account != account:
+                team = player.team if arena.sense_spotting or player.team in concealed_teams else None
+                if team not in by_team:
+                    by_team[team] = world_motion_messages(arena, frame, team=team, vehicle_rows=rows)
+                world = by_team[team]
+            payloads.append(MotionPayload(account, frame.tick,
+                motion_messages(arena, player, frame, world_messages=world)))
+        return tuple(payloads)
 
     def preflight(self, command: Command) -> None:
         """Validate membership before any Arena mutation or event draining."""
         if self._closed:
             raise RuntimeError('arena handler closed')
         command.validate()
+        if command.op == 'sense_join':
+            arena = self.arena
+            if (not (arena.sense_match or arena.sense_lobby) or (player := arena.players.get(command.account_id)) is not None and player.attached
+                    or arena.sense_bot_slot() is None):
+                raise CommandRejected('No vacant sense seat')
+            return
         if command.op not in ('step', 'motions') and command.account_id not in self._joined:
             raise CommandRejected('account not attached to arena')
         if command.op == 'motions':
@@ -193,6 +226,7 @@ class GameArenaHandler:
                 # Sample the live timers here, after the loading interval.
                 player = self.arena.players[command.account_id]
                 player.loaded = True
+                self.arena.sense_ready_draw(player)
                 outgoing = tuple(AddressedPayload(command.account_id, batch)
                                  for batch in reconnect_batches(self.arena, player))
                 self._reconnecting.remove(command.account_id)
@@ -242,6 +276,10 @@ class GameArenaHandler:
         elif command.op == 'training_park':
             self.arena.reserve_training_seat(command.account_id)
             active.remove(command.account_id)
+        elif command.op == 'sense_join':
+            error = self._join_sense(command)
+            if error:
+                return HandlerOutput(self.arena.result_id, snapshot(self.arena, training_error=error), ())
         elif command.op == 'training_swap':
             error = self._swap_training_tank(command)
             if error is not None:
@@ -268,10 +306,14 @@ class GameArenaHandler:
         events = self.arena.drain_events()
         outgoing = []
         if events:
+            # One publication shares public bytes, while each viewer still
+            # runs its own visibility and owner-only logic.
+            public_parts = {} if len(active) >= 4 else None
             for account_id in active:
                 if account_id in self._reconnecting:
                     continue
-                body = event_messages(self.arena, self.arena.players[account_id], events)
+                body = event_messages(self.arena, self.arena.players[account_id], events,
+                                      public_parts=public_parts)
                 if body:
                     outgoing.append(AddressedPayload(account_id, body))
         if command.op in ('leave', 'disconnect'):
@@ -298,6 +340,35 @@ class GameArenaHandler:
             motions = self._motions(recipients, frame)
         return HandlerOutput(self.arena.result_id, self._observation(command,events),
                              tuple(outgoing), settlement=settlement, motions=motions)
+
+    def _join_sense(self, command):
+        recipe = pickle.loads(command.payload)
+        if type(recipe) is not SenseJoin or recipe.account.get('id') != command.account_id:
+            return 'Invalid sense join recipe'
+        arena = self.arena
+        previous = arena.players.get(command.account_id)
+        entity = previous.vehicle_id if previous is not None else recipe.entity_id
+        if entity is None:
+            entity = arena.sense_bot_slot()
+        old = arena.vehicles.get(entity)
+        if entity is None or old is not None and old.account_id is not None and arena.players[old.account_id].attached:
+            return 'Sense seat is already occupied'
+        # Scene module policies can differ even on the same base vehicle.
+        template = arena.world.assets_for(entity if old else next(iter(arena.vehicles)))
+        try:
+            scene = template.for_vehicle(self.game, recipe.definition)
+        except (ValueError, OSError) as exc:
+            return str(exc)
+        try:
+            GameArenaFactory._configure(scene, recipe.scene_settings)
+            scene.prepare(arena.terrain)
+            arena.add_sense_player(recipe.account, scene, entity_id=entity)
+        except (ValueError, OSError) as exc:
+            scene.close()
+            return str(exc)
+        arena._owned_bot_scenes.append(scene)
+        self._joined.add(command.account_id)
+        return None
 
     def _swap_training_tank(self, command):
         tank = pickle.loads(command.payload)

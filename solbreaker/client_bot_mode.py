@@ -4,14 +4,9 @@ TFS uses the pinned client's mode7 queue slot for bots. The native hangar
 otherwise applies its Rating-only top-module and crew predicates to that slot.
 All other BattleButton prerequisites stay in the original prototype.
 """
-from contextlib import contextmanager
-from contextvars import ContextVar
 from copy import deepcopy
 
-from .profile import BOTS_TITLE, TRAINING_RETURN, PROVING_GROUND_DESCRIPTION
-
-_CURRENT_HANGAR = ContextVar('tfs_bot_mode_current_hangar', default=True)
-_APPEARANCE = ContextVar('tfs_bot_mode_appearance', default='native')
+from .profile import BOTS_TITLE, TRAINING_RETURN, PROVING_GROUND_DESCRIPTION, SENSE_DESCRIPTION
 
 BOT_MODE = 'eGameMode.Rating'
 BOT_DESCRIPTION = 'Local/BotsDescription'
@@ -32,6 +27,9 @@ def _bot_mode(prefix):
 CARD_BOT_MODE = _bot_mode('mode')
 CARD_PROVING_GROUND = ('mode.gameMode == eGameMode.Arcade and '
                        + _mode_description('mode', PROVING_GROUND_DESCRIPTION))
+CARD_SENSE = ('mode.gameMode == eGameMode.HellGames and '
+              + _mode_description('mode', SENSE_DESCRIPTION))
+SENSE_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_sense_leakage'
 PROVING_GROUND_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_solbreaker_proving_ground'
 SELECTED_BOT_MODE = _bot_mode('session.gameModesAccountModel.mode')
 SELECTED_POLYGON_MODE = ('session.gameModesAccountModel.mode.gameMode == eGameMode.Regular and '
@@ -50,24 +48,6 @@ CALIBRATION_GATE = ('if(session.gameModesAccountModel.mode.battleType == "7" and
     'and isBattleTypeChanged and notRatingSeasonMismatch and '
     'session.gameModesAccountModel.mode.availabilityStatus == eGameModeAvailability.AVAILABLE '
     'and prebattleIsAvailableForCalibration and not isHasRating)')
-
-
-@contextmanager
-def previous_hangar_recipe(appearance='original'):
-    """Reconstruct a known previous presentation for verified old receipts.
-
-    Context-local so a launch of one installation cannot affect another thread.
-    Only the theme migration uses this; gameplay never selects the old rule.
-    """
-    if appearance not in ('original', 'flat'):
-        raise ValueError('Unsupported previous bot-mode appearance')
-    token = _CURRENT_HANGAR.set(appearance != 'original')
-    style_token = _APPEARANCE.set(appearance)
-    try:
-        yield
-    finally:
-        _APPEARANCE.reset(style_token)
-        _CURRENT_HANGAR.reset(token)
 
 
 def patch_hangar_actions(text):
@@ -94,28 +74,6 @@ def _prototype(document, name):
     return roots[0]
 
 
-def _flat_badge(condition, *, card=False):
-    # Retained byte-for-byte only to recognize previous owned theme receipts.
-    result = {'class': 'UIControl', 'name': BADGE_NAME, 'input': False,
-        'classes': 'header3 color=text-color-white' if card else 't-headline bold white-wild-sand-text',
-        'components': {
-            'Background': {'drawType': 'DRAW_FILL', 'color': [0.055, 0.18, 0.23, 1.]},
-            'UITextComponent': {'text': 'AI', 'align': ['HCENTER', 'VCENTER']},
-            'SizePolicy': {'horizontalPolicy': 'FixedSize', 'horizontalValue': 48.,
-                           'verticalPolicy': 'FixedSize', 'verticalValue': 48.},
-            'StyleSheet': {'styles': ('~res:/UI/Screens/Fonts.yaml;~res:/UI/Styles/ColorStyles.yaml'
-                if card else '~res:/UI/Screens3/Font.style.yaml;~res:/UI/Screens3/Color.style.yaml')}},
-        'bindings': [['visible', condition]]}
-    if card:
-        result['components']['Anchor'] = {'hCenterAnchorEnabled': True,
-            'topAnchorEnabled': True, 'topAnchor': -30.}
-    else:
-        result['components'].update({'IgnoreLayout': {}, 'UIAttachLayoutSlaveComponent': {
-            'attachId': 'CHOOSE_BATTLE_TYPE', 'masterAlign': 'TopCenter',
-            'slaveAlign': 'TopCenter', 'additionalOffset': [0., 4.]}})
-    return result
-
-
 def _native_label(condition, *, card=False):
     # The native sprite, original Icon geometry, HSV material and input remain
     # in their existing slots. Only a small shadowed caption distinguishes AI.
@@ -135,8 +93,6 @@ def _native_label(condition, *, card=False):
 
 
 def patch_battle_button(document):
-    if _APPEARANCE.get() != 'native':
-        return False
     root = _prototype(document, 'BattleButton')
     _mode_param(root)
     wrappers = [node for node in _walk(root) if node.get('name') == 'BattleTypeWrapper']
@@ -170,8 +126,6 @@ def patch_battle_button(document):
 
 
 def patch_hangar(document):
-    if not _CURRENT_HANGAR.get():
-        return
     root = _prototype(document, 'Hangar')
     calls = [item for item in _walk(root) if item.get('prototypePath') ==
              '~res:/UI/Screens3/Lobby/Hangar/BattleButton.yaml']
@@ -185,14 +139,8 @@ def patch_hangar(document):
     panels[0]['args']['localBotsMode'] = SELECTED_BOT_MODE
     if any(item.get('name') == BADGE_NAME for item in _walk(root)):
         raise ValueError('Duplicate local bot-mode badge')
-    if _APPEARANCE.get() == 'flat':
-        condition = (SELECTED_BOT_MODE+' and account.diaryDataModel.isBattleTypeButtonVisible '
-            'and not isInSquad and not (account.prebattleModel.settings.prebattleType '
-            '== PrebattleType.TRAINING and app.sDlc.isGeneralPackLoaded)')
-        root['children'].append(_flat_badge(condition))
-    else:
-        calls[0]['args']['localBotsMode'] = SELECTED_BOT_MODE
-        calls[0]['args']['localTrainingReturn'] = TRAINING_RETURN_ACTIVE
+    calls[0]['args']['localBotsMode'] = SELECTED_BOT_MODE
+    calls[0]['args']['localTrainingReturn'] = TRAINING_RETURN_ACTIVE
 
 
 def _mode_param(root):
@@ -203,8 +151,6 @@ def _mode_param(root):
 
 
 def patch_tanks_panel(document):
-    if not _CURRENT_HANGAR.get():
-        return
     root = _prototype(document, 'TanksPanel')
     _mode_param(root)
     repeats = [row for row in _walk(root) if row.get('control') ==
@@ -215,8 +161,6 @@ def patch_tanks_panel(document):
 
 
 def patch_owned_cell(document):
-    if not _CURRENT_HANGAR.get():
-        return
     root = _prototype(document, 'OwnedTankCell')
     _mode_param(root)
     values = root['components']['UIDataLocalBindingsComponent']['data']
@@ -239,8 +183,7 @@ def patch_card(document):
     for key, before, after in (
             ('sprite', '~res:/Gfx/UI/Hangar/GameTypes/battle-type_rating',
              '~res:/Gfx/UI/Hangar/GameTypes/battle-type_regular'),
-            ('gameModeSprite', '~res:/Gfx/Shared/icons/icon_game-mode_rating_colored',
-             '~res:/Gfx/Shared/icons/icon_game-mode_random_colored' if _APPEARANCE.get() == 'flat' else MODE_ICON)):
+            ('gameModeSprite', '~res:/Gfx/Shared/icons/icon_game-mode_rating_colored', MODE_ICON)):
         matches = [row for row in values if row[:2] == ['string', key]]
         if (len(matches) != 1 or matches[0][2].count(before) != 1
                 or not matches[0][2].startswith('when ')):
@@ -248,22 +191,18 @@ def patch_card(document):
         # The raw description key is the server's existing local-mode marker.
         # A genuine Rating mode7 from another server keeps its original icon.
         matches[0][2] = ('when '+CARD_BOT_MODE+' -> "'+after+'", '+matches[0][2][5:])
-    if _APPEARANCE.get() == 'native':
-        sprite, = [row for row in values if row[:2] == ['string', 'sprite']]
-        sprite[2] = 'when '+CARD_PROVING_GROUND+' -> "'+PROVING_GROUND_COVER+'", '+sprite[2][5:]
-        # Keep the picker label short. The queue reads the rules-specific title.
-        title_node, = [node for node in _walk(root)
-                       if ['UITextComponent.text', 'mode.gameModeOptions.title'] in node.get('bindings', ())]
-        title_node['components']['SizePolicy']['horizontalPolicy'] = 'PercentOfParent'
-        title_node['components']['UITextComponent']['fitting'] = 'FITTING_REDUCE'
-        title, = title_node['bindings']
-        title[1] = f'when {CARD_BOT_MODE} -> localize("{BOTS_TITLE}"), mode.gameModeOptions.title'
+    sprite, = [row for row in values if row[:2] == ['string', 'sprite']]
+    sprite[2] = 'when '+CARD_PROVING_GROUND+' -> "'+PROVING_GROUND_COVER+'", '+sprite[2][5:]
+    sprite[2] = 'when '+CARD_SENSE+' -> "'+SENSE_COVER+'", '+sprite[2][5:]
+    # Keep the picker label short. The queue reads the rules-specific title.
+    title_node, = [node for node in _walk(root)
+                   if ['UITextComponent.text', 'mode.gameModeOptions.title'] in node.get('bindings', ())]
+    title_node['components']['SizePolicy']['horizontalPolicy'] = 'PercentOfParent'
+    title_node['components']['UITextComponent']['fitting'] = 'FITTING_REDUCE'
+    title, = title_node['bindings']
+    title[1] = f'when {CARD_BOT_MODE} -> localize("{BOTS_TITLE}"), mode.gameModeOptions.title'
     content, = [child for child in root['children'] if child.get('name') == 'GameTypeContent']
     icon, = [child for child in content['children'] if child.get('name') == 'Icon']
     if any(row[0] == 'visible' for row in icon.get('bindings', [])):
         raise ValueError('Unsupported local bot card icon visibility')
-    if _APPEARANCE.get() == 'flat':
-        icon.setdefault('bindings', []).append(['visible', 'not ('+CARD_BOT_MODE+')'])
-        content['children'].append(_flat_badge(CARD_BOT_MODE, card=True))
-    else:
-        icon.setdefault('children', []).append(_native_label(CARD_BOT_MODE, card=True))
+    icon.setdefault('children', []).append(_native_label(CARD_BOT_MODE, card=True))

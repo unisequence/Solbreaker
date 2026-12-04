@@ -46,14 +46,15 @@ def _client_relative(client, path):
     return _relative_path(relative.as_posix()).as_posix()
 
 
-def _team_spawns(value, bounds):
+def _team_spawns(value, bounds, count=7):
     if not isinstance(value, list) or len(value) != 2:
         raise ValueError("Development map needs exactly two spawn teams")
     minimum_x, minimum_z, maximum_x, maximum_z = bounds
     teams, seen = [], set()
     for team in value:
-        if not isinstance(team, list) or len(team) != 7:
-            raise ValueError("Development map needs exactly seven spawns per team")
+        if not isinstance(team, list) or len(team) != count:
+            raise ValueError("Development map needs exactly " + ("seven" if count == 7 else str(count))
+                             + " spawns per team")
         points = []
         for pair in team:
             if (not isinstance(pair, list) or len(pair) != 2
@@ -106,6 +107,8 @@ def _dev_map_paths(manifest):
 
 
 def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
+    from .lobbymap import DESCRIPTOR, KEY
+
     lab = Path(lab).resolve(strict=True)
     client = lab / "client"
     configured_client = manifest.get("client")
@@ -118,9 +121,12 @@ def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
     descriptor = _regular_file(lab, _relative_path(descriptor_path))
     with descriptor.open(encoding="utf-8") as stream:
         document = json.load(stream)
+    names = ("physics_lab", "user_map", "solbreaker_proving_ground")
+    if descriptor_path == DESCRIPTOR:
+        names = (KEY,)
     if (not isinstance(document, dict) or document.get("format") not in
             ("solbreaker-dev-map/v1", "blitz-dev-map/v1")
-            or document.get("name") not in ("physics_lab", "user_map", "solbreaker_proving_ground")):
+            or document.get("name") not in names):
         raise ValueError("Unsupported development map manifest")
     base_key = document.get("base_key")
     if not isinstance(base_key, str):
@@ -151,7 +157,9 @@ def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
     if not required <= checked:
         raise ValueError("Development map must hash its scene, geometry and heightmap")
     _check_landscape_heightmap(spec)
-    spawns = _team_spawns(document.get("team_spawns"), spec.bounds)
+    if descriptor_path == DESCRIPTOR and spec.key != KEY:
+        raise ValueError("Sense Leakage lobby must use its dedicated map")
+    spawns = _team_spawns(document.get("team_spawns"), spec.bounds, 9 if spec.key == KEY else 7)
     return replace(spec, team_spawns=spawns,
                    spawn_source=f"{document['name']} dev overlay",
                    allow_empty_obstacles=document['name'] == 'user_map')
@@ -159,22 +167,15 @@ def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
 
 def dev_map_specs_for_lab(manifest, lab) -> tuple[MapSpec, ...]:
     """Load every hash-checked development map opted into this isolated lab."""
+    from .lobbymap import DESCRIPTOR as LOBBY_DESCRIPTOR
     from .proving_ground_map import DESCRIPTOR
     paths = _dev_map_paths(manifest)
-    if DESCRIPTOR not in paths and (Path(lab)/DESCRIPTOR).exists():
-        paths = (*paths, DESCRIPTOR)
+    for descriptor in (DESCRIPTOR, LOBBY_DESCRIPTOR):
+        if descriptor not in paths and (Path(lab)/descriptor).exists():
+            paths = (*paths, descriptor)
     specs = tuple(_load_dev_map(manifest, lab, path) for path in paths)
     ids = [spec.map_id for spec in specs]
     keys = [spec.key for spec in specs]
     if len(set(ids)) != len(ids) or len(set(keys)) != len(keys):
         raise ValueError("Development map IDs and keys must be unique")
     return specs
-
-
-def map_spec_for_lab(manifest, lab) -> MapSpec:
-    """Resolve the manifest's default map, including a matching lab overlay."""
-    training_map = manifest.get("training_map", "rudniki")
-    for spec in dev_map_specs_for_lab(manifest, lab):
-        if spec.key == training_map:
-            return spec
-    return load_map_spec(manifest["game"], training_map)

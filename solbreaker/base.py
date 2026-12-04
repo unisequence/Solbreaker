@@ -37,8 +37,11 @@ from .vehicle_data import VehicleConfiguration
 from .terrain import MapTerrain
 from .map_catalog import WEATHER_MAPS, load_map_spec, training_map_catalog
 from .dev_map import dev_map_specs_for_lab
-from .training_config import PROVING_GROUND_ID, PROVING_GROUND_KEY, PROVING_GROUND_MODE, TrainingConfig
+from .training_config import (PROVING_GROUND_ID, PROVING_GROUND_KEY, PROVING_GROUND_MODE,
+                              SHARED_BATTLE_MODES, SENSE_MODE, SENSE_QUEUE, RoomBattleSettings, TrainingConfig)
 from .motion import UPDATE_HZ, SIMULATION_INTERVAL, game_tick, motion_packet_bodies, tick_sync
+from .sense_leakage.match import CAPACITY as SENSE_CAPACITY, DURATION as SENSE_SECONDS
+from .sense_leakage.session import LOBBY_MODE as SENSE_LOBBY_MODE, Member as SenseMember, SenseSessions
 
 
 class BattleRefused(ValueError):
@@ -70,6 +73,8 @@ class ClientSession:
     phase: str = "account"
     queue_pending: bool = False
     queue_handle: asyncio.TimerHandle | None = None
+    sense_queue_tier: int | None = None
+    sense_handoff: bool = False
     arena_spawn_at: float = 0
     account_id: int = 1
     arena_id: str | None = None
@@ -494,6 +499,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                   can_retire=lambda arena:not getattr(arena, "_settlement_retry", {}))
         from .arena_loading import ArenaLoader
         self.loading = ArenaLoader(self.validate_load,self.finish_load,self.fail_load)
+        self.sense_sessions = SenseSessions(self)
         # Mad Games uses the marker transport even with Recon rules disabled.
         from .recon_transport import ReconTransport
         self.recon_transport = ReconTransport(self, clock=time.monotonic)
@@ -554,6 +560,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 client.queue_handle = None
         self.timer.cancel()
         self.loading.close()
+        if sessions := getattr(self, 'sense_sessions', None):
+            sessions.close()
         prewarm = getattr(self, 'map_prewarm', None)
         owner = self.__dict__.get('owner_service')
         if prewarm is not None or owner is not None:
@@ -784,7 +792,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         # burst, crew or vehicle state.  Those belong to the arena, not UDP.
         if getattr(arena, 'owner_backed', False):
             self.owner_service.stop_control(arena, client.account_id)
-        elif getattr(arena, 'time_stop_enabled', False):
+        elif getattr(arena, 'time_stop_enabled', False) or getattr(arena, 'sense_match', None):
             arena.cancel_time_stop(client.account_id)
             self.flush_arena(arena)
         vehicle.flags = 0
@@ -883,6 +891,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             # Revocation resolves the live session to clear its reticle input.
             # Keep that trusted mapping until recon releases the observer.
             recon_transport.revoke(client)
+        if client is not None and (sessions := getattr(self, 'sense_sessions', None)):
+            sessions.dropped(client, reason, time.monotonic())
         self.clients.pop(addr, None)
         arena = self.arenas.get(client.arena_id) if client else None
         held = False
@@ -1006,6 +1016,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             self._expire_reconnects(now)
         except Exception as exc:
             self._report_fault('reconnect_expiry', exc)
+        if sessions := getattr(self, 'sense_sessions', None):
+            sessions.tick(now)
         self._motion_world_cache = {}
         for addr, client in list(self.clients.items()):
             if self.clients.get(addr) is not client:
@@ -1384,6 +1396,9 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if (client.phase!='account' or not client.account_created or client.account_revision is None
                 or client.report_ack or now<client.report_scan_at):
             return
+        sessions = getattr(self, 'sense_sessions', None)
+        if sessions is not None and client.account_id in sessions.membership:
+            return
         client.report_scan_at = now+1
         store = store or self.server.accounts.store
         notification = store.pending_notification(client.account_id)
@@ -1442,6 +1457,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         locked = {client.training_swap_inventory for client in self.clients.values()
                   if client.account_id == account_id
                   and getattr(client, 'training_swap_inventory', None) is not None}
+        sessions = getattr(self, 'sense_sessions', None)
+        if sessions is not None and (session := sessions.membership.get(account_id)) is not None:
+            if (inventory := session.members[account_id].inventory) is not None:
+                locked.add(inventory['id'])
         # Leaving a running arena detaches the session, not its vehicle or ammo.
         for arena in self.arenas.arenas.values():
             if arena is excluding:
@@ -1475,6 +1494,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     def start_battle(self, addr, client, inventory_id=None, map_id=None, *, game_mode=None,
                      training=None):
+        sessions = getattr(self, 'sense_sessions', None)
+        if sessions is not None:
+            from .lobbymap import MAP_ID
+            if client.account_id in sessions.membership or map_id == MAP_ID:
+                raise BattleRefused('The vehicle is reserved for a Sense Leakage session')
+        if game_mode == SENSE_QUEUE:
+            return self._queue_sense(addr, client, inventory_id)
         if not getattr(self, 'matchmaking_enabled', False):
             return self._prepare_battle(addr, client, inventory_id, map_id,
                                         game_mode=game_mode, training=training)
@@ -1505,24 +1531,119 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         # Flush the queue notification before synchronous recipe/asset work.
         client.queue_handle = asyncio.get_running_loop().call_later(.1, prepare)
 
+    def _sense_map_pool(self):
+        from .map_catalog import map_team_capacity
+        from .sense_leakage.session import ROTATION_MAPS
+        errors = getattr(self, 'map_spec_errors', ())
+        return [ident for ident in ROTATION_MAPS
+                if ident in self.map_catalog and ident not in errors
+                and map_team_capacity(ident) >= 7]
+
+    def _queue_sense(self, addr, client, inventory_id):
+        if client.arena_id or client.phase != 'account' or client.queue_pending:
+            return
+        sessions = getattr(self, 'sense_sessions', None)
+        if sessions is not None:
+            if not sessions.available:
+                raise BattleRefused('The sense leakage maps are unavailable')
+        elif not self._sense_map_pool():
+            raise BattleRefused('The sense leakage maps are unavailable')
+        try:
+            definition = self.definition
+            if self.progression is not None:
+                self.progression.prepare(client.account_id)
+                if inventory_id is not None:
+                    self.require_vehicle_available(client.account_id, inventory_id)
+                    self.progression.select(client.account_id, inventory_id)
+                stored = self.progression.selected_inventory(client.account_id)
+                self.require_vehicle_available(client.account_id, stored['id'])
+                definition = self.progression.battle_definition(stored['descriptor'], stored['shells'])
+            self.rooms.leave(client.account_id)
+        except ValueError as exc:
+            raise BattleRefused(str(exc)) from exc
+        self.send(addr, client, b'\x13' + random_queue_message(True))
+        client.sense_queue_tier = definition.tier
+        client.phase = 'battle_queue'
+        client.queue_pending = True
+        client.queue_handle = asyncio.get_running_loop().call_later(5., self._match_sense, definition.tier)
+
+    def _match_sense(self, tier):
+        # A timer belongs to each entrant. Consume the oldest timers first so
+        # every player left in the next batch still has a scheduled callback.
+        eligible = ((addr, client) for addr, client in self.clients.items()
+                    if client.phase == 'battle_queue' and client.queue_pending
+                    and client.sense_queue_tier == tier)
+        sessions = getattr(self, 'sense_sessions', None)
+        limit = sessions.available_seats(tier) if sessions is not None else SENSE_CAPACITY
+        waiting = sorted(eligible, key=lambda entry: entry[1].queue_handle.when())[:limit]
+        if not waiting:
+            return
+        for _, client in waiting:
+            client.queue_handle.cancel()
+            client.queue_handle = client.sense_queue_tier = None
+            client.phase = 'account'
+        teams = [1 + i % 2 for i in range(len(waiting))]
+        column_size = SENSE_CAPACITY // 2
+        try:
+            if sessions is not None:
+                sessions.start_queue(tier, waiting)
+                return
+            pool = self._sense_map_pool()
+            if not pool:
+                raise BattleRefused('The sense leakage maps are unavailable')
+            from secrets import choice
+            self.start_shared([client.account_id for _, client in waiting], teams, choice(pool),
+                              bot_counts=(column_size - teams.count(1), column_size - teams.count(2)),
+                              room_mode=SENSE_MODE, room_settings=RoomBattleSettings(
+                                  unlimited_lives=True, minutes=SENSE_SECONDS // 60))
+        except Exception as exc:
+            if not isinstance(exc, (ValueError, BattleRefused)):
+                self._report_fault('sense_battle_preparation', exc)
+            for addr, client in waiting:
+                client.queue_pending = False
+                self.send(addr, client, b'\x13' + random_queue_message(False))
+                self.send_join_failure(addr, client, self.JOIN_WRONG_VEHICLE)
+            self.server.event('battle_request_refused', mode=SENSE_MODE, reason=str(exc))
+
     def cancel_battle_queue(self, addr, client):
         if not client.queue_pending:
             return
-        if client.phase not in ('battle_queue', 'battle_building'):
+        sessions = getattr(self, 'sense_sessions', None)
+        waiting_sense = (client.phase == 'account' and sessions is not None
+                         and client.account_id in sessions.membership)
+        if client.phase not in ('battle_queue', 'battle_building') and not waiting_sense:
             return
         if client.queue_handle is not None:
             client.queue_handle.cancel()
             client.queue_handle = None
         arena = self.arenas.get(client.arena_id)
         client.queue_pending = False
+        client.sense_queue_tier = None
+        if sessions := getattr(self, 'sense_sessions', None):
+            sessions.remove(client.account_id)
         client.phase, client.arena_id = 'account', None
         self.send(addr, client, b'\x13' + random_queue_message(False))
         if arena is not None and arena.building:
-            if getattr(arena, 'owner_backed', False):
+            if getattr(arena, 'room_mode', None) in (SENSE_MODE, SENSE_LOBBY_MODE):
+                self._withdraw_loading_player(arena, client)
+            elif getattr(arena, 'owner_backed', False):
                 self.owner_service.cancel(arena, 'Queue cancelled')
             else:
                 self.loading.cancel(arena, 'Queue cancelled')
         self.server.event('battle_queue_cancelled', account_id=client.account_id)
+
+    def refuse_sense_join(self, addr, client):
+        if self.clients.get(addr) is not client:
+            return
+        self.sense_sessions.remove(client.account_id)
+        if client.queue_pending:
+            client.queue_pending = False
+            self.send(addr, client, b'\x13' + random_queue_message(False))
+        self.send_join_failure(addr, client, self.JOIN_WRONG_ARENA_STATE)
+
+    def sense_wait_for_map(self, addr, client):
+        self.send(addr, client, b'\x13' + random_queue_message(True))
+        client.queue_pending = True
 
     def _prepare_battle(self, addr, client, inventory_id=None, map_id=None, *, game_mode=None,
                         training=None):
@@ -1668,18 +1789,88 @@ class BaseEndpoint(asyncio.DatagramProtocol):
     def send_join_failure(self, addr, client, reason):
         self.send(addr, client, b"\x13" + account_method(24, bytes([reason]) + packed_blob(b"")))
 
+    def sense_member(self, account_id):
+        """Freeze the selected vehicle configuration for the whole session."""
+        from copy import deepcopy
+        if self.progression is None:
+            return SenseMember(account_id, self.definition, None, ())
+        from .loadout_effects import apply_definition
+        from .consumables import resolve_loadout
+        stored = deepcopy(self.progression.selected_inventory(account_id))
+        self.require_vehicle_available(account_id, stored['id'])
+        definition = self.progression.battle_definition(stored['descriptor'], stored['shells'])
+        crew = self.crew_metadata(definition)
+        applied = apply_definition(self.game, definition, stored.get('loadout'), **crew)
+        consumables = resolve_loadout(self.game, applied, stored.get('loadout'), **crew)
+        return SenseMember(account_id, applied, stored, tuple(consumables))
+
+    def sense_vehicle(self, member, account, map_id):
+        stored = member.inventory
+        if stored is not None:
+            garage = self.progression.prepare(member.account_id)
+            current = self.progression._owned_vehicle(garage, stored['id'])
+            if current['descriptor'] != stored['descriptor']:
+                raise BattleRefused('The reserved vehicle configuration changed')
+            # Each combat round settles its ammunition before the next arena.
+            account.update(inventory_id=stored['id'], shells=tuple(current['shells']),
+                           camouflage=battle_paint(stored, map_id), consumables=member.consumables)
+        return self.scene_for_vehicle(member.definition, map_id)
+
+    async def sense_join_live(self, arena, addr, client, member):
+        def current():
+            session = self.sense_sessions.membership.get(member.account_id)
+            return (session is not None and session.members.get(member.account_id) is member
+                    and session.arena is arena and session.destination is None
+                    and self.clients.get(addr) is client and client.phase == 'account'
+                    and not client.arena_id and self.arenas.get(arena.result_id) is arena
+                    and not (arena.finished_at or arena.building or arena.retiring))
+
+        if not current():
+            return False
+        account = dict(self.server.accounts.get(member.account_id).identity())
+        scene = self.sense_vehicle(member, account, arena.map_id)
+        if getattr(arena, 'owner_backed', False):
+            await self.owner_service.sense_join(arena, account, member.definition, scene)
+        else:
+            arena.add_sense_player(account, scene)
+            self.flush_arena(arena)
+        if not current():
+            if getattr(arena, 'owner_backed', False):
+                self.owner_service.disconnect(arena, member.account_id)
+            else:
+                arena.leave(member.account_id, reason='disconnect')
+                self.flush_arena(arena)
+            return False
+        client.arena_id = arena.result_id
+        client.phase = 'battle_pending'
+        client.queue_pending = False
+        client.battle_spawned = False
+        client.battle_hints_at = 0.
+        client.last_sync_tick = -1
+        client.sandbox_input = None
+        client.result_sent = False
+        client.reconnect_replay = True
+        client.owner_leave_pending = False
+        client.load_grace_until = time.monotonic() + self.ENTITY_LOAD_GRACE
+        self.send(addr, client, b'\x04\0')
+        return True
+
     def start_shared(self, account_ids, teams=(1,2), map_id=None, *, bot_counts=(0, 0),
-                     room_mode='encounter', room_settings=None, room_lineup=None):
+                     room_mode='encounter', room_settings=None, room_lineup=None, sense_members=None,
+                     sense_bot_seed=None):
         """Attach independent sessions to one authoritative world."""
         self.require_arena_capacity()
         from .roster import validate_teams
         from .rooms import room_bot_counts
         from .map_catalog import room_battle_capacity, room_map_spec, room_team_capacity
-        from .training_config import BATTLE_MODES
-        if room_mode not in BATTLE_MODES:
+        lobby = room_mode == SENSE_LOBBY_MODE and sense_members is not None
+        if not lobby and room_mode not in SHARED_BATTLE_MODES:
             raise ValueError('Choose a supported room battle mode')
         spec = self.selected_map(map_id)
-        practice = spec.key == PROVING_GROUND_KEY
+        sense = room_mode == SENSE_MODE
+        if sense and sense_members is None and spec.key != PROVING_GROUND_KEY:
+            raise ValueError('Choose the proving ground for sense leakage')
+        practice = spec.key == PROVING_GROUND_KEY and not sense
         if practice:
             room_mode = 'encounter'
             bot_counts = (0, 0)
@@ -1687,7 +1878,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         battle_capacity = room_battle_capacity(spec.map_id, room_mode, room_settings)
         bot_counts = room_bot_counts(bot_counts, capacity)
         validate_teams([*teams, *([1]*bot_counts[0]), *([2]*bot_counts[1])],
-                       practice=practice, capacity=capacity,
+                       practice=practice or sense or lobby, capacity=capacity,
                        total_capacity=battle_capacity,
                        exact_total=bool(room_settings and room_settings.large_teams))
         spec = room_map_spec(spec, capacity)
@@ -1695,6 +1886,9 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             raise ValueError('Every battle participant must have a distinct account and a team')
         selected = []
         for account_id in account_ids:
+            sessions = getattr(self, 'sense_sessions', None)
+            if sense_members is None and sessions is not None and account_id in sessions.membership:
+                raise ValueError('A participant already belongs to a Sense Leakage session')
             matches = [(addr,c) for addr,c in self.clients.items() if c.account_id == account_id]
             if len(matches) != 1:
                 raise ValueError('Every participant must have a connected game client')
@@ -1705,6 +1899,9 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 raise ValueError('Participant channel is stalled')
             selected.append((addr,client))
         accounts = [dict(self.server.accounts.get(a).identity(), team=t) for a,t in zip(account_ids,teams)]
+        if (sense or lobby) and room_settings and room_settings.sense_autopilot:
+            for account in accounts:
+                account['sense_autopilot'] = True
         if any(teams.count(team) + bots > capacity for team, bots in enumerate(bot_counts, 1)):
             raise ValueError(f'This map supports up to {capacity} participants per team')
         if len(teams) + sum(bot_counts) > battle_capacity:
@@ -1719,18 +1916,27 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                         else account_ids[0])
         options = dict(terrain=runtime['terrain'], map_spec=spec,
                        collision_scene=runtime['collision_scene'],
-                       prebattle_seconds=big_boss.COUNTDOWN_SECONDS if room_mode == big_boss.MODE else 7.,
+                       prebattle_seconds=(0. if lobby else big_boss.COUNTDOWN_SECONDS
+                                          if room_mode == big_boss.MODE else 7.),
                        room_mode=room_mode, room_settings=room_settings,
                        scenario_editor_accounts=(editor_owner,),
                        bot_game=self.game if (self.arenas.sandbox_enabled or
-                           room_mode in ('gravity', big_boss.MODE, mad_games.MODE, uprising.MODE)) else None)
+                           room_mode in ('gravity', big_boss.MODE, mad_games.MODE, uprising.MODE,
+                                         SENSE_MODE, SENSE_LOBBY_MODE)) else None)
         if practice:
             options.update(bot_game=self.game, bot_roster=())
         owners = getattr(self, 'arena_owners_enabled', False)
         definitions = ({account_id: self.definition for account_id in account_ids}
                        if owners and getattr(self, 'progression', None) is None else {})
         scenes = {account_id: runtime['collision_scene'] for account_id in account_ids}
-        if getattr(self, 'progression', None) is not None:
+        if sense_members is not None:
+            for account in accounts:
+                member = sense_members[account['id']]
+                account_id = member.account_id
+                definitions[account_id] = member.definition
+                scenes[account_id] = self.sense_vehicle(member, account, spec.map_id)
+            options['vehicle_scenes'] = scenes
+        elif getattr(self, 'progression', None) is not None:
             refreshed = set()
             for account_id in account_ids:
                 room = self.rooms.current(account_id)
@@ -1757,18 +1963,30 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 definitions[account_id] = definition
                 scenes[account_id] = self.scene_for_vehicle(definition, spec.map_id)
             options['vehicle_scenes'] = scenes
+        if sense and len({definition.tier for definition in definitions.values()}) > 1:
+            raise ValueError('Choose vehicles of the same tier for sense leakage')
         if any(bot_counts):
             import uuid
             from .bot_roster import custom_room_bot_roster, select_room_bot_roster
             identity = uuid.uuid4().hex
+            roster_seed = sense_bot_seed or identity
             definition = definitions.get(account_ids[0], self.definition)
             human_definitions = tuple(definitions.get(account_id, definition) for account_id in account_ids)
             if room_lineup is not None:
                 roster = custom_room_bot_roster(self.game, human_definitions, teams, room_lineup,
-                                                capacity=capacity, seed=identity, bot_counts=bot_counts)
+                                                capacity=capacity, seed=roster_seed, bot_counts=bot_counts)
             else:
                 roster = select_room_bot_roster(self.game, definition, teams=teams, bot_counts=bot_counts,
-                                               seed=identity, human_definitions=human_definitions, capacity=capacity)
+                                                seed=roster_seed, human_definitions=human_definitions, capacity=capacity)
+            if sense_bot_seed is not None:
+                import random
+                from .bot_roster import BOT_NICKNAMES
+                names = list(BOT_NICKNAMES)
+                random.Random(sense_bot_seed + ':bot-names').shuffle(names)
+                occupied = {account['nickname'].casefold() for account in accounts}
+                names = [name for name in names if name.casefold() not in occupied]
+                roster = tuple(replace(bot, nickname=name)
+                               for name, bot in zip(names[:len(roster)], roster, strict=True))
             options.update(result_id=identity, bot_roster=roster, bot_game=self.game,
                            bot_scene_settings=self.bot_scene_settings(roster, scenes[account_ids[0]]))
         if owners:
@@ -2269,15 +2487,18 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             client.training_reentry_at = 0.
             client.reconnect_replay = False
 
-    def return_to_hangar(self, addr, client):
+    def return_to_hangar(self, addr, client, *, sense_transfer=False):
         recon_transport = getattr(self, 'recon_transport', None)
         if recon_transport is not None:
             recon_transport.revoke(client)
         arena = self.arenas.get(client.arena_id)
         if not arena:
             return
-        if getattr(client, 'training_swap_pending', False):
+        if (getattr(client, 'training_swap_pending', False)
+                or getattr(client, 'owner_leave_pending', False)):
             return
+        if sessions := getattr(self, 'sense_sessions', None):
+            client.sense_handoff = sessions.returning(client, arena, sense_transfer)
         if arena.building:
             if arena.room_settings is not None:
                 client.arena_id, client.phase = None, 'account'
@@ -2425,7 +2646,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 self.transport.sendto(encrypt_packet(reply, client.key, codec=_packet_cipher_for(client)), addr)
                 self.server.event("base_login_accepted", attempt=attempt, account_id=client.account_id,
                                   peer=f'{addr[0]}:{addr[1]}')
-                if self._claim_reconnect(client, time.monotonic()):
+                sessions = getattr(self, 'sense_sessions', None)
+                now = time.monotonic()
+                resumed = sessions is not None and sessions.resume_account(client, now)
+                if resumed or self._claim_reconnect(client, now):
                     # Rebuild Account services first, then replace it with the
                     # retained battle Avatar after full profile synchronization.
                     self.send(addr, client, b"\x04\0")
@@ -2482,8 +2706,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     elif client.phase == 'battle':
                         if client.reconnect_replay:
                             if kind == 135 and not body and client.battle_spawned:
-                                arena.players[client.account_id].loaded = True
-                                for batch in reconnect_batches(arena, arena.players[client.account_id]):
+                                player = arena.players[client.account_id]
+                                player.loaded = True
+                                arena.sense_ready_draw(player)
+                                for batch in reconnect_batches(arena, player):
                                     self.send(addr, client, batch)
                                 client.reconnect_replay = False
                                 self.training_reentry_ready(client, arena)
@@ -2541,7 +2767,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             map_id, queue, requested_inventory, flags, game_mode = struct.unpack_from('<5i', body, 4)
                             self.server.event('solo_queue_requested', account_id=client.account_id,
                                               map_id=map_id, queue=queue, flags=flags, mode=game_mode)
-                            if ((queue, flags) != (0, 0) or game_mode not in (1, 7, PROVING_GROUND_MODE)
+                            if ((queue, flags) != (0, 0) or game_mode not in (1, 7, PROVING_GROUND_MODE, SENSE_QUEUE)
                                     or map_id not in (-1, 0, *self.map_catalog)):
                                 raise ValueError('Unsupported solo queue options')
                             # Legacy profiles retain their fixed vehicle; the
@@ -2646,8 +2872,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             # privacy feature flags keep their false defaults.
                             response = command_response(request_id, 0, raw=b"")
                         elif command_id == 11335:
+                            from .lobbymap import MAP_ID as LOBBY_MAP_ID
                             response = command_response(request_id, 0,
-                                raw=maps_configuration(tuple(self.map_catalog.values())))
+                                raw=maps_configuration(tuple(key for ident, key in self.map_catalog.items()
+                                                             if ident != LOBBY_MAP_ID)))
                         elif command_id in (11210, 1150):
                             # Client reports downloaded arenas and tutorial
                             # progress. Preserve the report in the private lab.
@@ -2666,6 +2894,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                         self.send(addr, client, b"\x13" + response)
                         # The map-download report follows native hangar initialization.
                         # Fullsync100 alone is too early to replace this Account.
+                        if (command_id == 11210 and client.phase == 'account'
+                                and client.account_revision is not None
+                                and (sessions := getattr(self, 'sense_sessions', None))):
+                            sessions.account_ready(client)
                         if (command_id == 11210 and client.reconnect_replay
                                 and client.phase == 'account' and client.account_revision is not None):
                             client.phase = 'battle_pending'
@@ -2691,9 +2923,16 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     # A new Account is created after battle; advertise its
                     # retained room and restore the corresponding roster.
                     client.native_room_id = client.native_room_version = None
+                    wait_for_sense_map = client.sense_handoff
+                    client.sense_handoff = False
+                    if wait_for_sense_map:
+                        client.queue_pending = True
                     account = self.server.accounts.get(client.account_id).identity()
                     room = (None if client.reconnect_replay or self.choosing_training_tank(client.account_id)
                             else self.rooms.current(client.account_id))
+                    if room is not None and room.battle_mode == SENSE_MODE:
+                        # The normal room browser can reopen the same group after results.
+                        room = None
                     room_id = int(room.id, 16) if room else 0
                     settings = server_configuration(self.server.network)
                     # The stock account reader compares these values to the string "true".
@@ -2707,7 +2946,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     self.send(addr, client, b"\x02" + bytes([UPDATE_HZ]) + b"\x03"
                               + struct.pack("<I", game_tick(time.monotonic(), client.clock_start))
                               + create_account(account, server_settings=settings)
-                              + b"\x13" + account_method(8, b"") + show_gui(account, room_id))
+                              + b"\x13" + account_method(8, b"") + show_gui(account, room_id)
+                              + (random_queue_message(True) if wait_for_sense_map else b""))
                     if room is not None:
                         self.native_rooms.attach(client, room)
                     self.server.event("account_creation_sent")

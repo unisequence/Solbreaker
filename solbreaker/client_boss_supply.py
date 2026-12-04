@@ -15,6 +15,14 @@ MARKER_SPRITE = 'big-boss-supplier-marker'
 STOCK_AURA = Path('3d/FX/Boss_mode/MassHealAura.sc2.dvpl')
 STOCK_AURA_SHA256 = 'f6abba286cac6a40837115108bbff7030f6e6bdaf128aa35aa1a1fc7dcc47006'
 SUPPLY_EFFECT = {'tankPart': 'hull', 'tankBBPoint': 'center', 'path': '~res:/SolbreakerSupply/Aura.sc2'}
+PARTICLES = Path('Gfx/Particles')
+# Legacy emitters still point to removed test textures. The pinned install
+# has a compatible flow map, tile pattern and noise map at these locations.
+LEGACY_SPRITES = {
+    'FM2/flowmap': 'PzVI_Ausf_FX_BP/flowmap_1.txt.dvpl',
+    'test/HealTile/Healtile': 'halloween2019/TileSci-fi/TileSci-fi.packed.webp.dvpl',
+    'test/Noise/Noise': 'tanks/tanks/D_Tank_Maus/Noise.txt.dvpl',
+}
 # Centerline of the transparent 256-pixel ring frame, measured from its center.
 RING_TEXTURE_RADIUS = 124 / 256
 FRAMES = {'ability': (0, 0, 128), 'ammo': (128, 0, 128),
@@ -72,7 +80,34 @@ def _write_resource(target, encoded):
         atomic_write(target, encoded, replace_symlink=True)
 
 
-def install(data):
+def _install_legacy_sprites(data, source):
+    from .client_ui import local_directory
+
+    for missing, replacement in LEGACY_SPRITES.items():
+        relative = PARTICLES/missing
+        substitute = source/'Data'/PARTICLES/replacement
+        base = data/relative
+        descriptor = base.with_suffix('.txt.dvpl')
+        packed = base.with_suffix('.packed.webp.dvpl')
+        if descriptor.is_file() or packed.is_file() or not substitute.is_file():
+            continue
+        directory = data
+        for component in relative.parts[:-1]:
+            directory /= component
+            directory.mkdir(exist_ok=True)
+            local_directory(directory, source)
+        if substitute.name.endswith('.packed.webp.dvpl'):
+            _write_resource(packed, substitute.read_bytes())
+        else:
+            lines = dvpl.read(substitute).splitlines(keepends=True)
+            original_atlas = substitute.parent/(lines[1].strip().decode() + '.dvpl')
+            atlas = base.with_name(base.name + '_atlas.packed.webp.dvpl')
+            _write_resource(atlas, original_atlas.read_bytes())
+            lines[1] = (atlas.name.removesuffix('.dvpl') + '\n').encode()
+            _write_resource(descriptor, dvpl.encode(b''.join(lines)))
+
+
+def install(data, source):
     directory = data/'SolbreakerSupply'
     directory.mkdir(exist_ok=True)
     if directory.resolve(strict=True) != directory:
@@ -89,3 +124,4 @@ def install(data):
         target = directory/f'{name}.dvpl'
         _write_resource(target, dvpl.encode(contents))
     _install_effects(data, directory)
+    _install_legacy_sprites(data, source)

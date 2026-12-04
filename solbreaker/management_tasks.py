@@ -64,6 +64,7 @@ def refresh_client_resources(lab, manifest, lighting):
     from .client_time_stop import install as install_time_stop
     from .client_atmosphere import apply_preset, install_weather_maps
     from .proving_ground_map import install as install_proving_ground
+    from .lobbymap import install as install_sense_lobby
     from .client_sandbox import OUTPUT_SHA256
 
     manifest = upgrade_form(lab, manifest)
@@ -75,6 +76,7 @@ def refresh_client_resources(lab, manifest, lighting):
     install_training_maps(lab, manifest)
     manifest = install_weather_maps(lab, manifest)
     install_proving_ground(lab, manifest)
+    install_sense_lobby(lab, manifest)
     legacy_lighting = os.environ.get('SOLBREAKER_MINES_LIGHTING', 'day') if lighting is None else 'day'
     if legacy_lighting not in ('day', 'evening'):
         raise ValueError('SOLBREAKER_MINES_LIGHTING must be day or evening')
@@ -124,6 +126,27 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         install_server_name(lab)
         _, manifest = ensure_lab(lab)
         if manifest.get('client_exe_sha256') == client_sandbox.OUTPUT_SHA256:
+            from .sense_leakage.attachment_assets import install as install_sense_items
+            from .sense_leakage.banana_assets import install as install_banana
+            from .sense_leakage.banhammer_assets import install as install_banhammer
+            from .sense_leakage.clapper_assets import install as install_clapper
+            from .sense_leakage.fish_assets import install as install_fish
+            from .sense_leakage.megaphone_assets import install as install_megaphone
+            from .sense_leakage.plunger_assets import install as install_plunger
+            from .sense_leakage.swapper_assets import install as install_swapper
+            install_sense_items(lab)
+            install_clapper(lab)
+            install_fish(lab)
+            install_banhammer(lab)
+            install_plunger(lab)
+            install_banana(lab)
+            install_megaphone(lab)
+            install_swapper(lab)
+            if os.getenv('SOLBREAKER_SENSE_MEDIA_DEMO') == '1':
+                from .sense_leakage.custom_audio import demo_bank, install_banks
+                install_banks(lab, (demo_bank(),))
+                from .sense_leakage.vfx_assets import install as install_sense_vfx
+                install_sense_vfx(lab)
             if standalone:
                 from .client_motion_blur import install_motion_blur
                 install_motion_blur(lab, manifest, copied=True)

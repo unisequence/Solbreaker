@@ -10,12 +10,13 @@ import unittest
 import numpy as np
 from PIL import Image, ImageDraw
 
-from solbreaker import dvpl, proving_ground_layout as ground
+from solbreaker import dvpl, lobbymap, proving_ground_layout as ground
 from solbreaker.connection import ensure_lab
-from solbreaker.dava_proving_scene import _mesh
+from solbreaker.dava_proving_scene import _aim_terrain, _components, _mesh
 from solbreaker.dava_scene import Archive
 from solbreaker.dev_map import _load_dev_map
-from solbreaker.proving_ground_map import BUNDLE, KEY, _marked_catalog, _sound_registration, install
+from solbreaker.map_catalog import training_map_catalog
+from solbreaker.proving_ground_map import BUNDLE, KEY, _height_samples, _marked_catalog, _sound_registration, install
 from solbreaker.proving_ground_signs import sign_meshes
 from tools.build_proving_ground import battle_loading_sprite
 
@@ -92,6 +93,22 @@ class GroundResourceTests(unittest.TestCase):
         self.assertEqual(len(r.types),9)
         self.assertEqual(set(r.types.values()),{2})
 
+    def test_client_aim_mesh_is_hidden_indexed_and_shares_terrain_edges(self):
+        heights = np.arange(66 * 66, dtype=np.uint16).reshape(66, 66)
+        first, east, *_ = _aim_terrain(heights)
+        node, _, _, group = _mesh(first, 0, {})
+        render = _components(node[1])['RenderComponent']['rc.renderObj'][1]
+        self.assertEqual(struct.unpack('<I', render['ro.flags'][1])[0], 0)
+        self.assertIn('CollisionTypeComponent', _components(node[1]))
+        fields = Archive(group).load()
+        self.assertEqual(fields['vertexCount'], 65 * 65)
+        self.assertEqual(fields['indexCount'], 64 * 64 * 6)
+        indices = np.frombuffer(fields['indices'], dtype='<u2').reshape(-1, 3)
+        np.testing.assert_array_equal(indices[0], (0, 1, 65))
+        np.testing.assert_array_equal(first['vertices'][64::65], east['vertices'][::2])
+        self.assertAlmostEqual(first['vertices'][0, 2], -.015)
+        self.assertAlmostEqual(first['vertices'][65, 2], 66 * 100. / 65535 - .015)
+
     def test_ford_uses_animated_water_on_a_noncolliding_mesh(self):
         item = dict(name='sb_ford',vertices=[[0,0,1],[4,0,1],[0,3,1]],
                     triangles=[[0,1,2]],color=[.2,.4,.4,1],water=True,solid=False)
@@ -148,6 +165,47 @@ class GroundResourceTests(unittest.TestCase):
         x = ((centerline[:, 0] + 512) * 4).astype(int)
         y = ((512 - centerline[:, 1]) * 4).astype(int)
         self.assertGreater(np.count_nonzero(pixels[y, x, 0] > 145), 35)
+
+    def test_runway_camera_corridor_has_only_pavement(self):
+        layout = json.loads(gzip.decompress(BUNDLE.read_bytes()))
+        encoded = next(data for path, data in layout['resources'].items() if path.endswith('.heightmap'))
+        heights = _height_samples(base64.b64decode(encoded))
+        pavement = heights[399 + 512:442 + 513, -393 + 512:393 + 513] * (100. / 65535.)
+        self.assertLessEqual(pavement.max(), 40.)
+        self.assertGreater(pavement.min(), 39.8)
+        for mesh in layout['objects']:
+            if not mesh.get('solid', True):
+                continue
+            triangles = np.asarray(mesh['vertices'])[mesh['triangles']]
+            low, high = triangles.min(axis=1), triangles.max(axis=1)
+            # The native segment query advances its start by up to one metre.
+            overlap = ((low[:, 0] <= 394) & (high[:, 0] >= -394)
+                       & (low[:, 1] <= 443) & (high[:, 1] >= 398) & (high[:, 2] >= 39.8))
+            self.assertFalse(overlap.any(), mesh['name'])
+
+    def test_sense_lobby_catalog_is_private_and_contains_all_spawn_positions(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root/'Data'
+            data.mkdir()
+            donor = root/'original.dvpl'
+            catalog = data/'maps.yaml.dvpl'
+            stock = {'id': 6, 'tags': 'rd0', 'localName': '06_rudniki_rd/06_rudniki_rd.sc2',
+                     'avaliableInTrainingRoom': True}
+            donor.write_bytes(dvpl.encode(yaml.safe_dump({'maps': {'rudniki': stock}}).encode()))
+            catalog.write_bytes(_marked_catalog(catalog, donor, lobbymap.AUTHORED))
+            rows = yaml.safe_load(dvpl.read(catalog))['maps']
+            self.assertEqual(rows['rudniki'], stock)
+            self.assertEqual(training_map_catalog(root)[6], 'rudniki')
+            self.assertNotIn(lobbymap.MAP_ID, training_map_catalog(root))
+            row = rows[lobbymap.KEY]
+            self.assertEqual(row['id'], lobbymap.MAP_ID)
+            self.assertFalse(row['avaliableInTrainingRoom'])
+            points = [tuple(point) for side in ('allies', 'enemies')
+                      for point in row['assaultRespawnPoints'][side][0]['points']]
+            self.assertEqual(points, [(x, z) for x, z, _ in lobbymap.SPAWNS])
 
     def test_main_track_is_continuous_on_the_surface_map(self):
         path = np.asarray(ground._main_track())

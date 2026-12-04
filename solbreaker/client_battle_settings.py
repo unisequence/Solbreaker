@@ -223,14 +223,15 @@ ROOM_AMMO_VALUE = '(when roomAmmoOverride >= 0 -> roomAmmoOverride, roomInitialA
 ROOM_TEAM_VALUE = '(when roomTeamOverride >= 0 -> roomTeamOverride, roomInitialLargeTeams)'
 TEAM_VALUE = f'(when localBotSetup -> localLargeTeams, {ROOM_TEAM_VALUE})'
 ROOM_DIFFICULTY_VALUE = '(when roomDifficultyOverride >= 0 -> roomDifficultyOverride, roomInitialDifficulty)'
-ROOM_BOT_LIMIT = f'(when {ROOM_TEAM_VALUE} == 1 -> 29, {TEAM_SIZE})'
+ROOM_BOT_LIMIT = f'(when {ROOM_MODE_VALUE} >= 7 -> 9, {ROOM_TEAM_VALUE} == 1 -> 29, {TEAM_SIZE})'
 ROOM_MINUTES_VALUE = '(when roomMinutesOverride >= -1 -> roomMinutesOverride, roomInitialMinutes)'
 ROOM_BOT_VALUES = {
     team: f'min({ROOM_BOT_LIMIT}, (when roomBots{team}Override >= 0 -> roomBots{team}Override, roomInitialBots{team}))'
     for team in (1, 2)
 }
-ROOM_RULES_CAPTION = (RULES_CAPTION.replace('localRules', ROOM_MODE_VALUE)
-                     .replace('/Capture"', '/Encounter"'))
+ROOM_RULES_CAPTION = (f'when {ROOM_MODE_VALUE} >= 7 -> localize("Local/Sense/Title"), '
+                      + RULES_CAPTION[5:].replace('localRules', ROOM_MODE_VALUE)
+                      .replace('/Capture"', '/Encounter"'))
 ROOM_SAVE_CAPTION = (
     'when localBotSetup or roomInitialMode >= 0 -> localize("Local/BattleSettings/Save"), '
     'localize("Local/BattleSettings/Create")')
@@ -265,7 +266,7 @@ def _room_duration_settings(root):
     rows[:] = [row for row in rows if row.get('name') not in
                ('LocalRoomLives', 'LocalRoomAmmo', 'LocalRoomDuration', 'LocalRoomOptions',
                 'LocalRoomBots1', 'LocalRoomBots2', 'LocalRoomTeams', 'LocalRoomDifficulty',
-                'LocalSoloBotHeading')]
+                'LocalSoloBotHeading', 'LocalSensePilot')]
     room_rules, = [row for row in rows if row.get('name') == 'LocalRoomRules']
     components = root['components']
     local_vars = components['UIDataLocalVarsComponent']['data']
@@ -318,7 +319,7 @@ def _room_duration_settings(root):
         _button('Single', label('SingleLife'), 'LocalRoomSingleLife', 162),
         _button('Unlimited', label('Endless'), 'LocalRoomUnlimitedLives', 190)], conditional=False)
     mode_value = f'(when localBotSetup -> localRules, {ROOM_MODE_VALUE})'
-    lives['bindings'] = [['visible', f'{mode_value} != 4 and {mode_value} != 6']]
+    lives['bindings'] = [['visible', f'{mode_value} != 4 and {mode_value} < 6']]
     for button, value in zip(lives['children'][1]['children'][0]['children'], (0, 1)):
         button['bindings'] = [['classes', f'when {ROOM_LIVES_VALUE} == {value} -> '
                                 '"button button-color-orange", "button button-color-gray"']]
@@ -335,6 +336,12 @@ def _room_duration_settings(root):
     teams = _row('LocalRoomTeams', 'Local/BattleSettings/TeamSize', [
         _button('Toggle', f'when {TEAM_VALUE} == 1 -> {label("ThirtyTanks")}, {label("StandardTeams")}',
                 'LocalRoomToggleTeams', 190)], conditional=False)
+    for row in (teams, duration, ammo):
+        row['bindings'] = [['visible', f'{mode_value} < 7']]
+    pilot = _row('LocalSensePilot', 'Local/Sense/Watch', [
+        _button('Toggle', f'when {ROOM_MODE_VALUE} == 8 -> {label("AmmoOn")}, {label("AmmoOff")}',
+                'LocalSenseTogglePilot', 190)], conditional=False)
+    pilot['bindings'] = [['visible', f'not localBotSetup and {ROOM_MODE_VALUE} >= 7']]
     bots = [_counter_row(f'LocalRoomBots{team}',
                          f'Local/BattleSettings/{"Allies" if team == 1 else "Enemies"}', value,
                          f'LocalRoomBots{team}Less', f'LocalRoomBots{team}More', conditional=False)
@@ -353,7 +360,9 @@ def _room_duration_settings(root):
             button['components']['UILongTapComponent'] = {
                 'pressTimeout': .35, 'repeatDelay': .12, 'longTapEvent': event}
     # The native save callback reads this field separately from the notes.
-    mode_tag = ('(when localRoomRules == 6 -> "[mode uprising] ", '
+    mode_tag = ('(when localRoomRules == 8 -> "[mode sense_watch] ", '
+                'localRoomRules == 7 -> "[mode sense_leakage] ", '
+                'localRoomRules == 6 -> "[mode uprising] ", '
                 'localRoomRules == 5 -> "[mode mad_games] ", '
                 'localRoomRules == 4 -> "[mode big_boss] ", '
                 'localRoomRules == 3 -> "[mode gravity] ", '
@@ -396,7 +405,7 @@ def _room_duration_settings(root):
     index = rows.index(map_row) + 1
     # Both paths expose the common controls in the same order.
     rows[index:index] = [heading, *bot_controls, *bots, difficulty, room_rules,
-                         duration, lives, ammo, teams, options]
+                         duration, lives, ammo, teams, pilot, options]
     return True
 
 
@@ -412,7 +421,7 @@ def _order_settings_rows(root):
         'LocalSoloBotHeading', 'LocalAllies', 'LocalRoomBots1', 'LocalEnemies',
         'LocalRoomBots2', 'LocalDifficulty', 'LocalRoomDifficulty', 'LocalRules',
         'LocalRoomRules', 'LocalRoomDuration', 'LocalRoomLives', 'LocalRoomAmmo',
-        'LocalRoomTeams', 'LocalRoomOptions',
+        'LocalRoomTeams', 'LocalSensePilot', 'LocalRoomOptions',
     )
     by_name = {row.get('name'): row for row in rows}
     ordered = [by_name[name] for name in names if name in by_name]
@@ -490,8 +499,9 @@ def patch_form(document):
     _order_settings_rows(root)
 
 
-MODE_KEYS = ('Elimination', 'Encounter', 'Supremacy', 'Gravity', 'BigBoss', 'MadGames', 'Uprising')
-MODE_ART = ('regular', 'regular', 'regular', 'moongame', 'bossmode', 'madgames', 'hellgames')
+BOT_MODE_KEYS = ('Elimination', 'Encounter', 'Supremacy', 'Gravity', 'BigBoss', 'MadGames', 'Uprising')
+MODE_KEYS = (*BOT_MODE_KEYS, 'Sense')
+MODE_ART = ('regular', 'regular', 'regular', 'moongame', 'bossmode', 'madgames', 'hellgames', 'sense_leakage')
 
 
 def _mode_picker(root):
@@ -535,6 +545,8 @@ def _mode_picker(root):
     tabs_left = (840 - len(MODE_KEYS)*tab_width - (len(MODE_KEYS)-1)*tab_gap) / 2
     for index, (key, art) in enumerate(zip(MODE_KEYS, MODE_ART)):
         title = label('Title', key, 'header3 text-color-white', 286., 42.)
+        if key == 'Sense':
+            title['bindings'][0][1] = 'localize("Local/Sense/Title")'
         if key == 'Encounter':
             title['bindings'][0][1] = ('when localBotSetup -> localize("Local/BattleSettings/Capture"), '
                                        + title['bindings'][0][1])
@@ -559,10 +571,14 @@ def _mode_picker(root):
         for offset, side, x in ((-1, 'Previous', 63.), (1, 'Next', 621.)):
             neighbor_title = label('Title', key, 'header3 text-color-white', 204., 29.)
             neighbor_title['bindings'][0][1] = title['bindings'][0][1]
+            room_preview = (index - offset) % len(MODE_KEYS)
+            bot_preview = (index - offset) % len(BOT_MODE_KEYS)
+            visible = f'not localBotSetup and modePreview == {room_preview}' if key == 'Sense' else (
+                f'modePreview == (when localBotSetup -> {bot_preview}, {room_preview})')
             neighbors.append({
                 'class': 'UIControl', 'name': f'{side}Preview{index}', 'input': True,
                 'position': [x, 113.], 'size': [156., 233.],
-                'bindings': [['visible', f'modePreview == {(index - offset) % len(MODE_KEYS)}']],
+                'bindings': [['visible', visible]],
                 'components': {'UIInputEventComponent': {'onTouchUpInside': f'Local{side}Mode'}},
                 'children': [
                     artwork(art, 0., 0., 156., 205.),
@@ -578,6 +594,8 @@ def _mode_picker(root):
         tab['children'][0]['components'] = {'UITextComponent': {'fitting': 'FITTING_REDUCE'}}
         tab['bindings'] = [['classes', f'when modePreview == {index} -> '
                             '"button button-color-orange", "button button-color-gray"']]
+        if key == 'Sense':
+            tab['bindings'].append(['visible', 'not localBotSetup'])
         tabs.append(place(tab, tabs_left + (tab_width + tab_gap) * index, 461))
 
     root['children'].append({
@@ -668,16 +686,17 @@ action LocalDifficultyNext()
 }
 action LocalOpenModePicker()
 {
-    ChangeData(modePreview, when localBotSetup -> localRules, @ROOM_MODE@);
+    ChangeData(modePreview, when localBotSetup -> localRules, @ROOM_MODE@ >= 7 -> 7, @ROOM_MODE@);
     ChangeData(modePickerOpen, true);
 }
 action LocalCloseModePicker() { ChangeData(modePickerOpen, false); }
-action LocalPreviousMode() { ChangeData(modePreview, (modePreview + @LAST_MODE@) % @MODE_COUNT@); }
+action LocalSenseTogglePilot() { ChangeData(roomModeOverride, when @ROOM_MODE@ == 8 -> 7, 8); }
+action LocalPreviousMode() { ChangeData(modePreview, (modePreview + @MODE_COUNT@ - 1) % @MODE_COUNT@); }
 action LocalNextMode() { ChangeData(modePreview, (modePreview + 1) % @MODE_COUNT@); }
 action LocalApplyModePicker()
 {
     if (localBotSetup) { ChangeData(localRules, modePreview); DirectEvent("LocalSync", "."); }
-    else { ChangeData(roomModeOverride, modePreview); }
+    else { ChangeData(roomModeOverride, when modePreview == 7 and @ROOM_MODE@ == 8 -> 8, modePreview); }
     ChangeData(modePickerOpen, false);
 }
 action LocalNoop() {}
@@ -726,7 +745,7 @@ action LocalRoomToggleTeams()
     actions = actions.replace('@ROOM_AMMO@', ROOM_AMMO_VALUE).replace('@ROOM_LIVES@', ROOM_LIVES_VALUE)
     actions = actions.replace('@ROOM_DIFFICULTY@', ROOM_DIFFICULTY_VALUE)
     actions = actions.replace('@ROOM_TEAM@', ROOM_TEAM_VALUE)
-    actions = actions.replace('@LAST_MODE@', str(len(MODE_KEYS)-1)).replace('@MODE_COUNT@', str(len(MODE_KEYS)))
+    actions = actions.replace('@MODE_COUNT@', f'(when localBotSetup -> {len(BOT_MODE_KEYS)}, {len(MODE_KEYS)})')
     actions = actions.replace('@RULES_BASE@', str(1 << RULES_SHIFT))
     actions = actions.replace('@LARGE_BOT_TOTAL@', str(LARGE_TEAM_SIZE))
     for name, delta, standard in (
@@ -797,6 +816,7 @@ STRINGS = {
 
 
 STRINGS['en'].update(PolygonSettings='Polygon settings', ModeCancel='Cancel', ModeSelect='Select', ModeTabMadGames='Mad Games',
+                     ModeDescriptionSense='Free-for-all with random abilities, respawns and map voting.',
                      ModeDescriptionElimination='Destroy the enemy team.',
                      ModeDescriptionEncounter='Capture the base or destroy the enemy team.',
                      ModeDescriptionSupremacy='Capture control points to earn team points.',
@@ -805,6 +825,7 @@ STRINGS['en'].update(PolygonSettings='Polygon settings', ModeCancel='Cancel', Mo
                      ModeDescriptionMadGames='Speed boosts, dashes and reinforced ramming.',
                      ModeDescriptionUprising='Three lives and abilities that grow stronger between respawns.')
 STRINGS['ru'].update(PolygonSettings='Настройки Полигона', ModeCancel='Отмена', ModeSelect='Выбрать', ModeTabMadGames='Безумие',
+                     ModeDescriptionSense='Каждый за себя, случайные способности, возрождение и голосование за карту.',
                      ModeDescriptionElimination='Уничтожь команду противника.',
                      ModeDescriptionEncounter='Захвати базу или уничтожь противников.',
                      ModeDescriptionSupremacy='Захватывай точки и набирай очки команды.',
@@ -1068,7 +1089,7 @@ def patch_room(document):
     }
     header['children'].append(summary)
 
-BATTLE_SETTINGS_UI_VERSION = 75
+BATTLE_SETTINGS_UI_VERSION = 77
 
 
 def upgrade_form(lab, manifest):
