@@ -128,14 +128,15 @@ def _entity(name, ident, components):
                'id': _u(ident), 'components': (8, values)}
 
 
-def _mesh(obj, index, transform, water_parent=None):
-    coords = np.asarray(obj['vertices'], dtype='<f4')
-    origin = np.asarray(obj.get('origin', (0., 0., 0.)), dtype='<f4')
-    faces = np.asarray(obj['triangles'], dtype=int)
-    if faces.ndim != 2 or faces.shape[1] != 3 or not 0 < faces.size <= 65535:
-        raise ValueError('Invalid proving ground mesh')
-    if np.any(faces < 0) or np.any(faces >= len(coords)) or not np.isfinite(coords).all():
-        raise ValueError('Invalid proving ground vertices')
+def _collision_stream(coords):
+    vertices = np.zeros(len(coords), dtype=[('position','<3f'), ('normal','<3f'),
+                                            ('color','4u1'), ('uv','<2f')])
+    vertices['position'] = coords
+    vertices['normal'] = (0., 0., 1.)
+    return vertices
+
+
+def _render_stream(obj, coords, faces, origin):
     points = coords[faces]
     normals = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
     lengths = np.linalg.norm(normals, axis=1)
@@ -160,6 +161,14 @@ def _mesh(obj, index, transform, water_parent=None):
         rgba = np.asarray(obj['vertex_colors'], dtype=float)[faces].reshape(-1, 4) * 255
     else:
         rgba = np.asarray(obj['color']) * 255
+    if 'corner_normals' in obj:
+        smooth = np.asarray(obj['corner_normals'], dtype='<f4')
+        if smooth.shape != (faces.size, 3) or not np.isfinite(smooth).all():
+            raise ValueError('Invalid corner normals in ' + obj['name'])
+        lengths = np.linalg.norm(smooth, axis=1)
+        if np.any(lengths < 1e-6):
+            raise ValueError('Degenerate corner normal in ' + obj['name'])
+        vertices['normal'] = smooth / lengths[:, None]
     sun = np.maximum(0, vertices['normal'] @ light)
     shade = .65 + .35 * sun
     rgba = np.clip(rgba, 0, 255)
@@ -175,10 +184,7 @@ def _mesh(obj, index, transform, water_parent=None):
     vertices['uv'] = uv.reshape(-1,2) * .25
     if 'sign' in obj:
         vertices['uv'] = np.asarray(((0,1),(1,1),(1,0),(0,0)),dtype='<f4')[faces.reshape(-1)]
-    is_water = obj.get('water', False)
-    if is_water:
-        if water_parent is None:
-            raise ValueError('Missing local water material')
+    if obj.get('water', False):
         stream = np.empty(faces.size,dtype=[('position','<3f'),('normal','<3f'),
                                             ('uv','<2f'),('decal','<2f'),('tangent','<3f')])
         stream['position'],stream['normal'] = vertices['position'],vertices['normal']
@@ -186,13 +192,36 @@ def _mesh(obj, index, transform, water_parent=None):
         stream['decal'] = stream['uv']
         stream['tangent'] = (1,0,0)
         vertices = stream
+    return vertices
+
+
+def _mesh(obj, index, transform, water_parent=None):
+    coords = np.asarray(obj['vertices'], dtype='<f4')
+    origin = np.asarray(obj.get('origin', (0., 0., 0.)), dtype='<f4')
+    faces = np.asarray(obj['triangles'], dtype=int)
+    if faces.ndim != 2 or faces.shape[1] != 3 or not 0 < faces.size <= 65535:
+        raise ValueError('Invalid proving ground mesh')
+    if np.any(faces < 0) or np.any(faces >= len(coords)) or not np.isfinite(coords).all():
+        raise ValueError('Invalid proving ground vertices')
+    collision_only = obj.get('collision_only', False)
+    is_water = obj.get('water', False)
+    if is_water and water_parent is None:
+        raise ValueError('Missing local water material')
+    if collision_only:
+        if len(coords) > 65536 or is_water:
+            raise ValueError('Invalid collision-only mesh')
+        vertices = _collision_stream(coords - origin)
+        indices = faces.astype('<u2')
+    else:
+        vertices = _render_stream(obj, coords, faces, origin)
+        indices = np.arange(faces.size, dtype='<u2')
     name = obj['name']
     mat_id, pg_id = 1000000 + index*2, 1000001 + index*2
     pg = _archive1({'##name': (4, 'PolygonGroup'), '#id': (6, struct.pack('<Q', pg_id)),
         'cubeTextureCoordCount': _i(0), 'indexCount': _i(faces.size), 'indexFormat': _i(0),
-        'indices': (6, np.arange(faces.size,dtype='<u2').tobytes()), 'packing': _i(0),
+        'indices': (6, indices.tobytes()), 'packing': _i(0),
         'primitiveCount': _i(len(faces)), 'rhi_primitiveType': _i(1), 'textureCoordCount': _i(2 if is_water else 1),
-        'vertexCount': _i(faces.size), 'vertexFormat': _i(0x9b if is_water else 15), 'vertices': (6, vertices.tobytes())})
+        'vertexCount': _i(len(vertices)), 'vertexFormat': _i(0x9b if is_water else 15), 'vertices': (6, vertices.tobytes())})
     material = (8, {'##name': (4,'NMaterial'), '#id': (6,struct.pack('<Q',mat_id)),
         'fxName': (4,'~res:/Materials/VertexColor.material'), 'materialName': (4,name+'_material'),
         'flags': (8,{}), 'properties': (8,{}), 'textures': (8,{})})
@@ -226,7 +255,7 @@ def _mesh(obj, index, transform, water_parent=None):
         'rb.datasource': _q(pg_id), 'rb.nmatname': _q(mat_id),
         'rb.aabbox': (19,struct.pack('<6f',*(coords.min(axis=0)-origin),*(coords.max(axis=0)-origin)))}
     render = {'##name': (4,'Mesh'), 'rb0.lodIndex': _i(-1), 'rb0.switchIndex': _i(-1),
-        'ro.flags': _u(1), 'ro.debugflags': _u(0), 'ro.sOclIndex': _u(65535),
+        'ro.flags': _u(0 if collision_only else 1), 'ro.debugflags': _u(0), 'ro.sOclIndex': _u(65535),
         'ro.batchCount': _u(1), 'ro.batches': (8,{'0000': (8,batch)})}
     collision = {'CollisionType': _i(6), 'Density': (3,struct.pack('<f',.9)),
                  'FallingType': _i(0),'Health': _i(5),'MaterialKind': _i(1)}
@@ -343,7 +372,34 @@ def _ambience():
     yield 'ambient/wind/wind_and_leaves', *SETTLEMENT_WINDMILL
 
 
-def compile_scene(scene_bytes, geometry_bytes, objects, height, surface):
+AIM_TERRAIN_PREFIX = 'sb_aim_terrain_'
+
+
+def _aim_terrain(heights):
+    # The client's landscape ray can miss this authored terrain. Add the
+    # same triangles as Bullet, just below the visible surface.
+    width = 64
+    size = len(heights)
+    height_scale = 100. / 65535.
+    for z in range(0, size - 1, width):
+        for x in range(0, size - 1, width):
+            xs = np.arange(x, min(x + width + 1, size))
+            zs = np.arange(z, min(z + width + 1, size))
+            east, north = np.meshgrid(xs - size // 2, zs - size // 2)
+            elevation = heights[np.ix_(zs, xs)] * height_scale - .015
+            vertices = np.column_stack((east.ravel(), north.ravel(), elevation.ravel()))
+            n = len(xs)
+            cell = (np.arange(len(zs) - 1)[:, None] * n + np.arange(n - 1)).ravel()
+            faces = np.concatenate((np.column_stack((cell, cell+1, cell+n)),
+                                    np.column_stack((cell+1, cell+n+1, cell+n))))
+            yield {'name': f'{AIM_TERRAIN_PREFIX}{x}_{z}', 'collision_only': True,
+                   'vertices': vertices, 'triangles': faces, 'color': (1., 1., 1., 1.)}
+
+
+def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
+                  key='solbreaker_proving_ground', bounds=(-504, -504, 504, 504),
+                  landscape_bbox=(-512, -512, 0, 512, 512, 100),
+                  texture_prefix='solbreaker_range', compact=False, aim_heights=None):
     reader = _TypedReader(scene_bytes)
     if reader.take(20) != b'SFV2' + _u32(48) + scene_bytes[8:12] + b'KA\x01\x00\x00\x00\x00\x00':
         raise ValueError('The proving ground requires the pinned v48 scene')
@@ -358,30 +414,30 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface):
     root = [(8,sources[key][0]) for key in ('Landscape','SkySphereDeepHorizon.sc2','MapSettings')]
     land = _components(root[0][1])
     render = land['RenderComponent']['rc.renderObj'][1]
-    render['hmap'] = (4,'landscape/solbreaker_proving_ground.heightmap')
-    render['bbox'] = (6,struct.pack('<6f',-512,-512,0,512,512,100))
+    render['hmap'] = (4,f'landscape/{key}.heightmap')
+    render['bbox'] = (6,struct.pack('<6f', *landscape_bbox))
     transform = land['TransformComponent']
     root.append(_entity('sb_range_bounds',49999,[
-        ('MapBorderComponent',{'mbc.rect': (6,struct.pack('<4f',-504,-504,504,504))}),
+        ('MapBorderComponent',{'mbc.rect': (6,struct.pack('<4f', *bounds))}),
         ('TransformComponent',transform)]))
     settings = _components(root[2][1])['TerrainDataComponent']
-    settings['tdc.lkaPaths'][1][''] = (4,'blitz/solbreaker_proving_ground.lka')
-    settings['tdc.mkmPath'] = (4,'blitz/solbreaker_proving_ground.mkm')
-    settings['tdc.mapEffectsPath'] = (4,'blitz/solbreaker_proving_ground.yaml')
+    settings['tdc.lkaPaths'][1][''] = (4,f'blitz/{key}.lka')
+    settings['tdc.mkmPath'] = (4,f'blitz/{key}.mkm')
+    settings['tdc.mapEffectsPath'] = (4,f'blitz/{key}.yaml')
     data_nodes = top['#dataNodes'][1]
     terrain_mat = next(n for _,n in data_nodes if n.get('materialName') == (4,'Landscape_TileMask_Material'))
     textures = terrain_mat['textures'][1]
     for key,suffix in [('colorTexture','color'),('tileMask','mask'),('tileTexture0','detail')]:
-        textures[key] = (textures[key][0], f'landscape/solbreaker_range_{suffix}.tex')
+        textures[key] = (textures[key][0], f'landscape/{texture_prefix}_{suffix}.tex')
     terrain_mat['flags'][1].pop('LANDSCAPE_HEIGHT_BLEND',None)
     # A repeat covers 4.9 m. The ortho map supplies large-scale coloration.
     tiling = terrain_mat['properties'][1]['textureTiling'][1]
-    terrain_mat['properties'][1]['textureTiling'] = 6,tiling[:5]+struct.pack('<2f',208.,208.)
-    # Keep the soft mountain haze beyond the central plaza and its buildings.
+    repeats = (landscape_bbox[3] - landscape_bbox[0]) / (1024. / 208.)
+    terrain_mat['properties'][1]['textureTiling'] = 6,tiling[:5]+struct.pack('<2f',repeats,repeats)
     for _, config in top['#sceneComponentSets'][1]['Default'][1]:
         if 'fogStart' in config and 'fogEnd' in config:
-            config['fogStart'] = 3,struct.pack('<f',205.)
-            config['fogEnd'] = 3,struct.pack('<f',910.)
+            config['fogStart'] = 3,struct.pack('<f',90. if compact else 205.)
+            config['fogEnd'] = 3,struct.pack('<f',200. if compact else 910.)
     water_parent = next(_q(struct.unpack('<Q',n['#id'][1])[0]) for _,n in data_nodes
                         if n.get('materialName') == (4,'sea'))
     for key in ('tileColor0','tileColor1','tileColor2','tileColor3'):
@@ -392,10 +448,15 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface):
     count,duplicate = struct.unpack_from('<II',geometry_bytes,8)
     if count != duplicate:
         raise ValueError('Inconsistent polygon count')
+    # Native scene descriptors track the pinned polygon stream. Preserve its
+    # groups and material IDs, including those unused by a compact hierarchy.
     groups = [geometry_bytes[16:]]
     hash_value = struct.unpack_from('<Q',descriptor,4)[0]
     assemblies = {}
-    objects = [*objects, *ground_cover(surface, height)]
+    if not compact:
+        objects = [*objects, *ground_cover(surface, height)]
+    if aim_heights is not None:
+        objects = [*objects, *_aim_terrain(aim_heights)]
     for i, obj in enumerate(objects):
         node, material, ident, chunk = _mesh(obj, i, transform, water_parent)
         building = obj.get('assembly')
@@ -421,7 +482,8 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface):
     ids = iter(range(100000,200000))
     rng = random.Random(514)
     ambience = ((name, x, y, False) for name, x, y in _ambience())
-    for name,x,y,breakable in (*_props(), *vegetation(surface), *ambience):
+    props = () if compact else (*_props(), *vegetation(surface), *ambience)
+    for name,x,y,breakable in props:
         source_nodes = sources[name]
         template = rng.choice(source_nodes) if 'tree' in name or 'bush' in name or 'flowers' in name else source_nodes[0]
         node = copy.deepcopy(template)

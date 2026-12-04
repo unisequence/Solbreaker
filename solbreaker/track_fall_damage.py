@@ -87,8 +87,3 @@ def evaluate_track_fall(speed, height, config=DEFAULT_TRACK_FALL_CONFIG):
     x = min(1., max(0., x))
     fraction = min(1., height_term * x * x * (3. - 2. * x))
     return 0. if fraction < config.min_fraction else fraction
-
-
-def breaks_track(fraction):
-    """True when a fraction from evaluate_track_fall breaks the track."""
-    return _finite(fraction, "fraction") >= 1.

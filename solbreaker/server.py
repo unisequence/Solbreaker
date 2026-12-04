@@ -72,7 +72,9 @@ class LocalServer:
             game = copied_game(client_lab, client_manifest)
             self.manifest.update(game=str(game), source_game=str(game))
         from .proving_ground_map import install as install_proving_ground
+        from .lobbymap import install as install_sense_lobby
         install_proving_ground(lab, self.manifest)
+        install_sense_lobby(lab, self.manifest)
         from .sim_native import backend_status
         from .drive_workers import configured_workers
         self.simulation_backend = backend_status()
@@ -445,6 +447,9 @@ async def serve_cli(lab: Path, *, stop_on_stdin=False, sandbox=False, resource_c
     only enabled by the launcher-child flag; ordinary CLI stdin is untouched.
     Library callers retain normal cancellation.
     """
+    if sandbox:
+        from .sense_leakage.abilities import DEBUG_PERKS_ENV, debug_perk_slots
+        debug_perk_slots(os.getenv(DEBUG_PERKS_ENV, ''))
     loop=asyncio.get_running_loop()
     task=asyncio.current_task()
     requested=False

@@ -193,7 +193,3 @@ class VehicleMassModel:
         index, name, vertices, pivot, mass = self._turret
         part = aabb_part(name, vertices @ matrix(yaw).T + pivot, mass)
         return _combine_parts((*self._parts[:index], part, *self._parts[index+1:]))
-
-
-def vehicle_mass_properties(definition, tank_shapes, turret_node):
-    return VehicleMassModel(definition, tank_shapes, turret_node).at_yaw(0.)

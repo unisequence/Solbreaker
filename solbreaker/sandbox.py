@@ -5,6 +5,8 @@ import struct
 
 from . import big_boss, mad_games
 from .mercury import variable8
+from .sense_leakage.abilities import ACTIVE_COUNT, PASSIVE_COUNT
+from .training_config import PROVING_GROUND_KEY
 
 PREFIX = b'TFS-LAB-S'
 INPUT = struct.Struct('<IIIIfff')  # battle token, sequence, flags, shot, direction
@@ -22,6 +24,7 @@ TIME_STOP = 1 << 17
 REMOVE_TARGET = 1 << 18
 PICK_TARGET = 1 << 19
 USE_ABILITY = 1 << 21  # input only, separate from capability announcements
+ITEM_TRIGGER = 1 << 22  # Authenticated primary-fire replacement for equipped items.
 TARGET_AI = 1 << 22
 TOGGLE_MAP_BORDER = 1 << 25
 TANK_STATS = 1 << 29
@@ -51,6 +54,7 @@ TELEPORT_KEY = 0x80
 TELEPORTED = 0x100
 PRACTICE_KEYS = 0x200
 PRACTICE_NOTICE = 0x400
+SMOOTH_GROUND_MARKER = 0x1000
 RESTORE_HP_KEY = 0x4000
 HP_RESTORED = 0x8000
 GOD_MODE_KEY = 0x10000
@@ -125,9 +129,16 @@ def vehicle_arena_id(arena, entity):
     return entity
 
 
-def advertisement(arena, *, account_id=None, notice=0, ability=False):
+def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim=False):
     # Avatar method 37 carries two vectors. The patched client consumes this
     # sentinel before the native method sees it.
+    mode = getattr(arena, 'battle_mode', None)
+    smooth = (SMOOTH_GROUND_MARKER if getattr(getattr(arena, 'map_spec', None), 'key', None)
+              == PROVING_GROUND_KEY else 0)
+    if mode in ('sense_leakage', 'sense_lobby'):
+        # An empty second vector would enable legacy sandbox controls.
+        flags = 0x800 if resume_aim and mode == 'sense_leakage' else smooth
+        return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, flags))
     capabilities = (SANDBOX_KEYS | FAST_RELOAD_KEY if arena.sandbox_enabled else 0) | (
         GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability else 0)
     if arena.sandbox_enabled:
@@ -146,7 +157,7 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False):
         capabilities |= TIME_STOP_KEY
     if target_ai_available(arena, account_id):
         capabilities |= TARGET_AI
-    capabilities |= notice
+    capabilities |= notice | smooth
     second = b'\1' + struct.pack('<I', capabilities) if capabilities else b'\0'
     return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second)
 
@@ -164,13 +175,38 @@ def preset_advertisement(arena, account_id):
     return b'\x13' + variable8(96, b'\x06TFS1STAT' + struct.pack('<I', token(arena)) + data + b'\0')
 
 
-def ability_slot_message(arena, slot, state, remaining):
+def ability_specs(arena, vehicle):
+    loadouts = getattr(arena, 'sense_abilities', None)
+    if getattr(arena, 'battle_mode', None) == 'sense_leakage' and loadouts is not None:
+        return loadouts.specs(vehicle)
+    return getattr(arena, 'range_abilities', ())
+
+
+def ability_slot_message(arena, slot, state, remaining, ident=None):
+    assignment = b'\0' if ident is None else struct.pack('<BI', 1, ident)
     return b'\x13' + variable8(96, b'\x04TFS1ABIL' + struct.pack(
-        '<IBBH', token(arena), slot, state, remaining) + b'\0')
+        '<IBBH', token(arena), slot, state, remaining) + assignment)
+
+
+def _sense_slot(slot):
+    # Bit 6 makes active and passive slots independent. Bit 7 selects the passive row.
+    return slot | 0x40 if slot < ACTIVE_COUNT else (slot - ACTIVE_COUNT) | 0xc0
+
+
+def assigned_ability_message(arena, slot, state, remaining, spec):
+    if getattr(arena, 'sense_abilities', None) is None:
+        return ability_slot_message(arena, slot, state, remaining)
+    return ability_slot_message(arena, _sense_slot(slot), state, remaining, spec.ident)
+
+
+def clear_ability_slots(arena):
+    slots = (map(_sense_slot, range(ACTIVE_COUNT + PASSIVE_COUNT))
+             if getattr(arena, 'sense_abilities', None) is not None else range(3))
+    return b''.join(ability_slot_message(arena, slot, 0, 0) for slot in slots)
 
 
 def ability_slot_snapshot(arena, vehicle):
-    specs = getattr(arena, 'range_abilities', ())
+    specs = ability_specs(arena, vehicle)
     boss = getattr(arena, 'big_boss', None)
     if not specs and boss is None:
         return b''
@@ -179,8 +215,8 @@ def ability_slot_snapshot(arena, vehicle):
     for slot, spec in enumerate(specs):
         state = installed.get(spec)
         view = state.state_at(arena.simulation_time) if state else None
-        result += ability_slot_message(arena, slot, view.state if view else 0,
-                                       view.remaining if view else 0)
+        result += assigned_ability_message(arena, slot, view.state if view else 0,
+                                          view.remaining if view else 0, spec)
     if boss is not None:
         level = boss.levels[vehicle.entity_id] + 1 if boss.roles.get(vehicle.entity_id) == big_boss.SUPPLIER else 0
         result += ability_slot_message(arena, 4, level, 0)
@@ -192,6 +228,61 @@ def supplier_team_markers(arena, entities):
     payload = b'\x04TFS1SRID' + struct.pack('<II', token(arena), 0)
     ids = struct.pack(f'<{len(entities)}I', *entities)
     return b'\x13' + variable8(96, payload + bytes([len(entities)]) + ids)
+
+
+def sense_draw_message(arena, generation=None, abilities=(), seconds=0., *, intro=False):
+    """Owner-only preview. Raw catalog IDs remain distinct from UI slot state."""
+    if generation is None:
+        key, words = 0, (0,) * 6
+    else:
+        if not (0 <= generation < 0x7fffffff and len(abilities) == 5
+                and all(type(ident) is int and 0 < ident <= 255 for ident in abilities)
+                and 0. < seconds <= 5.):
+            raise ValueError('Invalid Sense ability draw')
+        key = generation + 1 | (0x80000000 if intro else 0)
+        words = (math.ceil(seconds * 1000), *abilities)
+    payload = b'\x04TFS1DRAW' + struct.pack('<IIB6I', token(arena), key, 6, *words)
+    return b'\x13' + variable8(96, payload)
+
+
+def sense_item_message(arena, entity, state, *, own=False):
+    """Replicate the server's attachment descriptor and elapsed animation."""
+    tag = b'ITOW' if own else b'ITEM'
+    header = b'\x04TFS1' + tag + struct.pack('<II', token(arena), entity)
+    if state is None:
+        payload = header + b'\0'
+    else:
+        payload = header + b'\x11' + struct.pack(
+            '<4I9f4I', state['generation'], state['item'], state['model'], state['mount'],
+            *state['position'], *state['rotation'], *state['scale'], state['animation'],
+            state['animation_ms'], state['elapsed_ms'], state['reload_ms'])
+    return b'\x13' + variable8(96, payload)
+
+
+def sense_item_notice_message(arena, reason):
+    payload = b'\x04TFS1ITNT' + struct.pack('<IIB', token(arena), reason, 0)
+    return b'\x13' + variable8(96, payload)
+
+
+def lobby_vote_message(arena, maps, counts, seconds, *, winner=None):
+    """Three native voting boards. Empty vectors dismiss the current ballot."""
+    if bool(maps) != bool(counts) or (maps and (len(maps) != 3 or len(counts) != 3)):
+        raise ValueError('A lobby ballot needs exactly three maps and vote counts')
+    if maps and (len(set(maps)) != 3 or not all(type(m) is int and 0 < m < 256 for m in maps)
+                 or not all(type(c) is int and 0 <= c <= 18 for c in counts)):
+        raise ValueError('Invalid lobby ballot')
+    seconds = math.ceil(seconds)
+    if not 0 <= seconds <= 3599:
+        raise ValueError('Invalid lobby countdown')
+    if winner is not None and (winner not in maps or seconds):
+        raise ValueError('The winning map must belong to a completed ballot')
+    selected = 0 if winner is None else maps.index(winner) + 1
+    # Older Proving Ground HUDs consume ABIL but ignore a three-word second
+    # vector. The native stock avatar therefore never treats these as entities.
+    choices = tuple(m | count << 16 for m, count in zip(maps, counts)) or (0, 0, 0)
+    state = 0x564f0000 | selected << 12 | seconds
+    payload = b'\x04TFS1ABIL' + struct.pack('<IIB3I', token(arena), state, 3, *choices)
+    return advertisement(arena) + b'\x13' + variable8(96, payload)
 
 
 def supply_pulse_message(arena, entity, position):
@@ -237,6 +328,8 @@ def training_roster_refresh(arena, entity):
 
 
 def training_reentry_enabled(arena):
+    if getattr(arena, 'battle_mode', None) in ('sense_leakage', 'sense_lobby'):
+        return False
     if ((getattr(arena, 'room_settings', None) is None and not getattr(arena, 'proving_ground', None))
             or not arena.started or arena.finished_at or arena.closed or arena.retiring):
         return False
@@ -262,13 +355,16 @@ def receive(endpoint, addr, client, arena, body, now):
         control = Control.decode(raw)
     except ValueError:
         return True
+    sense = getattr(arena, 'battle_mode', None) == 'sense_leakage'
+    if sense and control.flags not in (0, USE_ABILITY, ITEM_TRIGGER):
+        return True
     if control.flags == CHANGE_TANK:
         if control.token == token(arena):
             endpoint.training_hangar(addr, client, arena)
         return True
     if control.flags == TIME_STOP and not getattr(arena, 'time_stop_enabled', False):
         return True
-    if not (arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability):
+    if not (sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability):
         return True
     previous = client.sandbox_input
     current = token(arena)
@@ -284,7 +380,7 @@ def receive(endpoint, addr, client, arena, body, now):
     if control.token != current:
         return True
     if previous is None or previous[0] != current:
-        if control.flags not in (BOSS_PICK_ROLE, BOSS_RESPAWN):
+        if control.flags not in (BOSS_PICK_ROLE, BOSS_RESPAWN) and not (sense and control.flags in (USE_ABILITY, ITEM_TRIGGER)):
             return True
         previous = (current, None, 0, 0)
     if previous[1] is not None:
@@ -292,7 +388,7 @@ def receive(endpoint, addr, client, arena, body, now):
         if not 0 < distance < (1 << 31):
             return True
     flags = previous[3] if control.flags in (PICK_TARGET, TARGET_AI, TOGGLE_MAP_BORDER,
-                                            TANK_STATS, PRACTICE_MENU, USE_ABILITY) else control.flags
+                                            TANK_STATS, PRACTICE_MENU, USE_ABILITY, ITEM_TRIGGER) else control.flags
     client.sandbox_input = (current, control.sequence, now, flags)
     if (flags ^ previous[3]) & (BOOST | FLIGHT | MISSILE_VIEW | FAST_RELOAD | GOD_MODE):
         endpoint.server.event('sandbox_controls', account_id=client.account_id,
@@ -322,7 +418,7 @@ class Control:
             raise ValueError('Invalid sandbox control size')
         control = cls(*INPUT.unpack(data))
         length = math.hypot(control.x, control.y, control.z)
-        if control.flags in (CHANGE_TANK, TIME_STOP, TOGGLE_MAP_BORDER) and not length and not control.shot:
+        if control.flags in (CHANGE_TANK, TIME_STOP, TOGGLE_MAP_BORDER, ITEM_TRIGGER) and not length and not control.shot:
             return control
         if control.flags == PICK_TARGET and not length and control.shot & 0xffff:
             return control

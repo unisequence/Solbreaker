@@ -428,16 +428,17 @@ class MadGamesTests(TestCase):
         self.assertGreater(vehicle.speed, mad_games.DASH_VELOCITY_BOOST - 1.)
         self.assertTrue(any(event.kind == 'airborne' for event in arena.drain_events()))
 
-    def test_accelerator_rejects_critical_tracks_without_consuming_cooldown(self):
+    def test_accelerator_accepts_damaged_tracks_but_rejects_broken_tracks(self):
         arena, vehicle, state = self.dash_arena()
         track = vehicle.tracks['chassis_track_L'] = TrackState(TrackSpec(150., 50., 50., 1.))
         track.damage(20., 2.)
         self.assertTrue(track.critical)
         self.assertFalse(track.broken)
-        self.assertFalse(arena._activate_mad_dash(vehicle, state, 2.))
-        self.assertEqual(state.uses, 0)
+        self.assertTrue(arena._activate_mad_dash(vehicle, state, 2.))
+        self.assertEqual(state.uses, 1)
         track.damage(150., 2.)
         self.assertTrue(track.broken)
+        state = ConsumableState(state.spec)
         self.assertFalse(arena._activate_mad_dash(vehicle, state, 2.))
         self.assertEqual(state.uses, 0)
 

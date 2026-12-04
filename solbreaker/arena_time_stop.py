@@ -1,18 +1,26 @@
 """Wire an isolated worker into the authoritative battle lifecycle."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from heapq import heappop, heappush
 from itertools import count
+import math
 import time
+from types import SimpleNamespace
 
-from . import big_boss
+from . import big_boss, mad_games, uprising
 from .arena_commands import decode_graviton_aim
 from .collision import Pose
+from .consumables import ACTIVE, GRAVITY_JUMP_SPEC, READY
+from .sense_leakage.ability import Activation
 from .drive_replica import build_spec
 from .recon_wire import ReconSnapshot
 from .sandbox import BRANCH_SHOT_BASE, INPUT_LEASE, MISSILE_VIEW
 from .time_stop import (ABILITY_RECIPES, LEVELS, EffectLedger, Entity, ProjectileTrace, Rules, Snapshot,
                         merge_frame, place_returning_body, restore_aim_lock, return_spawn, safe_return)
 from .time_stop_worker import Failure, Frame, Prepared, Step, Worker
+
+TIMED_SENSE_FX = frozenset(spec.compact_id for spec in
+                           (*mad_games.SENSE_BOOST_FX, mad_games.CHAMELEON, mad_games.REFLECTOR,
+                            uprising.BERSERK, uprising.PLAY_DEAD))
 
 
 @dataclass(frozen=True)
@@ -40,10 +48,12 @@ class BattleTimeStop:
         self.pending = None
         self.snapshot = None
         self.frame = None
+        self._timed_fx = frozenset()
         self.reply_deadline = None
         self.return_retry_at = 0.
         self.account = None
         self.next_action = 0
+        self.bot_next_ability = 0.
         self.origin = None
         self.markers = ()
         self.flags = 0
@@ -60,6 +70,7 @@ class BattleTimeStop:
         self.merge_traps = []
         self.frozen_traps = ()
         self._merge_order = count()
+        self._sense_lightning_ids = count(0x68000001)
         self._merging = False
         self._finish_after_merge = None
         self._warm()
@@ -87,7 +98,7 @@ class BattleTimeStop:
     def _warm(self):
         self.ready = False
         if self.geometry_dirty:
-            self.geometry = build_spec(self.arena.world, include_armor=True)
+            self.geometry = build_spec(self.arena.world, include_armor=True, compact=True)
             self.geometry_dirty = False
         self.worker = Worker(None, self.geometry, rules=self.rules)
 
@@ -122,22 +133,46 @@ class BattleTimeStop:
         return False
 
     def toggle(self, account):
+        player = self.arena.players.get(account)
+        if (player is None or not player.attached or not player.loaded
+                or account in self.arena.hangar_players):
+            return self._reject(account, 'player_unavailable')
+        return self._toggle_owner(account, self.arena.vehicle_for(account))
+
+    def activate_vehicle(self, owner):
+        if owner.account_id is not None:
+            return self.toggle(owner.account_id)
+        if owner.entity_id not in self.arena.training_bots:
+            return False
+        # A bot has no client account or input lease. The negative id is
+        # internal to this worker and never enters the native roster.
+        return self._toggle_owner(-owner.entity_id, owner)
+
+    def _toggle_owner(self, account, owner):
         if account == self.account:
             self.finishing = True
             return True
         if self.snapshot is not None or self.pending is not None and self.pending.account != account:
             return self._reject(account, 'branch_busy')
         arena = self.arena
-        player = arena.players.get(account)
-        if (not arena.started or arena.finished_at or player is None
-                or not player.attached or not player.loaded or account in arena.hangar_players):
+        if not arena.started or arena.finished_at:
             return self._reject(account, 'player_unavailable')
-        owner = arena.vehicle_for(account)
         if not owner.alive or owner.entity_id in arena.respawn_at:
             return self._reject(account, 'owner_respawning')
         if arena._fire_active(owner):
             return self._reject(account, 'owner_on_fire')
-        if any(slot and slot.active_until > arena.simulation_time and slot.spec.ident not in ABILITY_RECIPES
+        equipment = getattr(arena, 'sense_equipment', None)
+        loadouts = getattr(arena, 'sense_abilities', None)
+        assigned = loadouts.specs(owner) if loadouts else ()
+        clock = None
+        if loadouts:
+            from .sense_leakage.abilities import TIME_STOP
+            from .consumables import READY
+            clock = next((s for s in owner.consumables[3:] if s and s.spec == TIME_STOP), None)
+            if clock is None or clock.state_at(arena.simulation_time).state != READY:
+                return self._reject(account, 'ability_unavailable')
+        if any(slot and slot.active_until > arena.simulation_time and slot.spec not in assigned
+               and slot.spec.ident not in ABILITY_RECIPES
                for slot in owner.consumables):
             return self._reject(account, 'active_equipment')
         if not self.ready:
@@ -150,15 +185,30 @@ class BattleTimeStop:
                 return self._try_warm()
             return True
         try:
-            snapshot = Snapshot.capture(arena, account, time.monotonic())
+            snapshot = (Snapshot.capture(arena, account, time.monotonic()) if owner.account_id is not None
+                        else Snapshot.capture_vehicle(arena, owner, time.monotonic()))
         except ValueError:
             return self._reject(account, 'snapshot_unavailable')
         level = LEVELS[self._player_levels.get(account, self.rules.starting_level) - 1]
+        if clock is not None:
+            staged = next(s for s in snapshot.consumables if s.spec == clock.spec)
+            staged.activate(0.)
+            staged.active_until = self.rules.duration
         if not self.worker.activate(snapshot, level=level):
             return self._reject(account, 'worker_unavailable')
+        if equipment is not None:
+            equipment.stow_for_branch(arena, owner, arena.simulation_time)
+        if clock is not None:
+            clock.activate(arena.simulation_time)
+            clock.active_until = arena.simulation_time + self.rules.duration
         flags = arena._active_control_flags(owner, arena.simulation_time) & 15
         self.frame, self.snapshot, self.account = None, snapshot, account
-        boss = arena.big_boss
+        self._timed_fx = frozenset(slot.spec.compact_id for slot in snapshot.consumables
+                                   if slot.spec.compact_id in TIMED_SENSE_FX
+                                   and (slot.spec != mad_games.CHAMELEON or owner.mad_cloaked)
+                                   and slot.state_at(0.).state == ACTIVE)
+        self.sense_one_shot_fx = set()
+        boss = big_boss.effects(arena)
         self.frozen_traps = (*boss.traps, *self.merge_traps) if boss is not None else ()
         self.level = level
         self.reply_deadline = snapshot.captured_at + self.REPLY_TIMEOUT
@@ -170,6 +220,7 @@ class BattleTimeStop:
         self.actions.clear()
         self.finishing = False
         self.next_action = 0
+        self.bot_next_ability = 0.
         self.ready = False
         origin = owner.pose
         self.origin = origin
@@ -182,10 +233,14 @@ class BattleTimeStop:
         arena.world.set_tracked_presence(owner.entity_id, False)
         owner.pose, owner.speed, owner.flags = parked, 0., 0
         arena._landing_skids.pop(owner.entity_id, None)
-        if arena.big_boss is not None:
-            arena.big_boss.heal_waves.pop(owner.entity_id, None)
-            arena.big_boss.shields.pop(owner.entity_id, None)
-            arena.big_boss.poison.pop(owner.entity_id, None)
+        if boss is not None:
+            boss.heal_waves.pop(owner.entity_id, None)
+            boss.shields.pop(owner.entity_id, None)
+            boss.poison.pop(owner.entity_id, None)
+            if getattr(arena, 'sense_match', None):
+                boss.supply_auras.pop(owner.entity_id, None)
+                if boss.supply_bonuses.pop(owner.entity_id, None) is not None:
+                    arena.emit('supply_bonus', owner.entity_id, level=None)
         arena._lose_target(owner.entity_id)
         if arena.team_spotting:
             self.markers = tuple(sorted(tank.identity.ident for tank in snapshot.tanks
@@ -253,13 +308,20 @@ class BattleTimeStop:
 
     def request_ability(self, ident=None, extra=b''):
         if (self.snapshot is None or self.finishing or self.retiring
-                or any(name == 'ability' for _, name, _ in self.actions)):
-            return
+                or any(name == 'ability' and (ident is None or args[0] == ident)
+                       for _, name, args in self.actions)):
+            return False
+        loadouts = getattr(self.arena, 'sense_abilities', None)
+        if loadouts and ident in loadouts.by_id and loadouts.by_id[ident].in_branch:
+            if any(s.spec.ident == ident for s in self.snapshot.consumables):
+                self._queue_action('ability', (ident,))
+                return True
+            return False
         installed = tuple(slot.spec.ident for slot in self.snapshot.consumables
                           if slot.spec.ident in ABILITY_RECIPES)
         if ident is None:
             ident = installed[0] if installed else None
-        elif ident not in installed and ident in big_boss.ROLE_INPUT_IDS:
+        elif not loadouts and ident not in installed and ident in big_boss.ROLE_INPUT_IDS:
             ident = next((slot for slot in installed if slot in big_boss.ROLE_INPUT_IDS), None)
         if ident in installed:
             if extra and ident in big_boss.GRAVITON_INPUT_IDS:
@@ -270,6 +332,8 @@ class BattleTimeStop:
                 self._queue_action('ability', (ident, view))
             else:
                 self._queue_action('ability', (ident,))
+            return True
+        return False
 
     def tick(self, now):
         while self.merge_hits and self.merge_hits[0][0] <= now + 1e-9:
@@ -302,7 +366,7 @@ class BattleTimeStop:
             if pending is not None:
                 owner = self.arena.vehicles.get(pending.owner.ident)
                 if owner is not None and Entity.of(owner) == pending.owner:
-                    self.toggle(pending.account)
+                    self.activate_vehicle(owner)
                 else:
                     self._reject(pending.account, 'life_changed')
         elif isinstance(reply, Failure):
@@ -323,6 +387,9 @@ class BattleTimeStop:
                 self.reply_deadline = min(time.monotonic(), ends_at) + self.REPLY_TIMEOUT
             if self.snapshot is not None and reply.ledger is None:
                 self._present_abilities(reply, previous)
+            if self.snapshot is not None:
+                for event in reply.shot_visuals:
+                    self._emit_shot_visual(event, private=True)
             if self.snapshot is not None and previous is not None:
                 if reply.energy != previous.energy:
                     self.arena.emit('time_stop_energy', self.entity, energy=reply.energy)
@@ -376,6 +443,20 @@ class BattleTimeStop:
             return
         if self.frame is None:
             return
+        if self.entity in getattr(self.arena, 'training_bots', ()) and not self.finishing:
+            owner = self.arena.vehicles[self.entity]
+            target = min((tank for tank in self.snapshot.tanks
+                          if tank.team != owner.team and tank.alive and tank.visible and tank.attached),
+                         key=lambda tank: math.dist(tank.body.pose.position, self.frame.pose.position),
+                         default=None)
+            if target:
+                x, y, z = target.body.pose.position
+                self.point = ((x, y + 1., z), False)
+                if self.frame.seconds >= self.bot_next_ability:
+                    self._queue_bot_abilities(owner, target)
+                    self.bot_next_ability = self.frame.seconds + .5
+                if not self.frame.reload_remaining and not any(name == 'fire' for _, name, _ in self.actions):
+                    self._queue_action('fire', ())
         flags = self.flags if now-self.last_input <= self.arena.CONTROL_INPUT_TIMEOUT else 0
         camera = self.missile_camera
         camera = camera[:2] if camera is not None and now <= camera[2] else None
@@ -383,6 +464,23 @@ class BattleTimeStop:
                               finish=self.finishing, lock=self.lock, missile_camera=camera)):
             self.aim = self.point = self.lock = None
             self.actions.clear()
+
+    def _queue_bot_abilities(self, owner, target):
+        loadouts = getattr(self.arena, 'sense_abilities', None)
+        if not loadouts:
+            return
+        ready = {compact_id for compact_id, state, *_ in self.frame.ability_views if state == READY}
+        view = replace(owner, pose=self.frame.pose, ammo=self.frame.ammo,
+                       reload_at=self.arena.simulation_time + self.frame.reload_remaining)
+        victim = SimpleNamespace(pose=target.body.pose)
+        for state in owner.consumables[3:6]:
+            if state is None or state.spec.compact_id not in ready:
+                continue
+            ability = loadouts.by_id[state.spec.ident]
+            if ability.bot_wants and (ability.in_branch or ability.spec.ident in ABILITY_RECIPES):
+                ctx = Activation(self.arena, view, state, self.arena.simulation_time, victim)
+                if ability.bot_wants(ctx):
+                    self.request_ability(ability.spec.ident)
 
     def _merge_final_frame(self, now, worker):
         outcome = merge_frame(self.arena, self.snapshot, self.frame, rules=self.rules,
@@ -427,7 +525,7 @@ class BattleTimeStop:
 
     def _show_merge_visuals(self, now):
         arena = self.arena
-        boss = arena.big_boss
+        boss = big_boss.effects(arena)
         traps_changed = False
         if self.merge_traps and now >= min(trap.expires_at for trap in self.merge_traps):
             self.merge_traps[:] = [trap for trap in self.merge_traps if now < trap.expires_at]
@@ -447,31 +545,105 @@ class BattleTimeStop:
                 if (owner is None or not owner.alive or owner.generation != event.data['generation']
                         or event.actor == self.entity):
                     continue
-            arena.emit(event.kind, event.actor, event.target, **event.data)
+            if event.kind == 'uprising_lightning_fx':
+                origin = arena.vehicles.get(event.data['start_entity'])
+                target = arena.vehicles.get(event.target)
+                if (origin is None or origin.generation != event.data['start_generation']
+                        or target is None or target.generation != event.data['target_generation']):
+                    continue
+            self._emit_shot_visual(event)
         if traps_changed:
             arena.emit('gravitrap_visual_change')
+
+    def _emit_shot_visual(self, event, *, private=False):
+        data = event.data
+        if event.kind == 'uprising_lightning_fx':
+            # The worker's action IDs restart in each TimeStop. TracerManager
+            # reuses a lightning node when it receives the same tracer ID.
+            data = {**data, 'arc': next(self._sense_lightning_ids)}
+        kind = 'time_stop_' + event.kind if private else event.kind
+        self.arena.emit(kind, event.actor, event.target, **data)
 
     def _present_abilities(self, frame, previous):
         # The client counts down locally. Send a restart even if the worker's
         # snapshots straddle a ready state and show the same state on both sides.
-        previous_states = ({ident: (state, uses) for ident, state, _, _, uses in previous.ability_views}
-                           if previous else {})
+        loadouts = getattr(self.arena, 'sense_abilities', None)
+        assignments = (frozenset(spec.compact_id for spec in loadouts.specs(self.arena.vehicles[self.entity]))
+                       if loadouts is not None else ())
+        previous_states = ({ident: (state, uses, remaining) for ident, state, remaining, _, uses
+                            in previous.ability_views} if previous else {})
         for ident, state, remaining, total, uses in frame.ability_views:
-            if previous_states.get(ident) != (state, uses):
+            old = previous_states.get(ident)
+            if old is None or old[:2] != (state, uses) or (ident in assignments and old[2] != remaining):
                 self.arena.emit('time_stop_consumable', self.entity, compact_id=ident,
                                 state=state, remaining=remaining, total=total)
+            if ident in assignments and ident in (GRAVITY_JUMP_SPEC.compact_id, mad_games.DISCHARGE.compact_id):
+                # The first worker frame can include uses from the regular world.
+                prior_uses = old[1] if old else next((s.uses for s in self.snapshot.consumables
+                                                       if s.spec.compact_id == ident), 0)
+                if uses > prior_uses:
+                    self.arena.emit('time_stop_provision_fx', self.entity, compact_id=ident)
+                    if ident == mad_games.DISCHARGE.compact_id:
+                        self.sense_one_shot_fx.add(ident)
+        if assignments:
+            timed = frozenset(ident for ident, state, *_ in frame.ability_views
+                              if state == ACTIVE and ident in TIMED_SENSE_FX and ident in assignments)
+            for ident in sorted(self._timed_fx ^ timed):
+                self.arena.emit('time_stop_equipment_fx', self.entity,
+                                compact_id=ident, active=ident in timed)
+            self._timed_fx = timed
         if frame.abilities_used > (previous.abilities_used if previous else 0):
             kind, level, compact_id = frame.last_ability
             self.arena.emit('time_stop_ability', self.entity, kind_name=kind, level=level, compact_id=compact_id)
         if frame.traps != (previous.traps if previous else ()):
             self.arena.emit('time_stop_traps', self.entity, traps=(*self.frozen_traps, *frame.traps))
-        active = frame.heal_wave is not None
-        if active != bool(previous and previous.heal_wave):
+        if getattr(self.arena, 'sense_match', None):
+            until = frame.owner_shield_until
+            previous_until = previous.owner_shield_until if previous else 0.
+            active_now = until > frame.seconds
+            was_active = previous is not None and previous_until > previous.seconds
+            if (active_now and until != previous_until) or active_now != was_active:
+                now = self.arena.simulation_time
+                effects = ((1, 1, now, now + until - frame.seconds),) if active_now else ()
+                self.arena.emit('time_stop_owner_effects', self.entity, effects=effects)
+        sense = getattr(self.arena, 'sense_match', None) is not None
+        charger = big_boss.MEGASHOT_CHARGED_MODIFIER
+
+        def branch_boss_modifiers(reply):
+            if reply is None:
+                return ()
+            mods = ()
+            if reply.heal_wave is not None:
+                mods += (big_boss.HEAL_AURA_MODIFIERS[reply.heal_wave[3]],)
+            if any(state == ACTIVE and ident in big_boss.SUPPLY_LEVELS
+                   for ident, state, *_ in reply.ability_views):
+                mods += (big_boss.SUPPLY_AURA_MODIFIER,)
+            if sense and any(state == READY and ident == big_boss.MEGASHOT.compact_id
+                             for ident, state, *_ in reply.ability_views):
+                mods += (charger,)
+            return mods
+
+        mods = branch_boss_modifiers(frame)
+
+        def owner_modifiers():
             owner = self.arena.vehicles[self.entity]
-            modifiers = tuple(self.arena.state_modifiers(owner))
-            if active:
-                modifiers += (big_boss.HEAL_AURA_MODIFIERS[frame.heal_wave[3]],)
-            self.arena.emit('time_stop_modifiers', self.entity, modifiers=modifiers)
+            public = tuple(m for m in self.arena.state_modifiers(owner) if not sense or m != charger)
+            return (*public, *mods)
+
+        rewind = uprising.TIME_JUMP.compact_id
+        rewind_uses = next((uses for ident, _, _, _, uses in frame.ability_views if ident == rewind), 0)
+        if rewind in assignments and rewind_uses:
+            old = previous_states.get(rewind)
+            prior_uses = old[1] if old else next((s.uses for s in self.snapshot.consumables
+                                                   if s.spec.compact_id == rewind), 0)
+            if rewind_uses > prior_uses:
+                self.arena.emit('time_stop_rewind_fx', self.entity, modifiers=owner_modifiers())
+                self.sense_one_shot_fx.add(rewind)
+        if mods != branch_boss_modifiers(previous):
+            self.arena.emit('time_stop_modifiers', self.entity, modifiers=owner_modifiers())
+        if (sense and previous is not None and big_boss.SUPPLY_AURA_MODIFIER in mods
+                and frame.supply_next > previous.supply_next):
+            self.arena.emit('time_stop_supply_pulse', self.entity, position=frame.pose.position)
 
     def _end(self, *, refund, aborted):
         arena = self.arena
@@ -479,11 +651,25 @@ class BattleTimeStop:
         live = tuple(ProjectileTrace.capture(projectile) for projectile in arena.projectiles.values())
         missed_destructions = tuple(key for key in arena.destructions if key not in self.snapshot.destroyed)
         owner = arena.vehicles.get(self.entity)
+        if owner and getattr(arena, 'sense_abilities', None) and Entity.of(owner) == self.snapshot.owner:
+            from .sense_leakage.abilities import TIME_STOP
+            for slot in owner.consumables[3:]:
+                if slot and slot.spec == TIME_STOP:
+                    slot.stop(arena.simulation_time)
+        restored_fx = (frozenset(slot.spec.compact_id for slot in owner.consumables
+                                 if slot and slot.spec.compact_id in TIMED_SENSE_FX
+                                 and (slot.spec != mad_games.CHAMELEON or owner.mad_cloaked)
+                                 and slot.state_at(arena.simulation_time).state == ACTIVE)
+                       if owner and owner.alive else frozenset())
         arena.emit('time_stop_end', self.entity, position=owner.pose.position if owner else self.origin.position,
                    refund=refund, aborted=aborted, branch=self.snapshot.ident,
                    retired_traces=retired, live_traces=live,
-                   missed_destructions=missed_destructions)
+                   missed_destructions=missed_destructions,
+                   ended_timed_fx=tuple(sorted(self._timed_fx - restored_fx)) if arena.sense_abilities else (),
+                   kept_timed_fx=tuple(sorted(self._timed_fx & restored_fx)) if arena.sense_abilities else ())
         self.snapshot = self.frame = self.account = None
+        self._timed_fx = frozenset()
+        self.sense_one_shot_fx = set()
         self.frozen_traps = ()
         self.level = None
         self.reply_deadline = None
@@ -513,15 +699,23 @@ class BattleTimeStop:
                 restore_aim_lock(arena, owner, snapshot.aim_lock)
                 if owner.burst_pending:
                     owner.reload_at = now + snapshot.reload_remaining
-                if snapshot.heal_wave is not None and arena.big_boss is not None:
+                boss = big_boss.effects(arena)
+                if snapshot.heal_wave is not None and boss is not None:
                     due, count, level = snapshot.heal_wave
-                    arena.big_boss.heal_waves[entity] = (now + due, count, level)
+                    boss.heal_waves[entity] = (now + due, count, level)
+                if boss is not None and snapshot.supply_next_pulse is not None:
+                    aura = big_boss.branch_supply(snapshot.consumables, 0., now, snapshot.supply_next_pulse)
+                    if aura:
+                        boss.supply_auras[entity] = aura
+                        boss.supply_bonuses[entity] = aura.level
+                        arena.emit('supply_bonus', entity, level=aura.level)
                 snapshot.restore_owner_status(arena)
         self._end(refund=0, aborted=True)
 
     def abort(self, *, battle_ended=False):
         if battle_ended:
             self.merge_visuals.clear()
+            self.merge_hits.clear()
             if self.merge_traps:
                 self.merge_traps.clear()
                 self.arena.emit('gravitrap_visual_change')

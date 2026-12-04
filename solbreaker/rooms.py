@@ -1,5 +1,5 @@
 """Small account-owned rooms; arenas remain owned by ArenaManager."""
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 import json
 import re
 import secrets
@@ -7,7 +7,7 @@ import time
 from .battle_setup import RoomLineup
 from .roster import TEAMS, TEAM_SIZE, ROOM_CAPACITY, WAITING
 from .map_catalog import room_battle_capacity, room_team_capacity
-from .training_config import BATTLE_MODES, PROVING_GROUND_ID, RoomBattleSettings
+from .training_config import SHARED_BATTLE_MODES, SENSE_MODE, PROVING_GROUND_ID, RoomBattleSettings
 
 
 @dataclass
@@ -40,7 +40,11 @@ class Room:
     _counted_results: set[str] = field(default_factory=set,repr=False)
 
     def apply_map_rules(self):
-        if self.map_id == PROVING_GROUND_ID:
+        if self.battle_mode == SENSE_MODE:
+            self.battle_settings = replace(self.battle_settings, unlimited_lives=True,
+                                           minutes=10, unlimited_ammo=False, large_teams=False)
+            self.lineup = RoomLineup()
+        elif self.map_id == PROVING_GROUND_ID:
             self.battle_settings = RoomBattleSettings(unlimited_lives=True, minutes=0, unlimited_ammo=True)
             self.battle_mode = 'encounter'
             self.bot_counts = (0, 0)
@@ -96,17 +100,23 @@ class RoomManager:
                 continue
             arena = self.endpoint.arenas.get(room.arena_id)
             if arena is None:
+                sessions = getattr(self.endpoint, 'sense_sessions', None)
+                if (room.battle_mode == SENSE_MODE and sessions is not None
+                        and sessions.room_session(room.id) is not None):
+                    continue
                 room.arena_id = None
                 self.reset_ready(room)
             elif (getattr(arena,'result_id',None)==room.arena_id
                     and getattr(arena,'started',0) and getattr(arena,'finished_at',0)
-                    and type(getattr(arena,'winner',None)) is int and arena.winner in (0,*TEAMS)
+                    and getattr(arena,'room_mode',None) != 'sense_lobby'
+                    and type(getattr(arena,'winner',None)) is int
+                    and (room.battle_mode == SENSE_MODE or arena.winner in (0,*TEAMS))
                     and arena.result_id not in room._counted_results):
                 # Loading cancellation and quarantined unfinished worlds have
                 # no started+finished result and must not fabricate a battle.
                 room._counted_results.add(arena.result_id)
                 room.battles_count += 1
-                if arena.winner in TEAMS:
+                if room.battle_mode != SENSE_MODE and arena.winner in TEAMS:
                     room.wins[arena.winner] += 1
 
     @staticmethod
@@ -162,12 +172,18 @@ class RoomManager:
         if not isinstance(ident,str) or not re.fullmatch('[A-Fa-f0-9]{6}',ident):
             raise ValueError('Room ID must contain six hex characters')
         ident=ident.upper();self.hangar(account);existing=self.current(account)
+        sessions = getattr(self.endpoint, 'sense_sessions', None)
+        session = sessions.room_session(ident) if sessions is not None else None
         if existing:
-            if existing.id==ident:return existing
+            if existing.id==ident:
+                if session is not None:
+                    sessions.join_room(session, account)
+                return existing
             raise ValueError('Already in another room')
         room=self.rooms.get(ident)
         if room is None:raise ValueError('Room does not exist')
-        if room.arena_id or len(room.members)>=ROOM_CAPACITY:raise ValueError('Room is busy or full')
+        if (room.arena_id and session is None) or len(room.members)>=ROOM_CAPACITY:
+            raise ValueError('Room is busy or full')
         counts = {t:sum(m.team==t for m in room.members.values()) for t in TEAMS}
         capacity = room.team_capacity
         if team is None:
@@ -179,6 +195,8 @@ class RoomManager:
             team = self.team(team)
             if counts[team]>=capacity:raise ValueError('Team is full')
             if sum(counts.values())>=room.battle_capacity:raise ValueError('Battle roster is full')
+        if session is not None:
+            sessions.join_room(session, account)
         room.members[account]=Member(account,team);self.memberships[account]=ident
         self.reset_ready(room)
         self.room_changed(account)
@@ -224,7 +242,10 @@ class RoomManager:
         return room
 
     def validate_settings(self, map_id, battle_mode, settings, members=()):
-        if battle_mode not in BATTLE_MODES:
+        from .lobbymap import MAP_ID as LOBBY_MAP_ID
+        if map_id == LOBBY_MAP_ID:
+            raise ValueError('The Sense Leakage lobby is selected by the session')
+        if battle_mode not in SHARED_BATTLE_MODES:
             raise ValueError('Choose a supported room battle mode')
         capacity = room_team_capacity(map_id, battle_mode, settings)
         battle_capacity = room_battle_capacity(map_id, battle_mode, settings)
@@ -290,7 +311,7 @@ class RoomManager:
     def set_bots(self,account,counts):
         room=self.owned(account)
         counts=room_bot_counts(counts, max(TEAM_SIZE, room.team_capacity))
-        if room.map_id == PROVING_GROUND_ID and any(counts):
+        if room.map_id == PROVING_GROUND_ID and room.battle_mode != SENSE_MODE and any(counts):
             raise ValueError('Place targets from the proving ground menu during the session')
         if room.bot_counts!=counts or room.lineup.custom:
             room.bot_counts=counts
@@ -305,6 +326,13 @@ class RoomManager:
         from .roster import validate_teams
         teams=[m.team for m in members]
         bot_counts=room.active_bot_counts
+        if room.battle_mode == SENSE_MODE:
+            # The stock room displays two columns. They are seats only in FFA.
+            count = len(members) + sum(bot_counts)
+            if count < 2:
+                raise ValueError('Add another player or bot for sense leakage')
+            teams = [1 + i % 2 for i in range(len(members))]
+            bot_counts = ((count + 1)//2 - teams.count(1), count//2 - teams.count(2))
         if not members:
             raise ValueError('At least one player must join a team')
         validate_teams(teams + [team for team, count in zip(TEAMS, bot_counts) for _ in range(count)],
@@ -321,7 +349,12 @@ class RoomManager:
             options['room_lineup']=room.lineup
         if room.battle_mode != 'encounter':
             options['room_mode'] = room.battle_mode
-        arena=self.endpoint.start_shared([m.account_id for m in members],teams,map_id=room.map_id,**options)
+        accounts = [m.account_id for m in members]
+        sessions = getattr(self.endpoint, 'sense_sessions', None)
+        if room.battle_mode == SENSE_MODE and sessions is not None:
+            arena = sessions.start_room(room, accounts, bot_counts)
+        else:
+            arena = self.endpoint.start_shared(accounts, teams, map_id=room.map_id, **options)
         room.arena_id=arena.result_id
         self.reset_ready(room)
         return room
@@ -367,10 +400,11 @@ class RoomManager:
         if method=='GET' and path=='/rooms':
             return 200,{'account_id':account,'room':self.describe(self.current(account))}
         if method=='GET' and path=='/maps':
+            from .lobbymap import MAP_ID as LOBBY_MAP_ID
             return 200,{'default_map_id':self.endpoint.map_spec.map_id,
                 'maps':[{'id':map_id,'key':key,
                          'default':map_id==self.endpoint.map_spec.map_id}
-                        for map_id,key in self.endpoint.map_catalog.items()]}
+                        for map_id,key in self.endpoint.map_catalog.items() if map_id != LOBBY_MAP_ID]}
         if method!='POST':return 405,{'error':'Use GET /rooms or POST /rooms/action'}
         try:
             data=json.loads(body or b'{}')

@@ -102,6 +102,8 @@ def apply_input(arena, command):
     """Apply one decoded command using the established Arena methods."""
     if command is None:
         return
+    if command.account_id in getattr(arena, 'autopilot_accounts', ()) and command.action != 'ready':
+        return
     if command.action in ('autoaim', 'autoaim_point'):
         from .sandbox import vehicle_arena_id
         entity, target, *point = command.arguments

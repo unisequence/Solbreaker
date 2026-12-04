@@ -320,6 +320,20 @@ class TrainingBot:
             self.sighted = (target_id, now)
         return now-self.sighted[1] >= self.profile.reaction_seconds
 
+    def forget_cloaked_target(self, target_id):
+        self.known.pop(target_id, None)
+        self.visible.discard(target_id)
+        self.visible_points.pop(target_id, None)
+        self.seen_obstacles.discard(target_id)
+        if self.sighted is not None and self.sighted[0] == target_id:
+            self.sighted = None
+        if self.aim is not None and self.aim[0] == target_id:
+            self.aim = None
+
+    def reacted_to_reveal(self, target, now):
+        revealed = getattr(target, 'mad_revealed_at', None)
+        return revealed is None or now >= revealed + self.profile.reaction_seconds
+
 
 class BotDirector:
     """One scheduler and perception batch per arena, not one world per bot."""
@@ -372,6 +386,16 @@ class BotDirector:
                      start[1] + (end[1] - start[1]) * t,
                      start[2] + dz * t + nz * lateral * offset)
                     for t, offset in zip(progress, offsets))
+        match = getattr(arena, 'sense_match', None)
+        if match is not None:
+            for entity in arena.training_bots:
+                # Visit other pads in the arena's shuffled order. All goals
+                # are public map positions, independent of living opponents.
+                vehicle = arena.vehicles[entity]
+                start = vehicle.team - 1
+                self.patrols[entity] = tuple(
+                    (x, arena.terrain.height(x, z), z)
+                    for x, z, _ in match.pads[start+1:] + match.pads[:start])
         self.stats = dict(decisions=0,max_decisions_per_step=0,perception_rays=0,
                           avoidance=0,cover_moves=0,route_entries=0,combat_moves=0,
                           combat_forward_moves=0,combat_reverse_moves=0,
@@ -1545,8 +1569,22 @@ class BotDirector:
             bot.flags=self._avoid(bot,goal,ai.REVERSE,now)
 
     def step(self, now):
+        if self.arena.sense_lobby:
+            from .lobbymap import VOTE_CENTERS, VOTE_RADIUS
+            for eid, ai in self.arena.training_bots.items():
+                bot = self.arena.vehicles[eid]
+                if eid not in self.arena.sense_bot_votes:
+                    self.arena.sense_bot_votes[eid] = self.arena.rng.randrange(len(VOTE_CENTERS))
+                x, z = VOTE_CENTERS[self.arena.sense_bot_votes[eid]]
+                bot.last_input = now
+                bot.flags = ai.controls(bot.pose, (x, bot.pose.position[1], z), now,
+                                        closing_speed=abs(bot.speed), stop_distance=VOTE_RADIUS / 2)
+            return {}
         a=self.arena;nav=self.navigation
         disabled = getattr(a, 'disabled_training_bots', ())
+        phased = getattr(getattr(a, 'time_stop', None), 'entity', None)
+        if phased in a.training_bots:
+            disabled = {*disabled, phased}
         if nav:
             nav.refresh(a.world.destroyed)
             nav.step()

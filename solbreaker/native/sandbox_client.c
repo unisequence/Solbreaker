@@ -36,6 +36,7 @@
 #define TOGGLE_MAP_BORDER (1u << 25)
 #define TANK_STATS (1u << 29)
 #define PRACTICE_MENU (1u << 30)
+#define SMOOTH_GROUND_MARKER 0x1000u
 #define PRACTICE_FEEDBACK (1u << 31)
 #define MAP_BORDER_OPEN (1u << 26)
 #define MAP_BORDER_CLOSED (1u << 27)
@@ -117,8 +118,9 @@ typedef struct { void *control, *hidden_row; } TeamPanel;
 typedef struct { uint32_t effect, entity, renderer; } ParticleIdentity;
 typedef struct { void **begin, **end; } ParticleVector;
 typedef struct {
-    void *row, *time, *dim, *key, *icon, *reserved;
-    uint32_t state, ends, shown, reserved_flags;
+    void *row, *time, *dim, *key, *icon, *assigned_icon;
+    void *ready_frame, *busy_frame;
+    uint32_t state, ends, shown, ident;
 } AbilitySlot;
 enum { PICKER_RECORDS = 1024, PICKER_ROWS = 8, PICKER_MODULES = 8192, PICKER_SLOTS = 4, MODULE_COLUMNS = 5, TANK_STAT_COUNT = 11 };
 #define PICKER_MAGIC 0x33544253u  /* SBT3 */
@@ -187,6 +189,33 @@ typedef struct {
 } SupplyPulse;
 
 typedef struct {
+    void *control, *count, *map, *caption, *winner;
+    uint32_t choice, shown, visible;
+} VotePad;
+
+typedef struct {
+    void *control, *timer;
+    uint32_t deadline, seconds, active, visible;
+    void *equipment_root;
+    uint32_t equipment_retry, hidden, selected, previous_selection;
+    void *equipment_opacity[2];
+    VotePad pads[3];
+} LobbyVote;
+
+typedef struct {
+    void *control, *opacity, *reel, *icon, *previous, *fact;
+    unsigned shown, step;
+} DrawCard;
+
+typedef struct {
+    void *control, *opacity, *count, *timer, *passive_title;
+    uint32_t token, generation, started, deadline, fade_started;
+    unsigned seconds, visible, closing, pending;
+    uint8_t ids[5];
+    DrawCard cards[5];
+} SenseDraw;
+
+typedef struct {
     uint32_t thread, avatar, owner, scene, token, sequence, previous_keys;
     uint32_t toggles, last_report, missile_tick, shot, active_view, view_tick;
     uint32_t sent_flags, key_state, window_process;
@@ -226,6 +255,7 @@ typedef struct {
     uint32_t temporal_transition_tick, temporal_returning, temporal_glitch_property;
     float temporal_glitch[4];
     void *battle_controls_root;
+    uint32_t sense_objective_end, sense_objective_tick;
     uint32_t peer_hidden_entity;
     TeamPanel team_panels[4];
     ParticleIdentity *temporal_particles;
@@ -240,7 +270,7 @@ typedef struct {
     uint8_t stats[TANK_STAT_COUNT];
     TargetPicker picker;
     SetupEditor setup;
-    AbilitySlot abilities[4];
+    AbilitySlot abilities[7];
     uint32_t ability_token, pending_abilities;
     unsigned supply_level, supply_displayed, supply_pulse_activity;
     void *supply_badge, *supply_badge_level;
@@ -248,6 +278,20 @@ typedef struct {
     unsigned supplier_count, supplier_drawn, supplier_time;
     uint32_t supplier_entities[SUPPLY_PULSES], battle_layer;
     void *supplier_controls[SUPPLY_PULSES];
+    LobbyVote vote;
+    uint32_t resume_aim_until;
+    SenseDraw draw;
+    void *sense_attachment;
+    void *sense_vfx, *sense_audio;
+    uint32_t sense_item_own, sense_item_last_trigger;
+    void *ground_marker_rotator;
+    uint32_t ground_marker_enabled, ground_marker_tick, ground_marker_started;
+    Vector ground_marker_raw, ground_marker_drawn, ground_marker_from;
+    Vector ground_marker_origin, ground_marker_direction;
+    void *ground_camera;
+    uint32_t ground_camera_tick, ground_camera_contact;
+    float ground_camera_distance;
+    Vector ground_camera_pivot;
 } Sandbox;
 
 extern uint32_t sandbox_delta(void);
@@ -396,6 +440,14 @@ void THISCALL sandbox_save_keyboard(void *layout) {
 
 static void seed_bindings(uint32_t delta, void *layout, int restore) {
     NativeBind bind = (NativeBind)(0x0123c830u + delta);
+    KeyBinding primary = get_binding(delta, layout, ABILITY_ONE_ACTION);
+    if (!primary.device || (primary.device == 0x400 && primary.key == 41 && !primary.modifiers)) {
+        KeyBinding previous[FIRST_SANDBOX_ACTION];
+        if (!restore || !read_setting(delta, keyboard_path, previous, sizeof(previous))) {
+            const KeyBinding seven = {0x400, 33, 0, 9};
+            bind(layout, ABILITY_ONE_ACTION, *sandbox_binding_name(ABILITY_ONE_ACTION), &seven);
+        }
+    }
     SavedBindings saved;
     int have_saved = restore && read_bindings(delta, &saved);
     const KeyBinding unbound = {0,0,0,1};
@@ -625,11 +677,26 @@ static void clear_view(Sandbox *s) {
 static void boss_picker_update(uint32_t delta, Sandbox *s);
 static void boss_picker_message(uint32_t delta, const uint32_t *message);
 static void boss_respawn_menu(void *menu, uint32_t delta);
-static void range_ability_message(uint32_t delta, const uint32_t *words);
+static void range_ability_message(uint32_t delta, const uint32_t *words, uint32_t ident);
 static void range_ability_hud(uint32_t delta, Sandbox *s, uint32_t now);
 static void send_range_abilities(uint32_t delta, Sandbox *s, uint32_t changes, uint32_t now);
 static void *find_control(void *root, const char *name, uint32_t delta);
 static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root);
+static void sense_draw_message(uint32_t delta, const uint32_t *words,
+                               const uint32_t *values, unsigned count);
+static void sense_attachment_state(uint32_t delta, Sandbox *s, uint32_t entity,
+                                   const uint32_t *words, unsigned count);
+static void sense_attachment_draw(uint32_t delta, Sandbox *s, uint32_t now);
+static void sense_attachment_clear(uint32_t delta, Sandbox *s);
+static void sense_vfx_state(uint32_t delta, Sandbox *s, const uint32_t *words, unsigned count);
+static void sense_vfx_frame(uint32_t delta, Sandbox *s, uint32_t now);
+static void sense_vfx_clear(uint32_t delta, Sandbox *s);
+static void sense_audio_state(uint32_t delta, Sandbox *s, const uint32_t *words, unsigned count);
+static void sense_audio_frame(uint32_t delta, Sandbox *s, uint32_t now);
+static void sense_audio_clear(uint32_t delta, Sandbox *s);
+static void sense_draw_bind(uint32_t delta, SenseDraw *draw, void *root);
+static void sense_draw_hud(uint32_t delta, Sandbox *s, uint32_t now);
+static void sense_objective(uint32_t delta, Sandbox *s);
 static void boss_visible(void *control, uint32_t visible, uint32_t delta);
 static void update_blur_label(void *label, uint32_t percent, uint32_t delta);
 static void bind_stats(uint32_t delta, Sandbox *s, void *menu);
@@ -644,6 +711,10 @@ static void practice_roster(uint32_t delta, Sandbox *s, const uint32_t *ids, con
 static void refresh_training_row(uint32_t delta, Sandbox *s, uint32_t entity);
 
 static void reset(uint32_t delta, Sandbox *s) {
+    sense_audio_clear(delta, s);
+    sense_vfx_clear(delta, s);
+    sense_attachment_clear(delta, s);
+    s->sense_item_own = s->sense_item_last_trigger = 0;
     temporal_audio_gain(delta, s, 100u);
     s->temporal_release_gain = 0;
     clear_view(s);
@@ -651,11 +722,14 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->previous_keys = s->toggles = s->last_report = s->sent_flags = s->shot = 0;
     s->pending_actions = s->allowed_keys = 0;
     s->ability_token = s->pending_abilities = 0;
+    s->vote.active = 0;
+    s->vote.equipment_root = 0;
+    s->draw.token = s->draw.generation = s->draw.pending = s->draw.closing = 0;
     s->supply_level = 0;
     s->supplier_count = 0;
     s->supplier_time = s->battle_layer = 0;
     for (unsigned i = 0; i < SUPPLY_PULSES; ++i) s->supply_pulses[i].started = 0;
-    for (unsigned slot = 0; slot < 4; slot++) s->abilities[slot].state = 0;
+    for (unsigned slot = 0; slot < 7; slot++) s->abilities[slot].state = 0;
     __builtin_memset(s->stats, 0, sizeof(s->stats));
     s->picker.menu = 0;
     s->bindings_layout = 0;
@@ -663,7 +737,10 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->swap_value = 0;
     s->role_sent = s->respawn_sent = 0;
     s->aim_frame_tick = 0;
-    s->marker_rotator = 0;
+    s->resume_aim_until = 0;
+    s->marker_rotator = s->ground_marker_rotator = 0;
+    s->ground_camera = 0;
+    s->ground_marker_enabled = 0;
     s->blur_tick = s->blur_camera = s->blur_scene = 0;
     s->blur_offset[0] = s->blur_offset[1] = 0;
     s->temporal_enabled = s->temporal_key = s->temporal_end = s->temporal_hud = 0;
@@ -794,6 +871,8 @@ static void sandbox_notice(uint32_t delta, Sandbox *s, uint32_t index) {
         {"Local/SbBorder0", 15, 15}, {"Local/SbBorder1", 15, 15}, {"Local/SbBorder2", 15, 15},
         {"Local/SbTmMiss", 14, 15}, {"Local/SbTmHeal", 14, 15}, {"Local/SbTmKill", 14, 15},
         {"Local/SbTmGone", 14, 15}, {"Local/SbTmFull", 14, 15},
+        {"Local/SiWait", 12, 15}, {"Local/SiBusy", 12, 15},
+        {"Local/SiLoad", 12, 15}, {"Local/SiMiss", 12, 15},
     };
     void *controller = s->notice_controller;
     void *localization = (void *)FIELD(0x471eea0u + delta, 0);
@@ -1237,8 +1316,65 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         supplier_pulse_message(delta, first, second);
         return 1;
     }
+    if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x4c414f47u) {
+        Sandbox *s = state(delta, 1);
+        if (s && first[2] <= 60) {
+            s->sense_objective_tick = 0;
+            s->sense_objective_end = clock_ms(delta) + 1000u * first[2];
+            sense_objective(delta, s);
+        }
+        return 1;
+    }
+    if (first && end == first+4 && first[0] == 0x31534654u
+            && (first[1] == 0x4d455449u || first[1] == 0x574f5449u || first[1] == 0x544e5449u)) {
+        Sandbox *s = state(delta, 0);
+        unsigned count = second && second_end >= second ? second_end-second : 0;
+        if (!s || s->thread != thread_id() || s->token != first[2] || !first[3]) return 1;
+        if (first[1] == 0x544e5449u) {
+            if (!count && first[3] <= 4) sandbox_notice(delta, s, 33 + first[3]);
+        } else if (!count || count == 17) {
+            if (first[1] == 0x574f5449u) {
+                unsigned ident = count ? second[1] : 0;
+                if (s->sense_item_own != ident) s->sense_item_last_trigger = 0;
+                s->sense_item_own = ident;
+            }
+            sense_attachment_state(delta, s, first[3], second, count);
+        }
+        return 1;
+    }
+    if (first && end == first+4 && first[0] == 0x31534654u && !first[3]
+            && (first[1] == 0x53584656u || first[1] == 0x53445541u)) {
+        Sandbox *s = state(delta, 0);
+        if (!s || s->thread != thread_id() || !s->token || s->token != first[2]
+                || !second || second_end <= second || second_end - second > 51) return 1;
+        unsigned count = second_end - second;
+        if (first[1] == 0x53584656u) sense_vfx_state(delta, s, second, count);
+        else sense_audio_state(delta, s, second, count);
+        return 1;
+    }
+    if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x57415244u) {
+        unsigned count = second && second_end >= second ? second_end-second : 0;
+        sense_draw_message(delta, first, second, count);
+        return 1;
+    }
     if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x4c494241u) {
-        range_ability_message(delta, first);
+        if ((first[3] >> 16) == 0x564f && second && second_end == second+3) {
+            Sandbox *s = state(delta, 0);
+            unsigned seconds = first[3] & 0xfffu;
+            if (!s || s->thread != thread_id() || !s->token || s->token != first[2] || seconds > 3599)
+                return 1;
+            for (unsigned i = 0; i < 3; i++)
+                if ((second[i] >> 16) > 18 || (second[i] & 0xffffu) > 255) return 1;
+            for (unsigned i = 0; i < 3; i++) s->vote.pads[i].choice = second[i];
+            s->vote.active = !!second[0];
+            s->vote.selected = (first[3] >> 12) & 3u;
+            s->vote.deadline = clock_ms(delta) + seconds * 1000u;
+            return 1;
+        }
+        if (second == second_end)
+            range_ability_message(delta, first, 0);
+        else if (second && second_end == second+1 && second[0] <= 255)
+            range_ability_message(delta, first, second[0]);
         return 1;
     }
     if (first && end >= first+4 && first[0] == 0x31534654u && first[1] == 0x594d5544u) {
@@ -1362,6 +1498,11 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         if (s && s->thread == thread_id() && s->owner && end == first+3
                 && (second == second_end || (second && second_end == second+1)) && first[2]) {
             uint32_t capabilities = second == second_end ? 15 : second[0];
+            if (capabilities == 0x800u && s->token == first[2]) {
+                s->resume_aim_until = clock_ms(delta) + 4000u;
+                s->ground_camera = 0;
+                return 1;
+            }
             if (capabilities & (64 | 256 | 1024 | 0x8000 | TARGET_SELECTED | TARGET_UNAVAILABLE |
                                 TARGET_AI_CHANGED | TARGET_AI_MISSING | MAP_BORDER_NOTICES | PRACTICE_FEEDBACK)) {
                 if (s->token == first[2]) {
@@ -1386,8 +1527,13 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                 }
                 return 1;
             }
+            if (s->token != first[2]) {
+                s->ground_marker_rotator = 0;
+                s->ground_camera = 0;
+            }
             s->token = first[2];
             s->temporal_enabled = !!(capabilities & TIME_STOP);
+            s->ground_marker_enabled = !!(capabilities & SMOOTH_GROUND_MARKER);
             s->allowed_keys = (capabilities & 15) | ((capabilities & 16) ? JUMP_KEY : 0)
                               | ((capabilities & 32) ? 16 : 0)
                               | ((capabilities & 128) ? TELEPORT_KEY : 0)
@@ -1406,8 +1552,13 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
 __attribute__((section(".late_sandbox"), noinline))
 void sandbox_reset(uint32_t delta, uint32_t *layer) {
     typedef void (*Original)(uint32_t, uint32_t *);
-    ((Original)(0x04b1ce1du + delta))(delta, layer);
     Sandbox *s = state(delta, 0);
+    if (s && s->thread == thread_id()) {
+        sense_audio_clear(delta, s);
+        sense_vfx_clear(delta, s);
+        sense_attachment_clear(delta, s);
+    }
+    ((Original)(0x04b1ce1du + delta))(delta, layer);
     if (s && s->thread == thread_id()) {
         s->score_active = 0;
         s->score_panel = 0;
@@ -1415,6 +1566,9 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         s->role_token = s->role_state = s->role_keys = 0;
         s->swap_token = 0;
         s->battle_controls_root = 0;
+        __builtin_memset(&s->vote, 0, sizeof(s->vote));
+        __builtin_memset(&s->draw, 0, sizeof(s->draw));
+        s->sense_objective_end = 0;
         s->supply_badge = s->supply_badge_level = 0;
         s->supply_displayed = 0;
         __builtin_memset(s->supply_pulses, 0, sizeof(s->supply_pulses));
@@ -1447,7 +1601,28 @@ static Sandbox *battle_state(uint32_t delta, uint32_t avatar) {
     return s;
 }
 
+__attribute__((section(".sense_effects"), noinline))
+static void resume_sense_aim(uint32_t delta, Sandbox *s, uint32_t now) {
+    if (!s->resume_aim_until) return;
+    if ((int32_t)(s->resume_aim_until - now) <= 0) {
+        s->resume_aim_until = 0;
+        return;
+    }
+    if (*(const uint8_t *)(s->owner + 0xd9) != 21) return;
+    uint8_t *rotator = (uint8_t *)FIELD(s->avatar, 0x1fc);
+    if (rotator && FIELD(rotator, 0) == 0x38551e0u + delta) {
+        /* Respawn leaves both native aim input gates disabled. Restore the
+         * same two flags that the next free-look release would restore. */
+        if (!rotator[0x12d]) {
+            rotator[0x12c] = 1;
+            rotator[0x12d] = 1;
+        }
+        s->resume_aim_until = 0;
+    }
+}
+
 static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
+    resume_sense_aim(delta, s, now);
     range_ability_hud(delta, s, now);
     if (!foreground(delta, s) || !s->key_state || !battle_input_active(delta)) {
         s->previous_keys = SANDBOX_KEYS | JUMP_KEY | ABILITY_KEYS;
@@ -1596,20 +1771,168 @@ void THISCALL sandbox_gun_marker(void *avatar, const Vector *origin,
     }
 }
 
+static float marker_distance_squared(Vector a, Vector b) {
+    float x = a.x-b.x, y = a.y-b.y, z = a.z-b.z;
+    return x*x + y*y + z*z;
+}
+
+/* The level runway and clear shoulders stop short of the lights. */
+enum { RUNWAY_WEST = -393, RUNWAY_EAST = 393, RUNWAY_SOUTH = 399, RUNWAY_NORTH = 442 };
+
+static int inside_runway(Vector point) {
+    return point.x >= RUNWAY_WEST && point.x <= RUNWAY_EAST
+        && point.y >= RUNWAY_SOUTH && point.y <= RUNWAY_NORTH;
+}
+
+static float runway_exit(Vector from, Vector to) {
+    float x = 1.f, y = 1.f;
+    if (to.x < RUNWAY_WEST || to.x > RUNWAY_EAST)
+        x = ((to.x < RUNWAY_WEST ? RUNWAY_WEST : RUNWAY_EAST) - from.x) / (to.x - from.x);
+    if (to.y < RUNWAY_SOUTH || to.y > RUNWAY_NORTH)
+        y = ((to.y < RUNWAY_SOUTH ? RUNWAY_SOUTH : RUNWAY_NORTH) - from.y) / (to.y - from.y);
+    return x < y ? x : y;
+}
+
+static uint8_t camera_probe(void *world, const Vector *from, const Vector *to, Vector *point,
+                            int *crossings, const void *filter, int center) {
+    typedef uint8_t (THISCALL *Query)(void *, const Vector *, const Vector *, Vector *, int *, const void *);
+    uint32_t delta = sandbox_delta();
+    Sandbox *s = state(delta, 0);
+    int proving = s && s->thread == thread_id() && s->token && s->ground_marker_enabled;
+    int from_runway = proving && from->z >= 40.f && inside_runway(*from);
+    if (from_runway) {
+        /* Bound a descending probe by the pavement and the end of the
+         * verified clear strip. The nearer limit changes continuously as
+         * the camera turns along a shoulder. */
+        if (to->z < 40.f) {
+            float floor = (from->z - 40.f) / (from->z - to->z);
+            float edge = runway_exit(*from, *to);
+            *point = marker_mix(*from, *to, floor < edge ? floor : edge);
+            *crossings = 1;
+            return 1;
+        } else if (inside_runway(*to)) {
+            *crossings = 0;
+            return 0;
+        }
+    }
+    Query query = (Query)(0x76fe70u + delta);
+    uint8_t hit = query(world, from, to, point, crossings, filter);
+    if (from_runway && hit && point->z >= 40.f && inside_runway(*point)) {
+        /* Discard a false hit on the clear side of the shoulder. Keep the
+         * native query for the remaining segment, beyond the runway. */
+        Vector edge = marker_mix(*from, *to, runway_exit(*from, *to));
+        hit = query(world, &edge, to, point, crossings, filter);
+    }
+    /* The stock corner probes already disregard exit-only hits. */
+    if (proving && center && hit && *crossings < 0 && to->z >= from->z)
+        return 0;
+    return hit;
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+uint8_t THISCALL sandbox_camera_center_ray(void *world, const Vector *from, const Vector *to,
+                                         Vector *point, int *crossings, const void *filter) {
+    return camera_probe(world, from, to, point, crossings, filter, 1);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+uint8_t THISCALL sandbox_camera_corner_ray(void *world, const Vector *from, const Vector *to,
+                                         Vector *point, int *crossings, const void *filter) {
+    return camera_probe(world, from, to, point, crossings, filter, 0);
+}
+
+/* Stock returns the safe arcade orbit position. Its collision history drops
+ * the oldest limit all at once, causing a sudden zoom-out at terrain edges. */
+__attribute__((section(".late_sandbox"), noinline))
+Vector *THISCALL sandbox_arcade_camera(void *camera, Vector *position) {
+    typedef Vector *(THISCALL *Solve)(void *, Vector *);
+    uint32_t delta = sandbox_delta();
+    Vector *result = ((Solve)(0x1ba8960u + delta))(camera, position);
+    Sandbox *s = state(delta, 0);
+    if (!s || s->thread != thread_id() || !s->token || !s->ground_marker_enabled)
+        return result;
+    const uint8_t *native = camera;
+    const Vector pivot = *(const Vector *)(native+0x3b0);
+    const Vector axis = *(const Vector *)(native+0x3d0);
+    const int blocked = native[0x588];
+    float distance = (pivot.x-position->x)*axis.x + (pivot.y-position->y)*axis.y
+                   + (pivot.z-position->z)*axis.z;
+    uint32_t now = clock_ms(delta), elapsed = now - s->ground_camera_tick;
+    if (s->ground_camera != camera || elapsed > 150u || !(distance >= 0.f && distance < 200.f)
+            || marker_distance_squared(pivot, s->ground_camera_pivot) > 36.f) {
+        s->ground_camera_contact = 0;
+    } else {
+        float previous = s->ground_camera_distance;
+        if (blocked && distance < previous - .2f)
+            s->ground_camera_contact = now ? now : 1;
+        if (s->ground_camera_contact && distance > previous) {
+            uint32_t since_contact = now - s->ground_camera_contact;
+            float outward = since_contact < 80u ? 0.f : .016f * (float)elapsed;
+            float shorten = distance - previous - outward;
+            if (shorten > 0.f) {
+                position->x += axis.x * shorten;
+                position->y += axis.y * shorten;
+                position->z += axis.z * shorten;
+                distance -= shorten;
+            } else if (!blocked) {
+                s->ground_camera_contact = 0;
+            }
+        }
+    }
+    if (blocked && !s->ground_camera_contact)
+        s->ground_camera_contact = now ? now : 1;
+    s->ground_camera = camera;
+    s->ground_camera_tick = now;
+    s->ground_camera_pivot = pivot;
+    s->ground_camera_distance = distance;
+    return result;
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void smooth_ground_marker(Sandbox *s, void *rotator, const AimRay *ray, Vector *point, uint32_t now) {
+    if (!point) return;
+    Vector raw = *point, direction = normalized(ray->velocity);
+    float agreement = direction.x*s->ground_marker_direction.x +
+                      direction.y*s->ground_marker_direction.y +
+                      direction.z*s->ground_marker_direction.z;
+    unsigned continuous = s->ground_marker_rotator == rotator && now - s->ground_marker_tick <= 100u
+        && agreement > .9994f && marker_distance_squared(ray->origin, s->ground_marker_origin) < 1.f;
+    if (!continuous) s->ground_marker_started = 0;
+    else if (!s->ground_marker_started && marker_distance_squared(raw, s->ground_marker_raw) > 100.f) {
+        s->ground_marker_from = s->ground_marker_drawn;
+        s->ground_marker_started = now ? now : 1;
+    }
+    s->ground_marker_raw = raw;
+    unsigned elapsed = now - s->ground_marker_started;
+    if (s->ground_marker_started && elapsed < 90u)
+        *point = marker_mix(s->ground_marker_from, raw, (float)elapsed / 90.f);
+    else s->ground_marker_started = 0;
+    s->ground_marker_drawn = *point;
+    s->ground_marker_rotator = rotator;
+    s->ground_marker_origin = ray->origin;
+    s->ground_marker_direction = direction;
+    s->ground_marker_tick = now;
+}
+
 __attribute__((section(".late_sandbox"), noinline))
 void *THISCALL sandbox_compute_marker(void *rotator, const AimRay *ray, float dispersion) {
     typedef void *(THISCALL *Compute)(void *, const AimRay *, float);
     uint32_t delta = sandbox_delta();
+    Compute compute = (Compute)(0x1e111c0u + delta);
     Sandbox *s = state(delta, 0);
-    if (s && s->thread == thread_id() && s->marker_rotator == rotator) {
-        uint32_t now = clock_ms(delta);
-        if (now - s->marker_tick <= 500u) {
-            AimRay rendered = marker_ray_at(s, now);
-            /* Show bloom immediately, even while the center is interpolated. */
-            return ((Compute)(0x1e111c0u + delta))(rotator, &rendered, s->marker_dispersion);
-        }
+    if (!s || s->thread != thread_id()) return compute(rotator, ray, dispersion);
+    uint32_t now = clock_ms(delta);
+    AimRay rendered;
+    if (s->marker_rotator == rotator && now - s->marker_tick <= 500u) {
+        rendered = marker_ray_at(s, now);
+        ray = &rendered;
+        /* Show bloom immediately, even while the center is interpolated. */
+        dispersion = s->marker_dispersion;
     }
-    return ((Compute)(0x1e111c0u + delta))(rotator, ray, dispersion);
+    void *result = compute(rotator, ray, dispersion);
+    if (s->token && s->ground_marker_enabled)
+        smooth_ground_marker(s, rotator, ray, result, now);
+    return result;
 }
 
 __attribute__((section(".late_sandbox"), used, noinline))
@@ -1753,6 +2076,309 @@ static float temporal_project(uint32_t delta, uint32_t camera, Vector p, Point *
     if (!(x > -1.25f && x < 1.25f && y > -1.35f && y < 1.15f)) return 0;
     *point = (Point){.5f + .5f*x, .5f - .5f*y};
     return depth;
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void vote_number(uint32_t delta, void *label, unsigned number, int timer) {
+    if (!label) return;
+    NativeString text = {{0}, 0, 15};
+    if (timer) {
+        unsigned minutes = number / 60;
+        if (minutes > 9) text.text[text.size++] = '0' + minutes / 10;
+        text.text[text.size++] = '0' + minutes % 10;
+        text.text[text.size++] = ':';
+        number %= 60;
+    }
+    if (timer || number >= 10) text.text[text.size++] = '0' + number / 10;
+    text.text[text.size++] = '0' + number % 10;
+    ((void (THISCALL *)(void *, const NativeString *))(0xb8e900u + delta))(label, &text);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void *hud_opacity(uint32_t delta, void *control) {
+    if (!control) return 0;
+    const char *type = "UIOpacityComponent";
+    NativeString component_name = {{0}, 18, 18};
+    __builtin_memcpy(component_name.text, &type, sizeof(type));
+    typedef void *(THISCALL *Component)(void *, const NativeString *, uint32_t);
+    void *opacity = ((Component)(0xce0530u + delta))(control, &component_name, 0);
+    return opacity && FIELD(opacity, 0) == 0x3781ee4u + delta ? opacity : 0;
+}
+
+#define DRAW_CODE __attribute__((section(".sense_effects"), noinline))
+#define DRAW_INTRO 0x80000000u
+
+DRAW_CODE static void sense_draw_message(uint32_t delta, const uint32_t *words,
+                                         const uint32_t *values, unsigned count) {
+    Sandbox *s = state(delta, 0);
+    if (!s || s->thread != thread_id() || !words[2] || (s->token && words[2] != s->token))
+        return;
+    SenseDraw *draw = &s->draw;
+    uint32_t now = clock_ms(delta);
+    if (!words[3]) {
+        if (draw->token == words[2] && draw->generation && !draw->closing) {
+            draw->closing = 1;
+            draw->fade_started = now;
+        }
+        return;
+    }
+    if (count != 6 || !values[0] || values[0] > 5000u) return;
+    for (unsigned i = 1; i < count; ++i)
+        if (!values[i] || values[i] > 255u) return;
+    if (draw->token == words[2] && draw->generation == words[3]) {
+        uint32_t deadline = now + values[0];
+        if ((int32_t)(deadline - draw->deadline) < 0) draw->deadline = deadline;
+        return;
+    }
+    uint32_t duration = words[3] & DRAW_INTRO ? 2800u : 5000u;
+    uint32_t left = values[0] > duration ? duration : values[0];
+    draw->token = words[2];
+    draw->generation = words[3];
+    draw->started = now - (duration - left);
+    draw->deadline = now + left;
+    draw->closing = 0;
+    draw->pending = 1;
+    for (unsigned i = 0; i < 5; ++i) draw->ids[i] = (uint8_t)values[i+1];
+}
+
+DRAW_CODE static void sense_draw_bind(uint32_t delta, SenseDraw *draw, void *root) {
+    draw->control = find_control(root, "SolSenseDraw", delta);
+    draw->visible = 0;
+    draw->pending = 1;
+    __builtin_memset(draw->cards, 0, sizeof(draw->cards));
+    if (!draw->control) return;
+    draw->opacity = hud_opacity(delta, draw->control);
+    void *body = find_control(draw->control, "Body", delta);
+    if (!body) {
+        draw->control = 0;
+        return;
+    }
+    draw->count = find_control(body, "Count", delta);
+    draw->timer = find_control(body, "Count/Timer", delta);
+    draw->passive_title = find_control(body, "Passives", delta);
+    boss_visible(draw->control, 0, delta);
+    for (unsigned i = 0; i < 5; ++i) {
+        char path[] = "Card0";
+        path[4] += i;
+        DrawCard *card = &draw->cards[i];
+        card->control = find_control(body, path, delta);
+        if (card->control) {
+            card->opacity = hud_opacity(delta, card->control);
+            card->reel = i < 3 ? find_control(card->control, "Reel", delta) : card->control;
+        }
+    }
+}
+
+DRAW_CODE static void *draw_variant(uint32_t delta, void *root, unsigned ident, int fact) {
+    if (!root || !ident) return 0;
+    char name[11] = "Ability";
+    unsigned n = 7;
+    if (fact) {
+        __builtin_memcpy(name, "Fact", 4);
+        n = 4;
+    }
+    if (ident >= 100) name[n++] = '0' + ident/100;
+    if (ident >= 10) name[n++] = '0' + ident/10%10;
+    name[n++] = '0' + ident%10;
+    name[n] = 0;
+    return find_control(root, name, delta);
+}
+
+DRAW_CODE static void draw_set_opacity(uint32_t delta, void *opacity, float value) {
+    if (opacity)
+        ((void (THISCALL *)(void *, float))(0x102ab30u + delta))(opacity, value);
+}
+
+DRAW_CODE static void draw_set_icon_y(uint32_t delta, void *control, float y) {
+    if (!control) return;
+    Point position = {69.f, y};
+    ((void (THISCALL *)(void *, const Point *))(0xcff4a0u + delta))(control, &position);
+}
+
+DRAW_CODE static void draw_icons(uint32_t delta, DrawCard *card, unsigned ident,
+                                 unsigned previous, unsigned step) {
+    if (card->shown == ident && card->step == step) return;
+    boss_visible(card->icon, 0, delta);
+    boss_visible(card->previous, 0, delta);
+    card->icon = draw_variant(delta, card->reel, ident, 0);
+    card->previous = previous == ident ? 0 : draw_variant(delta, card->reel, previous, 0);
+    card->shown = ident;
+    card->step = step;
+    boss_visible(card->icon, 1, delta);
+    boss_visible(card->previous, 1, delta);
+}
+
+DRAW_CODE static void draw_card(uint32_t delta, SenseDraw *draw, unsigned index,
+                                unsigned age, unsigned intro) {
+    DrawCard *card = &draw->cards[index];
+    if (!card->reel) return;
+    unsigned id = draw->ids[index];
+    unsigned stop = intro ? 950u + 285u*index : 1670u + 365u*index;
+    if (index >= 3) {
+        if (age < stop) return;
+        if (!card->shown) {
+            draw_icons(delta, card, id, 0, UINT32_MAX);
+            boss_visible(draw->passive_title, 1, delta);
+            boss_visible(card->control, 1, delta);
+        }
+        unsigned settle = age - stop;
+        if (settle <= 220u || card->step == UINT32_MAX) {
+            draw_set_opacity(delta, card->opacity, settle >= 220u ? 1.f : (float)settle/220.f);
+            if (settle >= 220u) card->step = 0;
+        }
+        return;
+    }
+    if (age >= stop) {
+        if (card->step != UINT32_MAX) {
+            draw_icons(delta, card, id, 0, UINT32_MAX);
+            draw_set_icon_y(delta, card->icon, 12.f);
+            card->fact = draw_variant(delta, card->control, id, 1);
+            boss_visible(card->fact, 1, delta);
+        }
+        return;
+    }
+
+    // Reserve the last reel cell for the server's result. It moves to the
+    // same center position used by the settled card.
+    static const uint8_t previews[] = {44, 75, 43, 62, 21, 67, 25, 74, 46, 37, 24};
+    float remaining = 1.f - (float)age/(float)stop;
+    float travel = 13.f*(1.f-remaining*remaining);
+    unsigned step = travel >= 12.f ? 12u : (unsigned)travel;
+    unsigned n = (draw->generation + 3u*index + 5u*step) % sizeof(previews);
+    unsigned previous = (n+sizeof(previews)-5u)%sizeof(previews);
+    unsigned preview = previews[n] == id ? previews[(n+1u)%sizeof(previews)] : previews[n];
+    unsigned old = previews[previous] == id ? previews[(previous+1u)%sizeof(previews)] : previews[previous];
+    draw_icons(delta, card, step == 12u ? id : preview, step ? old : 0, step);
+    float y = (1.f - (travel - (float)step))*78.f;
+    draw_set_icon_y(delta, card->icon, 12.f + y);
+    draw_set_icon_y(delta, card->previous, y - 66.f);
+}
+
+DRAW_CODE static void sense_draw_hud(uint32_t delta, Sandbox *s, uint32_t now) {
+    SenseDraw *draw = &s->draw;
+    if (!draw->control) return;
+    unsigned alive = s->token && draw->token == s->token && draw->generation;
+    int32_t left = (int32_t)(draw->deadline - now);
+    if (!alive || left <= 0 || (draw->closing && now - draw->fade_started >= 190u)) {
+        if (draw->visible) boss_visible(draw->control, 0, delta);
+        draw->visible = 0;
+        return;
+    }
+    unsigned intro = !!(draw->generation & DRAW_INTRO);
+    if (draw->pending) {
+        draw->pending = 0;
+        draw->seconds = UINT32_MAX;
+        boss_visible(draw->count, !intro, delta);
+        boss_visible(draw->passive_title, 0, delta);
+        for (unsigned i = 0; i < 5; ++i) {
+            DrawCard *card = &draw->cards[i];
+            boss_visible(card->icon, 0, delta);
+            boss_visible(card->previous, 0, delta);
+            boss_visible(card->fact, 0, delta);
+            card->icon = card->previous = card->fact = 0;
+            card->shown = card->step = 0;
+            boss_visible(card->control, i < 3, delta);
+        }
+    }
+
+    uint32_t age = now - draw->started;
+    float in = age < 300u ? 1.f - (float)age/300.f : 0.f;
+    float out = left < 220 ? (float)left/220.f : 1.f;
+    if (draw->closing) {
+        float closing = 1.f - (float)(now - draw->fade_started)/190.f;
+        if (closing < out) out = closing;
+    }
+    draw_set_opacity(delta, draw->opacity, (1.f - in*in*in)*out*out);
+    if (!draw->visible) {
+        boss_visible(draw->control, 1, delta);
+        draw->visible = 1;
+    }
+    unsigned seconds = ((unsigned)left + 999u) / 1000u;
+    if (!intro && seconds != draw->seconds) {
+        vote_number(delta, draw->timer, seconds, 1);
+        draw->seconds = seconds;
+    }
+    for (unsigned i = 0; i < 5; ++i) draw_card(delta, draw, i, age, intro);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void lobby_vote_hud(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t now) {
+    LobbyVote *vote = &s->vote;
+    void *screen = s->battle_controls_root;
+    if (screen != vote->equipment_root) {
+        vote->equipment_root = screen;
+        vote->equipment_retry = 0;
+        vote->equipment_opacity[0] = vote->equipment_opacity[1] = 0;
+        vote->hidden = 2;
+    }
+    if (screen && vote->active && (!vote->equipment_opacity[0] || !vote->equipment_opacity[1])
+            && (int32_t)(now - vote->equipment_retry) >= 0) {
+        vote->equipment_retry = now + 250;
+        vote->equipment_opacity[0] = hud_opacity(delta, find_control(screen, "**/Ammo", delta));
+        vote->equipment_opacity[1] = hud_opacity(delta, find_control(screen, "**/ConsumablesPanel", delta));
+        vote->hidden = 2;
+    }
+    if (screen && vote->hidden != vote->active) {
+        for (unsigned i = 0; i < 2; i++)
+            if (vote->equipment_opacity[i])
+                ((void (THISCALL *)(void *, float))(0x102ab30u + delta))(vote->equipment_opacity[i],
+                                                                        vote->active ? 0.f : 1.f);
+        vote->hidden = vote->active;
+    }
+    if (!vote->control || (!vote->active && !vote->visible)) return;
+    if (vote->active != vote->visible) {
+        boss_visible(vote->control, vote->active, delta);
+        vote->visible = vote->active;
+    }
+    if (!vote->active) return;
+    int32_t left = (int32_t)(vote->deadline - now);
+    unsigned seconds = left > 0 ? ((unsigned)left + 999u) / 1000u : 0;
+    if (seconds != vote->seconds) {
+        vote_number(delta, vote->timer, seconds, 1);
+        vote->seconds = seconds;
+    }
+    Rect bounds;
+    ((Rect *(THISCALL *)(void *, Rect *))(0xcdf810u + delta))(vote->control, &bounds);
+    for (unsigned i = 0; i < 3; i++) {
+        VotePad *pad = &vote->pads[i];
+        if (!pad->control) continue;
+        if (vote->previous_selection != vote->selected) {
+            boss_visible(pad->winner, vote->selected == i + 1, delta);
+            boss_visible(pad->caption, vote->selected != i + 1, delta);
+        }
+        unsigned id = pad->choice & 0xffu;
+        if ((pad->shown & 0xffu) != id) {
+            boss_visible(pad->map, 0, delta);
+            char path[7] = "Map";
+            unsigned pos = 3;
+            if (id >= 100) path[pos++] = '0' + id / 100;
+            if (id >= 10) path[pos++] = '0' + id / 10 % 10;
+            path[pos] = '0' + id % 10;
+            pad->map = find_control(pad->control, path, delta);
+            boss_visible(pad->map, 1, delta);
+        }
+        if (pad->shown != pad->choice) vote_number(delta, pad->count, pad->choice >> 16, 0);
+        pad->shown = pad->choice;
+        Point screen;
+        Vector anchor = {(float)((int)i - 1) * 24.f, 35.f, 5.f};
+        float depth = camera ? temporal_project(delta, camera, anchor, &screen, 260.f) : 0.f;
+        unsigned visible = !!depth && !!pad->map;
+        if (visible) {
+            typedef void (THISCALL *SetPoint)(void *, const Point *);
+            screen = (Point){screen.x * bounds.width, screen.y * bounds.height};
+            ((SetPoint)(0xcff4a0u + delta))(pad->control, &screen);
+            float scale = 48.f / depth;
+            if (scale > 1.18f) scale = 1.18f;
+            if (scale < .46f) scale = .46f;
+            Point size = {scale, scale};
+            ((SetPoint)(0xcff760u + delta))(pad->control, &size);
+        }
+        if (visible != pad->visible) {
+            boss_visible(pad->control, visible, delta);
+            pad->visible = visible;
+        }
+    }
+    vote->previous_selection = vote->selected;
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -2084,6 +2710,13 @@ void THISCALL sandbox_draw(void *scene) {
     if (camera && s->peer_started) temporal_clock(delta, s, camera, now);
     supplier_pulses(delta, s, camera, now);
     supplier_team_hud(delta, s, camera, now);
+    if (camera) {
+        sense_attachment_draw(delta, s, now);
+        sense_vfx_frame(delta, s, now);
+    }
+    sense_audio_frame(delta, s, now);
+    lobby_vote_hud(delta, s, camera, now);
+    sense_draw_hud(delta, s, now);
     draw(scene);
     if (missile_view) swap_pose(camera, previous);
 }
@@ -2106,10 +2739,11 @@ void THISCALL sandbox_boss_menu_open(void *menu, uint32_t action) {
     void *logic = context ? ((Get)FIELD(FIELD(context, 0), 0xa0))(context) : 0;
     void *avatar = logic && FIELD(logic, 0) == 0x03801fc4u + delta
                    ? ((Get)FIELD(FIELD(logic, 0), 4))(logic) : 0;
-    /* Preserve Exit to Hangar in local battles that use stock PvP modes. */
+    /* Restore the stock Leave button for local modes, including Training
+     * (Proving Ground and the voting lobby) and virtual (Sense FFA). */
     if (avatar) {
         uint8_t mode = *(const uint8_t *)((uintptr_t)avatar + 0xd9);
-        if (mode == 1 || mode == 8 || mode == 23 || mode == 27 || mode == 42)
+        if (mode == 1 || mode == 2 || mode == 8 || mode == 21 || mode == 23 || mode == 27 || mode == 42)
             ((ShowExit)(0x01df6db0u + delta))(menu);
     }
     boss_respawn_menu(menu, delta);
@@ -2173,6 +2807,8 @@ static const char *room_parse_options(const NativeString *value, RoomOptions *se
             if (room_prefix(text + 6, "big_boss]")) mode = 4;
             if (room_prefix(text + 6, "mad_games]")) mode = 5;
             if (room_prefix(text + 6, "uprising]")) mode = 6;
+            if (room_prefix(text + 6, "sense_leakage]")) mode = 7;
+            if (room_prefix(text + 6, "sense_watch]")) mode = 8;
         } else if (room_prefix(text, "[lives ")) {
             lives = room_prefix(text + 7, "unlimited]");
         } else if (room_prefix(text, "[ammo ")) {
@@ -2359,22 +2995,31 @@ BOSS_UI static void boss_visible(void *control, uint32_t visible, uint32_t delta
 }
 
 __attribute__((section(".late_sandbox"), noinline))
-static void range_ability_message(uint32_t delta, const uint32_t *words) {
+static void range_ability_message(uint32_t delta, const uint32_t *words, uint32_t ident) {
     Sandbox *s = state(delta, 0);
-    unsigned slot = words[3] & 127u;
+    unsigned slot = words[3] & 63u;
+    unsigned independent = words[3] & 64u;
+    unsigned passive = words[3] & 128u;
     unsigned status = (words[3] >> 8) & 255u;
     unsigned remaining = words[3] >> 16;
     if (!s || s->thread != thread_id() || !words[2] || slot > 4 || status > (slot == 4 ? 5u : 3u)) return;
-    if (s->token && s->token != words[2]) return;
+    if ((independent && slot >= (passive ? 2u : 3u)) || (s->token && s->token != words[2])) return;
     s->ability_token = words[2];
     if (slot == 4) {
         s->supply_level = status;
         return;
     }
+    if (slot < 3) {
+        if (!independent) s->abilities[slot + (passive ? 0 : 4)].state = 0;
+        if (passive) slot += 4;
+    }
     AbilitySlot *item = &s->abilities[slot];
+    uint32_t now = clock_ms(delta);
+    item->ident = ident;
     item->state = status;
-    item->ends = clock_ms(delta) + 1000u * remaining;
+    item->ends = now + 1000u * remaining;
     item->shown = UINT32_MAX;
+    if (s->temporal_end) range_ability_hud(delta, s, now);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -2400,14 +3045,66 @@ static void supplier_hud(uint32_t delta, Sandbox *s, unsigned level) {
     s->supply_displayed = level;
 }
 
+BOSS_UI static void target_text(uint32_t delta, void *label, const char *text, int localize);
+
+/* Compact HUD captions use the same keyboard element IDs as the native settings page. */
+BOSS_UI static void append_key_text(NativeString *out, const char *part) {
+    while (*part && out->size < sizeof(out->text) - 1) out->text[out->size++] = *part++;
+}
+
+BOSS_UI static void ability_key_caption(NativeString *out, KeyBinding key) {
+    if (key.device != 0x400 || !key.key) return;
+    if (key.modifiers & 5) append_key_text(out, "Alt+");
+    if (key.modifiers & 10) append_key_text(out, "Ctrl+");
+    unsigned code = key.key;
+    if (code <= 25) {
+        const char *label = "Esc\0Back\0Tab\0Enter\0Space\0Shift\0Ctrl\0Alt\0Cmd\0Cmd\0Menu\0Pause\0Caps\0Num\0Scroll\0PgUp\0PgDn\0Home\0End\0Ins\0Del\0Left\0Up\0Right\0Down";
+        for (unsigned i = 1; i < code; ++i) while (*label++) {}
+        append_key_text(out, label);
+    } else if (code <= 72) {
+        static const char keys[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`-=\\[];',./";
+        out->text[out->size++] = keys[code - 26];
+    } else if (code <= 87) {
+        append_key_text(out, "Num");
+        out->text[out->size++] = "0123456789*/+-."[code - 73];
+    } else {
+        const char *key_name = 0;
+        if (code >= 88 && code <= 99) { append_key_text(out, "F"); code -= 87; }
+        else if (code >= 108 && code <= 114) { append_key_text(out, "F"); code -= 95; }
+        else if (code == 103) key_name = "NumEnter";
+        else if (code == 104) key_name = "PrtSc";
+        else if (code == 105) key_name = "Shift";
+        else if (code == 106) key_name = "Ctrl";
+        else if (code == 107) key_name = "Alt";
+        else append_key_text(out, "K");
+        if (key_name) { append_key_text(out, key_name); return; }
+        if (code >= 100) out->text[out->size++] = '0' + code / 100;
+        if (code >= 10) out->text[out->size++] = '0' + (code / 10) % 10;
+        out->text[out->size++] = '0' + code % 10;
+    }
+}
+
+BOSS_UI static void sense_objective(uint32_t delta, Sandbox *s) {
+    void *mission = s->battle_layer ? find_control((void *)s->battle_layer,
+                                "BeforeBattleCountdown/CombatMission", delta) : 0;
+    if (!mission && s->battle_controls_root) mission = find_control(s->battle_controls_root,
+                                "BattleHUD/HUDLayer/BeforeBattleCountdown/CombatMission", delta);
+    target_text(delta, mission, "Local/Sense/Objective", 1);
+}
+
 __attribute__((section(".late_sandbox"), noinline))
 static void range_ability_hud(uint32_t delta, Sandbox *s, uint32_t now) {
     typedef void (THISCALL *SetText)(void *, const NativeString *);
     SetText set_text = (SetText)(0xb8e900u + delta);
     unsigned active = s->token && s->ability_token == s->token;
+    if (s->sense_objective_end && (int32_t)(s->sense_objective_end - now) > 0 && s->battle_controls_root
+            && (!s->sense_objective_tick || now - s->sense_objective_tick >= 200)) {
+        s->sense_objective_tick = now;
+        sense_objective(delta, s);
+    }
     supplier_hud(delta, s, active ? s->supply_level : 0);
     if (!s->abilities[0].row) return;
-    for (unsigned slot = 0; slot < 4; slot++) {
+    for (unsigned slot = 0; slot < 7; slot++) {
         AbilitySlot *item = &s->abilities[slot];
         unsigned status = active ? item->state : 0;
         int32_t duration = item->ends-now;
@@ -2416,6 +3113,22 @@ static void range_ability_hud(uint32_t delta, Sandbox *s, uint32_t now) {
         if (item->shown == update) continue;
         item->shown = update;
         boss_visible(item->row, !!status, delta);
+        if (slot != 3) {
+            boss_visible(item->assigned_icon, 0, delta);
+            item->assigned_icon = 0;
+            if (status && item->ident) {
+                char path[11] = "Ability";
+                unsigned id = item->ident, pos = 7;
+                if (id >= 100) path[pos++] = '0' + id / 100;
+                if (id >= 10) path[pos++] = '0' + id / 10 % 10;
+                path[pos] = '0' + id % 10;
+                item->assigned_icon = find_control(item->row, path, delta);
+                boss_visible(item->assigned_icon, 1, delta);
+            }
+            boss_visible(item->icon, !item->assigned_icon, delta);
+            boss_visible(item->ready_frame, status == 1, delta);
+            boss_visible(item->busy_frame, status > 1, delta);
+        }
         boss_visible(item->dim, status == 3, delta);
         if (item->time) {
             NativeString text = {{0}, 0, 15};
@@ -2430,8 +3143,7 @@ static void range_ability_hud(uint32_t delta, Sandbox *s, uint32_t now) {
             unsigned action = slot ? ABILITY_TWO_ACTION + slot - 1 : ABILITY_ONE_ACTION;
             KeyBinding key = layout ? get_binding(delta, layout, action) : (KeyBinding){0};
             NativeString text = {{0}, 0, 15};
-            if (key.device == 0x400 && !key.modifiers && key.key >= 26 && key.key <= 35)
-                text.text[text.size++] = '0' + key.key-26u;
+            ability_key_caption(&text, key);
             set_text(item->key, &text);
         }
     }
@@ -2444,7 +3156,8 @@ static void send_range_abilities(uint32_t delta, Sandbox *s, uint32_t changes, u
     for (unsigned slot = 0; slot < 3; slot++) {
         unsigned mask = 1u << slot;
         if (!(s->pending_abilities & mask)) continue;
-        if (s->abilities[slot].state != 1) {
+        if (s->abilities[slot].state != 1
+                && !(s->sense_item_own && s->abilities[slot].ident == s->sense_item_own)) {
             s->pending_abilities &= ~mask;
             continue;
         }
@@ -3014,6 +3727,27 @@ BOSS_UI static void temporal_roster(uint32_t delta, Sandbox *s, uint32_t entity)
 BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root) {
     if (s->battle_controls_root == root) return;
     s->battle_controls_root = root;
+    sense_draw_bind(delta, &s->draw, root);
+    s->vote.control = find_control(root, "SolSenseVote", delta);
+    s->vote.timer = s->vote.control ? find_control(s->vote.control, "Instruction/Timer", delta) : 0;
+    s->vote.seconds = (unsigned)-1;
+    s->vote.previous_selection = (unsigned)-1;
+    s->vote.visible = 0;
+    boss_visible(s->vote.control, 0, delta);
+    for (unsigned i = 0; i < 3; i++) {
+        VotePad *pad = &s->vote.pads[i];
+        char path[] = "Pad0";
+        path[3] += i;
+        pad->control = s->vote.control ? find_control(s->vote.control, path, delta) : 0;
+        pad->count = pad->control ? find_control(pad->control, "Count", delta) : 0;
+        pad->caption = pad->control ? find_control(pad->control, "Caption", delta) : 0;
+        pad->winner = pad->control ? find_control(pad->control, "Winner", delta) : 0;
+        pad->map = 0;
+        pad->shown = (unsigned)-1;
+        pad->visible = 0;
+        boss_visible(pad->control, 0, delta);
+    }
+    s->sense_objective_tick = 0;
     s->supply_badge = find_control(root, "SolSupplierBadge", delta);
     s->supply_badge_level = s->supply_badge ? find_control(s->supply_badge, "Level", delta) : 0;
     s->supply_displayed = 0;
@@ -3030,24 +3764,21 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
         name[6] += i % 10;
         SupplyPulse *pulse = &s->supply_pulses[i];
         pulse->control = pulses ? find_control(pulses, name, delta) : 0;
-        pulse->opacity = 0;
-        if (pulse->control) {
-            const char *type = "UIOpacityComponent";
-            NativeString component_name = {{0}, 18, 18};
-            __builtin_memcpy(component_name.text, &type, sizeof(type));
-            typedef void *(THISCALL *Component)(void *, const NativeString *, uint32_t);
-            void *opacity = ((Component)(0xce0530u + delta))(pulse->control, &component_name, 0);
-            if (opacity && FIELD(opacity, 0) == 0x3781ee4u+delta) pulse->opacity = opacity;
-        }
+        pulse->opacity = hud_opacity(delta, pulse->control);
     }
     void *abilities = find_control(root, "SolRangeAbilities", delta);
-    for (unsigned slot = 0; slot < 4; slot++) {
+    void *passives = find_control(root, "SolSensePassives", delta);
+    for (unsigned slot = 0; slot < 7; slot++) {
         char name[] = "Slot0";
-        name[4] += slot;
+        name[4] += slot < 4 ? slot : slot - 4;
+        void *panel = slot < 4 ? abilities : passives;
         AbilitySlot *item = &s->abilities[slot];
-        item->row = abilities ? find_control(abilities, name, delta) : 0;
+        item->row = panel ? find_control(panel, name, delta) : 0;
+        item->assigned_icon = 0;
         item->time = item->row ? find_control(item->row, "Time", delta) : 0;
         item->dim = item->row ? find_control(item->row, "Dim", delta) : 0;
+        item->ready_frame = item->row ? find_control(item->row, "ReadyFrame", delta) : 0;
+        item->busy_frame = item->row ? find_control(item->row, "BusyFrame", delta) : 0;
         item->key = item->row ? find_control(item->row, "Key", delta) : 0;
         item->icon = item->row ? find_control(item->row, "Icon", delta) : 0;
         item->shown = UINT32_MAX;
@@ -3072,12 +3803,7 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
     if (s->peer_clock) {
         s->peer_hand = find_control(s->peer_clock, "Hand", delta);
         s->peer_hour = find_control(s->peer_clock, "Hour", delta);
-        const char *type = "UIOpacityComponent";
-        NativeString component_name = {{0}, 18, 18};
-        __builtin_memcpy(component_name.text, &type, sizeof(type));
-        typedef void *(THISCALL *Component)(void *, const NativeString *, uint32_t);
-        void *opacity = ((Component)(0xce0530u + delta))(s->peer_clock, &component_name, 0);
-        if (opacity && FIELD(opacity, 0) == 0x3781ee4u+delta) s->peer_opacity = opacity;
+        s->peer_opacity = hud_opacity(delta, s->peer_clock);
         boss_visible(s->peer_clock, 0, delta);
     }
     __builtin_memset(s->team_panels, 0, sizeof(s->team_panels));
@@ -3989,22 +4715,45 @@ __asm__(
 );
 
 
-/* Stock healing uses one per-vehicle list of particle nodes. Preparing the
- * orange resource as a second entry uses the same scene and visibility
- * lifecycle, while each source activates just its own node. */
+/* Lightning (3, 4) and Laser (5) have separate prototype loaders.
+ * Sense can use them outside the events that normally load them. */
 __attribute__((section(".late_sandbox"), noinline))
-static void start_boss_aura(void *logic, unsigned index) {
-    typedef void (THISCALL *StopEffects)(void *, int, int);
+void THISCALL sandbox_prepare_tracer_effects(void *system) {
+    typedef void (THISCALL *Prepare)(void *);
+    typedef void (THISCALL *PrepareOne)(void *, unsigned);
+    uint32_t delta = sandbox_delta();
+    ((Prepare)(0x1322150u + delta))(system);
+    ((PrepareOne)(0x1321d80u + delta))(system, 3);
+    ((PrepareOne)(0x1321d80u + delta))(system, 4);
+    ((PrepareOne)(0x1321d80u + delta))(system, 5);
+}
+
+__asm__(
+    ".pushsection .sense_effects,\"ax\"\n"
+    ".globl sandbox_optional_tracer_particle\n"
+    "sandbox_optional_tracer_particle:\n"
+    /* A missing visual prototype must not abort a native impact. */
+    "movl 0xc(%edi), %ecx\n"
+    "testl %ecx, %ecx\n"
+    "jz 0x1324041\n"
+    "pushl $0\n"
+    "jmp 0x1324029\n"
+    ".popsection\n"
+);
+
+/* Both auras use the native 0x1c attachment list. Each modifier owns one
+ * particle and its attached Wwise events for the lifetime of the aura. */
+__attribute__((section(".late_sandbox"), noinline))
+static void set_boss_aura(void *logic, unsigned index, int active) {
     typedef void **(THISCALL *EffectList)(void *, const int *);
     typedef void *(THISCALL *Component)(void *, uint32_t, int);
     typedef uint8_t (THISCALL *IsReady)(void *);
-    typedef void (*StartEffect)(void *, int);
+    typedef void (*EffectAction)(void *, int);
     uint32_t delta = sandbox_delta();
     void *vehicle = (void *)FIELD(logic, 0x74);
     if (!vehicle)
         return;
     int category = 0x1c;
-    ((StopEffects)(0x7c4140u + delta))(vehicle, category, 1);
     void *manager = (void *)FIELD(vehicle, 0x1b8);
     if (!manager)
         return;
@@ -4013,17 +4762,190 @@ static void start_boss_aura(void *logic, unsigned index) {
     if (!begin || end - begin < (int)(3 * (index + 1)))
         return;
     void *node = (void *)begin[3 * index];
+    ((EffectAction)(0x6ed0c0u + delta))(node, 1);
+    if (!active)
+        return;
     void *component = ((Component)(0xd55cb0u + delta))(node, FIELD(delta, 0x4671f6c), 0);
     if (component && ((IsReady)(0xe16d10u + delta))(component))
-        ((StartEffect)(0x6ecf30u + delta))(node, 0);
+        ((EffectAction)(0x6ecf30u + delta))(node, 0);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
 void THISCALL sandbox_start_healing_aura(void *logic) {
-    start_boss_aura(logic, 0);
+    set_boss_aura(logic, 0, 1);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
 void THISCALL sandbox_start_supply_aura(void *logic) {
-    start_boss_aura(logic, 1);
+    set_boss_aura(logic, 1, 1);
 }
+
+__attribute__((section(".late_sandbox"), noinline))
+void THISCALL sandbox_stop_healing_aura(void *logic) {
+    set_boss_aura(logic, 0, 0);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+void THISCALL sandbox_stop_supply_aura(void *logic) {
+    set_boss_aura(logic, 1, 0);
+}
+
+
+static inline uint32_t sense_sound_name(uint32_t delta, void *sound) {
+    const uint32_t wwise_vtable = 0x39925d4u + delta;
+    if (!sound)
+        return 0;
+    if (FIELD(sound, 0) == 0x3992774u + delta) {
+        /* Hybrid events retain separate Wwise and FMOD children. */
+        void *child = (void *)FIELD(sound, 0x24);
+        sound = child && FIELD(child, 0) == wwise_vtable ? child : (void *)FIELD(sound, 0x28);
+    }
+    return sound && FIELD(sound, 0) == wwise_vtable ? FIELD(sound, 0x34) : 0;
+}
+
+/* The stock boost handlers reuse the first entry in the vehicle sound
+ * component. Sense can roll both boosts, so bind one event per cue and
+ * start or stop that event without changing the other boost's sound. */
+__attribute__((section(".sense_effects"), noinline))
+static void sense_boost_effect(uint32_t delta, void *model, void *sound_template,
+        unsigned category, int active) {
+    typedef void (THISCALL *Particles)(void *, unsigned, int);
+    typedef void *(THISCALL *Component)(void *, uint32_t, int);
+    typedef void *(THISCALL *SoundFactory)(void *, const void *, const void *);
+    typedef void (THISCALL *AddSound)(void *, void *, unsigned, const void *);
+    typedef void (THISCALL *Trigger)(void *);
+    typedef void (THISCALL *Stop)(void *, int);
+    ((Particles)((active ? 0x7c3d40u : 0x7c4140u) + delta))(model, category, 0);
+    uint32_t sound_name = sense_sound_name(delta, sound_template);
+    if (!sound_name)
+        return;
+    void *sound_component = ((Component)((active ? 0xd5a1f0u : 0xd55cb0u) + delta))(
+        model, FIELD(delta, 0x4674e24u), 0);
+    if (!sound_component)
+        return;
+    const uint32_t *begin = (const uint32_t *)FIELD(sound_component, 0x10);
+    const uint32_t *end = (const uint32_t *)FIELD(sound_component, 0x14);
+    for (const uint32_t *entry = begin; entry && entry < end; entry += 6) {
+        void *sound = (void *)entry[1];
+        if (sense_sound_name(delta, sound) != sound_name)
+            continue;
+        uint32_t sound_vtable = FIELD(sound, 0);
+        if (active)
+            ((Trigger)FIELD(sound_vtable, 0x14))(sound);
+        else
+            ((Stop)FIELD(sound_vtable, 0x18))(sound, 0);
+        return;
+    }
+    if (!active)
+        return;
+    void *factory = (void *)FIELD(delta, 0x4674db4u);
+    if (!factory)
+        return;
+    const void *name = (void *)((category == 16 ? 0x46ef504u : 0x46ef4c0u) + delta);
+    void *sound = ((SoundFactory)FIELD(FIELD(factory, 0), 0x0c))(
+        factory, name, (const void *)(0x4671bacu + delta));
+    if (!sound)
+        return;
+    if (sense_sound_name(delta, sound) == sound_name) {
+        ((AddSound)(0xd34a60u + delta))(sound_component, sound, FIELD(delta, 0x376224cu),
+                                      (const void *)(0x413b158u + delta));
+        ((Trigger)FIELD(FIELD(sound, 0), 0x14))(sound);
+    }
+    ((Trigger)(0x93e4c0u + delta))(sound);
+}
+
+/* These stock handlers expose separate start and stop methods. The short
+ * effect event carries Sense's explicit edge and is also recorded in replays. */
+__attribute__((section(".sense_effects"), noinline))
+void THISCALL sense_timed_equipment_effect(void *handler, const uint32_t *entity,
+        const uint32_t *compact_id, const int32_t *argument) {
+    typedef void *(THISCALL *Repository)(void *);
+    typedef void *(THISCALL *FindVehicle)(void *, uint32_t);
+    typedef void (THISCALL *Effect)(void *, void *);
+    if (*argument == 2 || *argument == 3) {
+        uint32_t delta = sandbox_delta();
+        Sandbox *s = state(delta, 0);
+        /* Fake Death and Sacrifice capture the battle context. Boost
+         * handlers capture audio, so use AvatarGameLogic's battle context
+         * at +0x1f8, as the stock lookup at 0x18428db does. */
+        int captures_avatar = *compact_id == 0x26fbu || *compact_id == 0x16fbu;
+        void *context = captures_avatar ? (void *)FIELD(handler, 4)
+                                        : (s && s->avatar ? (void *)FIELD(s->avatar, 0x1f8) : 0);
+        if (!context)
+            return;
+        void *repository = ((Repository)FIELD(FIELD(context, 0), 0x30))(context);
+        void *vehicle = repository ? ((FindVehicle)(0x1804100u + delta))(repository, *entity) : 0;
+        if (!vehicle || !FIELD(vehicle, 0x74))
+            return;
+        if (!captures_avatar) {
+            unsigned category = *compact_id == 0x15fbu ? 16 : 17;
+            sense_boost_effect(delta, (void *)FIELD(vehicle, 0x74), (void *)FIELD(handler, 4),
+                               category, *argument == 2);
+            return;
+        }
+        uintptr_t methods = FIELD(handler, 0);
+        ((Effect)FIELD(methods, 4 * (*argument - 2)))(handler, vehicle);
+    }
+}
+
+void THISCALL sense_sacrifice_effect(void *handler, const uint32_t *entity,
+        const uint32_t *compact_id, const int32_t *argument)
+        __attribute__((alias("sense_timed_equipment_effect")));
+
+/* ClientArena stores Avatar.gameMode at +0x158 (0x1d5072b, 0x1d46dfe).
+ * Sense announces virtual (21) with the arcade catalogue (1). Extend only
+ * that combination in the stock extra-effect registry. Its remaining mode
+ * consumers, including the match/results HUD, keep their original values. */
+__asm__(
+    ".pushsection .sense_effects,\"ax\"\n"
+    ".globl sense_lightning_effect\n"
+    "sense_lightning_effect:\n"
+    /* TracerManager normally accepts lightning only with the original
+     * event capability. Sense uses the same scene under virtual/arcade. */
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "je 0x1bb9490\n"
+    "1: leal 0x15c(%eax), %ecx\n"
+    "call 0x1d55a10\n"
+    "testb %al, %al\n"
+    "jz 0x1bb94bf\n"
+    "jmp 0x1bb9490\n"
+    ".popsection\n"
+);
+
+__asm__(
+    ".pushsection .sense_effects,\"ax\"\n"
+    ".globl sense_hell_effects\n"
+    "sense_hell_effects:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "je 0x1d64c11\n"
+    "1: cmpl $2, 0x194(%eax)\n"
+    "jmp 0x1d64c0b\n"
+
+    ".globl sense_lunar_effects\n"
+    "sense_lunar_effects:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "je 0x1d65c10\n"
+    "1: cmpl $3, 0x194(%eax)\n"
+    "jmp 0x1d65c0a\n"
+
+    ".globl sense_boss_effects\n"
+    "sense_boss_effects:\n"
+    "cmpl $21, 0x158(%eax)\n"
+    "jne 1f\n"
+    "cmpl $1, 0x194(%eax)\n"
+    "je 0x1d65d1d\n"
+    "1: pushl $0x0ae4f8d1\n"
+    "jmp 0x1d65ce9\n"
+    ".popsection\n"
+);
+
+#include "sense_item_input.inc"
+#include "sense_attachment.inc"
+#include "sense_vfx.inc"
+#include "sense_audio.inc"

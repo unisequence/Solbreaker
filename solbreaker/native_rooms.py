@@ -21,7 +21,7 @@ from .mercury import packed_blob
 from .training_config import PROVING_GROUND_ID
 from .roster import TEAMS
 from .bot_ai import DEFAULT_DIFFICULTY, DIFFICULTIES
-from .training_config import BATTLE_MODES, RoomBattleSettings
+from .training_config import SHARED_BATTLE_MODES, SENSE_MODE, RoomBattleSettings
 
 # ClientPrebattle::IsTrainingCreator (0x171cd40) checks the entire mask.
 OWNER_ROLE = 0x27e7f
@@ -91,7 +91,8 @@ def room_comment(room, *, include_rules=True):
     first, second = room.active_bot_counts if room.lineup.custom and not include_rules else room.bot_counts
     options = []
     if include_rules and room.battle_mode != 'encounter':
-        options.append(f'[mode {room.battle_mode}]')
+        mode = 'sense_watch' if room.battle_mode == SENSE_MODE and room.battle_settings.sense_autopilot else room.battle_mode
+        options.append(f'[mode {mode}]')
     if include_rules and room.battle_settings.unlimited_lives:
         options.append('[lives unlimited]')
     if include_rules and room.battle_settings.unlimited_ammo:
@@ -129,7 +130,11 @@ def room_options(description, previous=None):
         values.setdefault(key, match[1].lower())
         text = description = text[match.end():].lstrip()
     mode = values.get('mode', existing.battle_mode if existing else None)
-    if mode is not None and mode not in BATTLE_MODES:
+    watch = mode == 'sense_watch' or (
+        'mode' not in values and existing and existing.battle_settings.sense_autopilot)
+    if watch:
+        mode = SENSE_MODE
+    if mode is not None and mode not in SHARED_BATTLE_MODES:
         raise ValueError('Choose a supported room battle mode')
     lives = values.get('lives', 'unlimited' if existing and existing.battle_settings.unlimited_lives
                        else 'single')
@@ -162,7 +167,7 @@ def room_options(description, previous=None):
         raise ValueError('Choose easy, normal or hard bot difficulty')
     settings = RoomBattleSettings(unlimited_lives=lives == 'unlimited', minutes=minutes,
                                   unlimited_ammo=ammo == 'unlimited', large_teams=teams == '15',
-                                  bot_difficulty=difficulty)
+                                  bot_difficulty=difficulty, sense_autopilot=bool(watch))
     bot_prefix = BOT_PREFIX.match(text)
     if full_form and bot_prefix and text[bot_prefix.end():].lstrip().startswith('[notes]'):
         description = text[bot_prefix.end():].lstrip().removeprefix('[notes]').removeprefix(' ')

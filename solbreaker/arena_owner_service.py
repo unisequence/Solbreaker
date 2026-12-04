@@ -51,6 +51,7 @@ class OwnerBattle:
     close_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     recon_tasks: dict = field(default_factory=dict)
     training_requests: set = field(default_factory=set)
+    sense_joins: dict = field(default_factory=dict)
 
 
 class ArenaOwnerService:
@@ -95,7 +96,8 @@ class ArenaOwnerService:
             bot_roster=arena.bot_roster, bot_scene_settings=arena.bot_scene_settings,
             custom_bot_slots=arena.custom_bot_slots,
             prebattle_seconds=arena.prebattle_seconds,
-            sandbox_enabled=arena.sandbox_enabled,
+            sandbox_enabled=(getattr(self.endpoint.server, 'sandbox', False)
+                             if getattr(arena, 'sense_match', None) else arena.sandbox_enabled),
             scenario_editor_accounts=(tuple(sorted(arena.scenario_editor_accounts))
                                       if arena.sandbox_enabled else None),
             room_mode=arena.room_mode, room_settings=arena.room_settings,
@@ -248,16 +250,23 @@ class ArenaOwnerService:
                     or any(state[key]!=getattr(arena,key) for key in headers)
                     or tuple(row[0] for row in state['players'])!=tuple(sorted(arena.players))
                     or tuple(row[0] for row in state['vehicles'])!=(arena.players[account].vehicle_id,)
-                    or type(flags) is not tuple
-                    or any(type(row) is not tuple or len(row)!=2 for row in flags)
-                    or tuple(row[0] for row in flags)!=tuple(sorted(arena.vehicles))
-                    or any(type(row[1]) is not int or not 0<=row[1]<=15 for row in flags)
-                    or dict(flags)[arena.players[account].vehicle_id]!=state['vehicles'][0][5]):
+                    or type(flags) is not tuple or len(flags) != len(arena.vehicles)):
                 raise OwnerError('invalid compact arena observation')
+            own_entity = arena.players[account].vehicle_id
+            own_flags = state['vehicles'][0][5]
+            for entity, row in zip(sorted(arena.vehicles), flags, strict=True):
+                if (type(row) is not tuple or len(row) != 2 or entity != row[0]
+                        or type(row[1]) is not int or not 0 <= row[1] <= 15
+                        or entity == own_entity and row[1] != own_flags):
+                    raise OwnerError('invalid compact arena observation')
         for name in ('epoch', 'started', 'simulation_time', 'accumulator',
                      'dropped_time', 'finished_at', 'finish_reason', 'winner'):
             setattr(arena, name, state[name])
         arena.prebattle_end = state.get('prebattle_end', 0.)
+        for entity, kills, generation in state.get('sense_scores', ()):
+            arena.vehicles[entity].kills, arena.vehicles[entity].generation = kills, generation
+        if 'sense_votes' in state:
+            arena.owner_vote_positions = tuple(state['sense_votes'])
         arena.step_count = state['step']
         arena.owner_motion_tick = state['motion_tick']
         previous_worker_state = getattr(arena, 'owner_simulation', {}).get('worker_state')
@@ -318,6 +327,9 @@ class ArenaOwnerService:
     def _settlement_dir(self):
         return self.endpoint.server.lab / 'private' / 'owner-settlements'
 
+    def settlement_pending(self, arena_id):
+        return arena_id in self._pending_settlements
+
     def recover_settlements(self):
         for path in sorted(self._settlement_dir.glob('*.json')):
             try:
@@ -368,6 +380,13 @@ class ArenaOwnerService:
                       simulation_steps=arena.step_count, dropped_seconds=arena.dropped_time)
 
     def _on_result(self, job, command, result):
+        if command.op == 'sense_join':
+            account, scene = job.sense_joins.pop(command.account_id)
+            state = pickle.loads(result.state)
+            if 'training_error' not in state:
+                entity = dict(state['sense_members'])[command.account_id]
+                job.arena.add_sense_player(account, scene, entity_id=entity)
+                job.arena.drain_events()
         if command.op != 'motion_light':
             self._observe(job, result)
         arena = job.arena
@@ -449,6 +468,29 @@ class ArenaOwnerService:
             raise OwnerError('arena owner is unavailable')
         return job.transport.submit_client(
             addr, client, Command('leave', time.monotonic(), client.account_id))
+
+    async def sense_join(self, arena, account, definition, scene, *, entity_id=None):
+        from .arena_owner_game import SenseJoin
+        from .bot_roster import BOT_SCENE_FIELDS
+        job = self.jobs.get(arena.result_id)
+        if job is None or job.transport is None or job.closing:
+            raise OwnerError('Sense arena is unavailable')
+        aid = account['id']
+        if aid in job.sense_joins or aid in arena.players and arena.players[aid].attached:
+            raise CommandRejected('Account already seated')
+        settings = {name: getattr(scene, name, None) for name in BOT_SCENE_FIELDS}
+        recipe = SenseJoin(account, definition, settings, entity_id)
+        job.sense_joins[aid] = account, scene
+        try:
+            command = Command('sense_join', time.monotonic(), aid, pickle.dumps(recipe, protocol=5))
+            reply = await asyncio.shield(job.transport.submit_nowait(command))
+        except (CommandRejected, OwnerError, ValueError):
+            job.sense_joins.pop(aid, None)
+            raise
+        state = pickle.loads(reply.state)
+        if error := state.get('training_error'):
+            raise CommandRejected(error)
+        return arena.players[aid].vehicle_id
 
     def training_park(self, addr, client, arena):
         self._training_request(addr, client, arena)
@@ -549,7 +591,7 @@ class ArenaOwnerService:
     def stop_control(self, arena, account_id):
         job = self.jobs.get(arena.result_id)
         if job is not None and job.transport is not None and not job.closing:
-            if getattr(arena, 'time_stop_enabled', False):
+            if getattr(arena, 'time_stop_enabled', False) or getattr(arena, 'sense_match', None):
                 return job.transport.submit_nowait(Command('time_stop_cancel', time.monotonic(), account_id))
             return job.transport.submit_nowait(
                 Command('control', time.monotonic(), account_id, b'\0\0'))

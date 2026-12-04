@@ -52,6 +52,7 @@ TOXIC_STARE_MODIFIER = 175
 REVENGE_DAMAGE = 1.20
 REVENGE_DURATION = 30.
 ACTIVE_SPECS = (HIGH_OCTANE, ACCELERATOR, CHAMELEON, DISCHARGE, IRRADIATOR, REFLECTOR)
+SENSE_BOOST_FX = (HIGH_OCTANE, ACCELERATOR)
 DASH_VELOCITY_BOOST = 50. / ACCELERATOR.duration
 DASH_RAM_DAMAGE_FACTOR = .15
 RAM_BLAST_MIN_CLOSING_SPEED = 32.  # metres per second along the contact normal
@@ -106,6 +107,7 @@ class Irradiated:
     team: int
     start: float
     end: float
+    source: int | None = None
 
 
 def irradiation_effects(mark):
@@ -166,9 +168,28 @@ def install_ability(vehicle, vehicle_class, game=None, *, cooldown_limit=None):
         vehicle.consumables += (ConsumableState(URANIUM_SHIELD, cooldown_limit=cooldown_limit),)
 
 
+def has_passive(vehicle, role):
+    return (getattr(vehicle, 'mad_passive', None) == role
+            or role in getattr(vehicle, 'sense_mad_passives', ()))
+
+
 def concealed(vehicle, viewer_team):
-    return viewer_team != vehicle.team and (getattr(vehicle, 'mad_cloaked', False)
-                                            or getattr(vehicle, 'mad_unspotted', False))
+    if viewer_team == vehicle.team:
+        return False
+    if getattr(vehicle, 'mad_cloaked', False):
+        return True
+    individual = getattr(vehicle, 'sense_spotted_by', None)
+    if individual is not None:
+        return viewer_team not in individual
+    return getattr(vehicle, 'mad_unspotted', False)
+
+
+def visible_teams(vehicle):
+    """Freeze the audience for an event produced before the next spotting pass."""
+    if not concealed(vehicle, None):
+        return None
+    individual = getattr(vehicle, 'sense_spotted_by', None)
+    return (vehicle.team, *sorted(individual)) if individual and not vehicle.mad_cloaked else (vehicle.team,)
 
 
 def view_range(vehicle):
@@ -178,6 +199,20 @@ def view_range(vehicle):
 
 def irradiator_state(vehicle):
     return next((slot for slot in vehicle.consumables if slot and slot.spec is IRRADIATOR), None)
+
+
+def dash_velocity(flags, yaw):
+    speed = -DASH_VELOCITY_BOOST if flags & 2 and not flags & 1 else DASH_VELOCITY_BOOST
+    return speed, math.sin(yaw) * speed, math.cos(yaw) * speed
+
+
+def ground_dash(motion, slides, dx, dz):
+    vx, vy, vz = motion.velocity
+    motion.velocity = vx + dx, vy, vz + dz
+    for slide in slides:
+        if slide is not None:
+            vx, vz = slide.velocity
+            slide.velocity = vx + dx, vz + dz
 
 
 def active(vehicle, spec, now):

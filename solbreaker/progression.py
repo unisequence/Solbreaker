@@ -630,10 +630,3 @@ class ProgressionService:
             prerequisites=parents, prior_research=prior, credits_cost=plan['credits_cost'],
             operation_id=operation_id, expected_descriptor=vehicle['descriptor'],
             operation_request=dict(plan['operation_request'], op='research_and_install'))
-
-
-def battle_xp(won, damage, *, tier=1, kills=0, survived=False):
-    """Compatibility entry point for the shared local reward policy."""
-    from .battle_rewards import calculate_rewards
-    earned = calculate_rewards(won=won, damage=damage, tier=tier, kills=kills, survived=survived)
-    return earned.vehicle_xp, earned.free_xp

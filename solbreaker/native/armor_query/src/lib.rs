@@ -155,63 +155,6 @@ pub unsafe extern "C" fn tfs_armor_query(
     }
 }
 
-/// Coarse rejection only. Possible/borderline hits retain Python's predicate.
-/// Rows are origin(3), direction(3), clipped distance; targets center(3),
-/// Python-computed squared radius. No geometry or accepted hit is changed.
-#[no_mangle]
-pub extern "C" fn tfs_marker_spheres_abi() -> u32 { 1 }
-
-#[no_mangle]
-pub unsafe extern "C" fn tfs_marker_spheres(
-    rays: *const f64, ray_count: u32,
-    spheres: *const f64, sphere_count: u32, output: *mut u8,
-) -> i32 {
-    if !aligned(rays) || !aligned(spheres) || output.is_null()
-        || !(1..=64).contains(&ray_count) || !(1..=256).contains(&sphere_count)
-    { return 1; }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let rays = std::slice::from_raw_parts(rays, ray_count as usize*7);
-        let spheres = std::slice::from_raw_parts(spheres, sphere_count as usize*4);
-        if !rays.iter().all(|&v| bounded(v))
-            || !spheres.chunks_exact(4).all(|s|
-                s[..3].iter().all(|&v| bounded(v))
-                && s[3].is_finite() && s[3] >= 0. && s[3] < LIMIT*LIMIT)
-            || rays.chunks_exact(7).any(|r| r[6] < 0.)
-        { return Err(3); }
-        let mut flags = Vec::with_capacity(ray_count as usize*sphere_count as usize);
-        for r in rays.chunks_exact(7) {
-            let d = [r[3], r[4], r[5]];
-            let length2 = (d[0]*d[0]+d[1]*d[1])+d[2]*d[2];
-            for s in spheres.chunks_exact(4) {
-                if length2 < 1e-16*(1.-1e-8) { flags.push(0); continue; }
-                if length2 <= 1e-16*(1.+1e-8) { flags.push(1); continue; }
-                let delta = [s[0]-r[0], s[1]-r[1], s[2]-r[2]];
-                let dot = (delta[0]*d[0]+delta[1]*d[1])+delta[2]*d[2];
-                let t = (dot/length2).min(r[6]).max(0.);
-                let mut distance2 = 0.;
-                let mut scale = 1.+s[3];
-                for i in 0..3 {
-                    let travel = d[i]*t;
-                    let gap = delta[i]-travel;
-                    distance2 += gap*gap;
-                    scale += delta[i]*delta[i]+travel*travel;
-                }
-                // Include cancellation/reduction differences, rather than
-                // assuming Python/NumPy/LLVM use the same three-term sum.
-                // Only well-separated misses are removed; the original
-                // predicate decides every potentially touching sphere.
-                flags.push(u8::from(distance2 <= s[3]+scale*1e-8));
-            }
-        }
-        Ok(flags)
-    }));
-    match result {
-        Ok(Ok(flags)) => { std::ptr::copy_nonoverlapping(flags.as_ptr(),output,flags.len()); 0 },
-        Ok(Err(code)) => code,
-        Err(_) => 10,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,34 +162,6 @@ mod tests {
     fn fixture(vertices: &[f64]) -> PartInput {
         PartInput { triangles: vertices.as_ptr(), count: 1,
             origin: [0.25, 0.25, 1.], direction: [0., 0., -1.], distance: 2. }
-    }
-
-    #[test]
-    fn marker_coarse_rejection_keeps_clipped_boundary_and_zero_direction() {
-        let rays = [0.,0.,0., 0.,0.,1., 10., 0.,0.,0., 0.,0.,0.,10.];
-        let spheres = [0.,0.,5.,1., 1.,0.,10.,1., 0.,0.,12.,1., 100.,0.,5.,1.];
-        let mut out = [9u8;8];
-        assert_eq!(unsafe{tfs_marker_spheres(rays.as_ptr(),2,spheres.as_ptr(),4,out.as_mut_ptr())},0);
-        assert_eq!(out,[1,1,0,0, 0,0,0,0]);
-    }
-
-    #[test]
-    fn marker_uncertain_reductions_remain_on_original_path() {
-        let rays = [0.,0.,0., 1e-8,0.,0.,100.];
-        let spheres = [100.,100.,100.,1.];
-        let mut out=[9u8];
-        assert_eq!(unsafe{tfs_marker_spheres(rays.as_ptr(),1,spheres.as_ptr(),1,out.as_mut_ptr())},0);
-        assert_eq!(out,[1]);
-    }
-
-    #[test]
-    fn marker_invalid_inputs_leave_output_untouched() {
-        let rays=[0.,0.,0., 0.,0.,1.,-1.];
-        let spheres=[0.,0.,5.,1.];
-        let mut out=[9u8];
-        assert_eq!(unsafe{tfs_marker_spheres(rays.as_ptr(),1,spheres.as_ptr(),1,out.as_mut_ptr())},3);
-        assert_eq!(out,[9]);
-        assert_eq!(unsafe{tfs_marker_spheres(std::ptr::null(),1,spheres.as_ptr(),1,out.as_mut_ptr())},1);
     }
 
     #[test]

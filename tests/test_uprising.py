@@ -1,3 +1,4 @@
+from dataclasses import replace
 import math
 import random
 import struct
@@ -16,7 +17,7 @@ from solbreaker.arena_owner_service import _INPUT_OPS
 from solbreaker.battle import (allied_reload_message, arena_update, consumable_message, create_avatar, create_avatar_cell,
                                enemy_reload_visibility_message, event_messages,
                                initial_messages, pb_blob, pb_int, provision_effect_message,
-                               reconnect_message_parts,
+                               reconnect_message_parts, shooting_message,
                                uprising_elixir_message, uprising_offers_message, uprising_passive_message,
                                uprising_respawn_time_message, uprising_wait_respawn_message,
                                vehicle_client_effects_message, vehicle_property, health_changed)
@@ -477,16 +478,20 @@ class UprisingTests(TestCase):
         sample(14., blocked=False)
         self.assertEqual(state.elixir(scout.entity_id), 2 * uprising.ELIXIR_PER_SPOT)
 
-    def test_duplet_spends_a_second_round_and_waits_for_the_original_group(self):
+    def test_duplet_adds_a_free_projectile_after_the_original_group(self):
         shell = Shell(1, 100., 100., (100.,), 0., 0., 500., 0., 500.)
         loadouts = (
-            (Weapon(6, 1, 1., 6., (shell,)), (1., 1.3), 4, 0),
-            (Weapon(1, 1, 1., 6., (shell,)), (1.,), 0, 0),
-            (Weapon(6, 2, 1., 6., (shell,), pump_reload_times=(3., 2.)), (1., 1.3), 4, 0),
-            (Weapon(6, 2, 1., 6., (shell,), burst_count=2, burst_interval=.2), (1., 1.2, 1.5), 3, 0),
+            (Weapon(6, 1, 1., 6., (shell,)), 1, (1., 1.3), 5, 0),
+            (Weapon(1, 1, 1., 6., (shell,)), 1, (1., 1.3), 0, 0),
+            (Weapon(6, 3, 1., 6., (shell,)), 3, (1., 1.3), 5, 2),
+            (Weapon(6, 3, 1., 6., (shell,)), 1, (1., 1.3), 5, 0),
+            (Weapon(6, 2, 1., 6., (shell,), pump_reload_times=(3., 2.)), 2, (1., 1.3), 5, 1),
+            (Weapon(6, 2, 1., 6., (shell,), pump_reload_times=(3., 2.)), 1, (1., 1.3), 5, 0),
+            (Weapon(6, 2, 1., 6., (shell,), burst_count=2, burst_interval=.2), 2, (1., 1.2, 1.5), 4, 0),
+            (Weapon(6, 3, 1., 6., (shell,), burst_count=2, burst_interval=.2), 3, (1., 1.2, 1.5), 4, 1),
         )
-        for weapon, times, ammo, clip in loadouts:
-            with self.subTest(weapon=weapon):
+        for weapon, loaded, times, ammo, clip in loadouts:
+            with self.subTest(weapon=weapon, loaded=loaded):
                 arena = Arena([dict(id=1, nickname='One'), dict(id=2, nickname='Two')],
                               b'', SimpleNamespace(height=lambda x, z: 0.), now=1.,
                               solo=False, room_mode=MODE)
@@ -497,6 +502,7 @@ class UprisingTests(TestCase):
                 tank.definition = SimpleNamespace(weapon=weapon, aiming=SimpleNamespace(
                     dispersion_radius=.4, aiming_time=2., after_shot_dispersion=4.))
                 arena._configure_ammunition(tank)
+                tank.clip = loaded
                 state = arena.uprising
                 with patch.object(state._rng, 'sample', return_value=['duplet']):
                     state.prepare_offers(tank.entity_id)
@@ -513,10 +519,72 @@ class UprisingTests(TestCase):
                 shots = [event for event in arena.drain_events() if event.kind == 'shot']
                 self.assertEqual([event.data['at'] for event in shots], list(times))
                 self.assertEqual([event.data.get('shooting_count', 1) for event in shots],
-                                 [len(times)] + [0]*(len(times)-1))
+                                 [len(times)-1] + [0]*(len(times)-2) + [uprising.DUPLET_SHOOTING])
+                echo = shots[-1:]
+                for player in arena.players.values():
+                    packet = event_messages(arena, player, echo)
+                    shooting = shooting_message(tank.entity_id, unpredicted=player.vehicle_id == tank.entity_id)
+                    self.assertIn(shooting, packet)
                 self.assertEqual((tank.ammo, tank.clip, tank.burst_pending), (ammo, clip, False))
-                if weapon.pump_reload_times:
+                if weapon.pump_reload_times and clip:
+                    self.assertTrue(tank.pump_waiting)
+                    self.assertAlmostEqual(tank.reload_at, times[-1] + weapon.interval)
+                elif weapon.pump_reload_times:
                     self.assertAlmostEqual(tank.pump_at, times[-1] + 3.)
+
+    def test_depleted_shell_switches_after_duplet_then_waits_for_reload(self):
+        shell = Shell(1, 100., 100., (100.,), 0., 0., 500., 0., 500.)
+        variants = (shell, replace(shell, compact_id=2), replace(shell, compact_id=3))
+        for pump_times in ((), (3., 2.)):
+            with self.subTest(pump_times=pump_times):
+                arena = Arena([dict(id=1, nickname='One'), dict(id=2, nickname='Two')],
+                              b'', SimpleNamespace(height=lambda x, z: 0.), now=1.,
+                              solo=False, room_mode=MODE)
+                self.addCleanup(arena.close)
+                for account in arena.players:
+                    arena.ready(account, 1.)
+                tank = arena.vehicle_for(1)
+                tank.definition = SimpleNamespace(weapon=Weapon(6, 2, 1., 6., variants,
+                                                                pump_reload_times=pump_times))
+                tank.loadout_shells = (1, 1, 2, 1, 3, 1)
+                arena._configure_ammunition(tank)
+                state = arena.uprising
+                with patch.object(state._rng, 'sample', return_value=['duplet']):
+                    state.prepare_offers(tank.entity_id)
+                state.earn(tank.entity_id, 400)
+                state.select(tank.entity_id, uprising.DUPLET.compact_id, True)
+                state.on_respawn(tank.entity_id)
+                arena._consumables(tank, 1.)
+                arena.drain_events()
+
+                self.assertTrue(arena.select_shell(1, 1, 3, now=1.))
+                arena.fire(1, now=1.)
+                self.assertEqual((tank.shell_id, tank.ammo, tank.clip), (1, 0, 0))
+                for tick in range(11, 15):
+                    arena.step(tick / 10)
+                self.assertEqual((tank.shell_id, tank.ammo, tank.clip), (3, 1, 0))
+                events = [event for event in arena.drain_events()
+                          if event.kind in ('shot', 'shell_selected')]
+                self.assertEqual([(event.kind, event.data.get('shell_id', event.data.get('shell')))
+                                  for event in events],
+                                 [('shot', 1), ('shot', 1), ('shell_selected', 3)])
+                arena.fire(1, now=1.4)
+                self.assertEqual(arena.next_shot, 2)
+
+                for tick in range(15, 81):
+                    arena.step(tick / 10)
+                self.assertEqual(tank.clip, 1)
+                arena.fire(1, now=8.)
+                for tick in range(81, 151):
+                    arena.step(tick / 10)
+                self.assertEqual((tank.shell_id, tank.ammo, tank.clip), (2, 1, 1))
+                arena.fire(1, now=15.)
+                for tick in range(151, 241):
+                    arena.step(tick / 10)
+                arena.fire(1, now=24.)
+                self.assertEqual(arena.next_shot, 6)
+                self.assertEqual(tank.ammo_by_shell, {1: 0, 2: 0, 3: 0})
+                self.assertEqual(tank.clip, 0)
 
     def test_targeted_ability_decodes_native_equipment_parameters(self):
         self.assertEqual(decode_uprising_target(42, bytes.fromhex('0a0308c901')), 201)

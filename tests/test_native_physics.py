@@ -159,8 +159,7 @@ class NativePhysicsTests(unittest.TestCase):
                 os.environ['SOLBREAKER_NATIVE_PHYSICS'] = str(int(enabled))
             result = CollisionWorld(assets, terrain(),
                 vehicles={200:Pose((0.,0.,0.),0.), 201:Pose((15.,0.,10.),0.)},
-                experimental_6dof=True, experimental_ground_impacts=True,
-                sprung_tracks=True, wall_trampoline=False, gravity=gravity, large_battle=large_battle)
+                experimental_ground_impacts=True, gravity=gravity, large_battle=large_battle)
         self.addCleanup(result.close)
         return result
 

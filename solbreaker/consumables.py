@@ -158,6 +158,20 @@ class ConsumableSpec:
 GRAVITY_JUMP_SPEC = ConsumableSpec('gravityJump', 44, (44 << 8) | 0xfb, 0., 20.)
 
 
+def gravity_jump(world, entity, speed, yaw, mass, *, protect_landing=False):
+    """Apply the same Thruster impulse in the battle and in its time branch."""
+    scale = 3. * max(.65, min(1.4, math.sqrt(25000. / mass)))
+    lift = (5.8 + min(1.7, abs(speed) * .085)) * scale
+    forward = (5.0 + min(6., abs(speed) * .25)) * scale
+    delta = forward * math.sin(yaw), lift, forward * math.cos(yaw)
+    impulse = world.add_flight_velocity if world.motion[entity].grounded else world.add_airborne_velocity
+    if not impulse(entity, delta):
+        return None
+    if protect_landing:
+        world.motion[entity].protect_jump_landing = True
+    return delta
+
+
 @dataclass(frozen=True)
 class ConsumableView:
     state: int
@@ -393,16 +407,24 @@ class ConsumableState:
             return True
         return False
 
+    def _status(self, at):
+        if self.uses and at < self.active_until:
+            return ACTIVE
+        if (self.uses or self.initial_cooldown) and at < self.ready_at:
+            return COOLDOWN
+        return READY
+
     def state_at(self, now, *, cooldown_multiplier=1.) -> ConsumableView:
         now = _clock(now)
         spec = self.spec
-        if self.uses and now < self.active_until:
+        status = self._status(now)
+        if status == ACTIVE:
             return ConsumableView(ACTIVE, min(math.ceil(spec.duration), math.ceil(self.active_until - now)), math.ceil(spec.duration),
                                   spec.engine_factor, spec.reload_speed_factor, spec.interval_factor,
                                   spec.damage_factors, spec.shot_effect, spec.rotation_factor,
                                   spec.forward_bias_kmh, spec.reverse_bias_kmh, spec.damage_taken_factor,
                                   spec.all_shell_damage_factor, spec.aiming_time_factor, spec.dispersion_factor)
-        if (self.uses or self.initial_cooldown) and now < self.ready_at:
+        if status == COOLDOWN:
             total = math.ceil(self._cooldown_duration() / cooldown_multiplier)
             return ConsumableView(COOLDOWN, min(total, math.ceil(self.ready_at - now)), total, 1.0, 1.0)
         return ConsumableView(READY, 0, 0, 1.0, 1.0)

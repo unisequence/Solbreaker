@@ -27,6 +27,7 @@ CURSE = ConsumableSpec('curse', 36, (36 << 8) | 0xfb, 10., 45.)
 TORNADO = ConsumableSpec('tornadoHellgames', 43, (43 << 8) | 0xfb, 0., 40.)
 TIME_JUMP = ConsumableSpec('returnInTime', 37, (37 << 8) | 0xfb, 0., 40.)
 PLAY_DEAD = ConsumableSpec('pretendDead', 38, (38 << 8) | 0xfb, 15., 35.)
+REWIND_FX_MODIFIER = 87
 REWIND_SECONDS = 4.
 REWIND_SAMPLE_STEPS = 6
 SPOTTING_SAMPLE_STEPS = 3
@@ -36,6 +37,7 @@ MARK_DAMAGE = 1.6
 CURSE_RANGE = 100.
 CURSE_DISTANCE = 10.
 CURSE_DAMAGE = .1
+CURSE_DAMAGE_INTERVAL = .1
 BERSERK_OUTGOING = 1.5
 BERSERK_INCOMING = 1.4
 CLOAKS = (RESPAWN_CLOAK, MOONWALK)
@@ -79,6 +81,8 @@ class TargetAbility:
     start: float
     end: float
     distance: float = 0.
+    damage_carry: float = 0.
+    last_damage_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,7 @@ _UNOWNED = Upgrade(0, '', 0, 0)
 ENEMY_RELOAD = Upgrade(0x21fd, 'enemy_reload', 1, 100)
 DUPLET = Upgrade(0x22fd, 'duplet', 3, 400, minimum_tier=1)
 DUPLET_DELAY = .3
+DUPLET_SHOOTING = -1  # Server effect marker for a shot the owner did not predict.
 DUPLET_DISPERSION_FACTOR = 2.2
 DUPLET_AIM_FACTOR = 1.6
 BERSERK_DISPERSION_FACTOR = .67
@@ -151,9 +156,17 @@ _UPGRADES = (
     CHAIN_LIGHTNING,
     CHAIN_LIGHTNING_II,
 )
+UPGRADES = _UPGRADES
+
+
+def effects(arena):
+    """Active Hellgames effects. The elixir economy and lives belong to Uprising only."""
+    return getattr(arena, 'uprising', None) or getattr(arena, 'sense_hell', None)
 
 
 class BattleState:
+    independent_marks = False
+
     def __init__(self, rng):
         # The entity ID survives respawn, while Vehicle instances are replaced.
         self._remaining = {}
@@ -166,6 +179,7 @@ class BattleState:
         self.lightning_hits = []
         self.elapsed_seconds = 0
         self.marks = {}
+        self._secondary_marks = {}
         self.curses = {}
         self.history = {}
         self.protected_shots = set()
@@ -263,6 +277,10 @@ class BattleState:
         duration = self._start_shot_upgrade_cooldown(entity, family, now, upgrade.cooldown, cooldown_limit)
         return upgrade, duration
 
+    def trigger_shot_upgrades(self, entity, family, now, cooldown_limit=None):
+        used = self.trigger_shot_upgrade(entity, family, now, cooldown_limit)
+        return (used,) if used is not None else ()
+
     def _start_shot_upgrade_cooldown(self, entity, family, now, nominal, limit):
         duration = nominal if limit is None else min(nominal, limit)
         self._shot_upgrade_cooldowns[entity, family] = now + duration, duration, nominal
@@ -302,15 +320,62 @@ class BattleState:
         before = now - REWIND_SECONDS
         return next((frame for frame in reversed(self.history.get(entity, ())) if frame.at <= before), None)
 
+    def mark_for(self, entity, team):
+        primary = self.marks.get(entity)
+        if self.independent_marks and primary is not None and primary.team != team:
+            return self._secondary_marks.get(entity, {}).get(team)
+        return primary
+
+    def put_mark(self, entity, mark):
+        primary = self.marks.get(entity)
+        if self.independent_marks and primary is not None and primary.team != mark.team:
+            self._secondary_marks.setdefault(entity, {})[mark.team] = mark
+        else:
+            self.marks[entity] = mark
+
+    def iter_marks(self):
+        yield from self.marks.items()
+        for entity, marks in self._secondary_marks.items():
+            for mark in marks.values():
+                yield entity, mark
+
+    def remove_mark(self, entity, team=None):
+        primary = self.marks.get(entity)
+        if primary is None:
+            return False
+        if team is None:
+            self.marks.pop(entity)
+            self._secondary_marks.pop(entity, None)
+        elif primary.team == team:
+            secondary = self._secondary_marks.get(entity)
+            if secondary:
+                _, self.marks[entity] = secondary.popitem()
+                if not secondary:
+                    del self._secondary_marks[entity]
+            else:
+                del self.marks[entity]
+        else:
+            secondary = self._secondary_marks.get(entity)
+            if secondary is None or secondary.pop(team, None) is None:
+                return False
+            if not secondary:
+                del self._secondary_marks[entity]
+        return True
+
     def vehicle_effects(self, entity):
         mark = self.marks.get(entity)
-        return ((MARK_EFFECT, MARK_EFFECT, mark.start, mark.end),) if mark else ()
+        if mark is None:
+            return ()
+        for other in self._secondary_marks.get(entity, {}).values():
+            if other.end > mark.end:
+                mark = other
+        return ((MARK_EFFECT, MARK_EFFECT, mark.start, mark.end),)
 
     def exposes(self, entity, now):
-        return any(mark.source == entity and now < mark.end for mark in self.marks.values())
+        return any(mark.source == entity and now < mark.end for _, mark in self.iter_marks())
 
     def mark_damage_factor(self, shooter, target, at):
-        mark = self.marks.get(target.entity_id)
+        mark = self.mark_for(target.entity_id, shooter.team)
         return MARK_DAMAGE if mark and mark.team == shooter.team and mark.start <= at < mark.end else 1.
 
     def shell_damage_factor(self, entity, random_sample):

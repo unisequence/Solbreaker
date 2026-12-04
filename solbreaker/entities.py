@@ -21,6 +21,8 @@ class Player:
     attached: bool = True
     departure_reason: str = ''
     inventory_id: int | None = None
+    sense_intro_until: float = 0.
+    sense_intro_pending: bool = False
 
 
 @dataclass
@@ -96,15 +98,18 @@ class Vehicle:
     # retain None and therefore never enter the state-geometry query path.
     movable_armor_state: object | None = None
     mad_passive: str | None = None
+    sense_mad_passives: frozenset[str] = frozenset()
     mad_revenge: dict[tuple[int, int], float] = field(default_factory=dict)
     mad_coordinator_allies: int = 0
     mad_cloaked: bool = False
+    mad_revealed_at: float | None = None
     mad_unspotted: bool = False
     mad_spotted_until: float = 0.
     mad_observation_due: float | None = None
     mad_observation_warning: bool = False
     spotting_moving: bool = False
     spotting_last_motion_at: float | None = None
+    sense_spotted_by: dict[int, float] | None = None
     engine_factor: float = 1.0
     rotation_factor: float = 1.0  # timed hull turn multiplier; also bounds the aim hull omega
     forward_speed_bias: float = 0.  # timed m/s added once to the forward/reverse caps
@@ -205,3 +210,8 @@ class BattleResult:
     reason: str
     inventory_id: int | None = None
     reward: BattleReward | None = None  # None retains legacy receipt compatibility.
+
+
+class TrainingSpawnUnavailable(ValueError):
+    """Every team spawn is occupied and the original hull is still intact."""
+

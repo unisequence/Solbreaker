@@ -12,8 +12,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from solbreaker import armor_native, big_boss, uprising
-from solbreaker.arena import Arena, _MARKER_BATCH_ARENA_METHODS
+from solbreaker import big_boss, uprising
+from solbreaker.arena import Arena
 from solbreaker.arena_commands import ArenaCommand, apply_at_tick, decode_graviton_aim
 from solbreaker.arena_owner import Command
 from solbreaker.arena_owner_game import GameArenaHandler
@@ -30,7 +30,6 @@ from solbreaker.collision import CollisionWorld, GroundMotion, Motion, Pose
 from solbreaker.consumables import COOLDOWN, ConsumableSpec, ConsumableState
 from solbreaker.drive_replica import build_spec
 from solbreaker.entities import BattleEvent
-from solbreaker.marker_batch import try_markers
 from solbreaker.motion import vehicle_snapshot
 from solbreaker.modules import GunSpec, GunState, TrackSpec, TrackState
 from solbreaker.recon import ReconState
@@ -82,10 +81,92 @@ class TimeStopTests(TestCase):
         snapshot = Snapshot.capture(self.arena, 1, 30.)
         return replace(snapshot, clip_size=1, clip=min(1, snapshot.clip))
 
+    def test_equipped_clapper_boosts_mobility_and_stows_before_time_stop(self):
+        from solbreaker.sense_leakage.clapper import ITEM
+        from solbreaker.sense_leakage.items import Equipment
+
+        arena, owner = self.arena, self.owner
+        equipment = arena.sense_equipment = Equipment()
+        arena.sense_media = Mock()
+        base = self.snapshot()
+        now = arena.simulation_time
+        self.assertTrue(equipment.toggle(arena, owner, ITEM, now))
+        self.assertAlmostEqual(owner.engine_factor, base.drive.power_factor * 2.20)
+        self.assertAlmostEqual(arena._drive_speed_factor(owner), base.drive.speed_factor * 1.55)
+        self.assertAlmostEqual(owner.effective_hull_rotation_factor, base.drive.rotation_factor * 1.60)
+        self.assertAlmostEqual(owner.gun.yaw_rate, base.gun.yaw_rate * 1.60)
+        self.assertEqual(owner.gun.pitch_rate, base.gun.pitch_rate)
+        branch = self.snapshot()
+        self.assertAlmostEqual(branch.drive.power_factor, base.drive.power_factor)
+        self.assertAlmostEqual(branch.drive.speed_factor, base.drive.speed_factor)
+        self.assertAlmostEqual(branch.drive.rotation_factor, base.drive.rotation_factor)
+        self.assertAlmostEqual(branch.gun.yaw_rate, base.gun.yaw_rate)
+
+        equipment.stow_for_branch(arena, owner, now)
+        self.assertIsNone(equipment.equipped(owner))
+        self.assertAlmostEqual(owner.engine_factor, base.drive.power_factor)
+        self.assertAlmostEqual(arena._drive_speed_factor(owner), base.drive.speed_factor)
+        self.assertAlmostEqual(owner.effective_hull_rotation_factor, base.drive.rotation_factor)
+        self.assertAlmostEqual(owner.gun.yaw_rate, base.gun.yaw_rate)
+        self.assertTrue(equipment.toggle(arena, owner, ITEM, now + 1.))
+        self.assertTrue(equipment.toggle(arena, owner, ITEM, now + 2.))
+        self.assertAlmostEqual(owner.engine_factor, base.drive.power_factor)
+        self.assertAlmostEqual(owner.gun.yaw_rate, base.gun.yaw_rate)
+
+    def test_sense_branch_keeps_independent_active_buffs_and_spends_assigned_megashot(self):
+        from solbreaker import mad_games
+        from solbreaker.sense_leakage.abilities import TIME_STOP as sense_stop
+        shell = self.shell
+        self.owner.consumables = (None, None, None, ConsumableState(sense_stop),
+                                  ConsumableState(uprising.BERSERK), ConsumableState(mad_games.HIGH_OCTANE))
+        branch = self.fork()
+        self.assertTrue(branch.activate(1, mad_games.HIGH_OCTANE.ident))
+        self.assertTrue(branch.activate(2, uprising.BERSERK.ident))
+        self.assertFalse(branch.activate(3, mad_games.HIGH_OCTANE.ident))
+        self.assertTrue(branch.fire(4))
+        self.assertAlmostEqual(branch.projectiles[4].shell.damage, shell.damage * uprising.BERSERK_OUTGOING)
+        self.owner.consumables = (None, None, None, ConsumableState(sense_stop),
+                                  ConsumableState(big_boss.MEGASHOT), ConsumableState(uprising.BERSERK))
+        second = self.fork()
+        self.assertTrue(second.activate(1, uprising.BERSERK.ident))
+        self.assertTrue(second.fire(2))
+        boosted = second.projectiles[2].shell
+        self.assertTrue(boosted.railgun)
+        self.assertEqual(boosted.effect_index, shell.effect_index)
+        self.assertEqual(second.projectiles[2].trace_effect, big_boss.MEGASHOT_EFFECT)
+        self.assertAlmostEqual(boosted.damage, shell.damage * big_boss.MEGASHOT_DAMAGE * uprising.BERSERK_OUTGOING)
+
     def fork(self, **options):
         branch = TimelineSimulation(self.snapshot(), self.geometry, **options)
         self.addCleanup(branch.close)
         return branch
+
+    def test_sense_bot_enters_fires_and_merges_in_real_time_stop_worker(self):
+        from solbreaker import mad_games
+        from solbreaker.sense_leakage.abilities import AbilityLoadouts, TIME_STOP as sense_stop
+
+        arena = self.arena
+        owner = self.owner
+        owner.account_id = None
+        arena.training_bots[owner.entity_id] = Mock()
+        arena.sense_abilities = AbilityLoadouts(arena.result_id)
+        owner.consumables = (None, None, None, ConsumableState(sense_stop),
+                             ConsumableState(uprising.BERSERK), ConsumableState(mad_games.HIGH_OCTANE))
+        owner.consumables[-1].activate(arena.simulation_time)
+        timeline = arena.time_stop = BattleTimeStop(arena, rules=Rules(duration=1.))
+        self.assertTrue(arena.sense_abilities.activate(arena, owner, 0, arena.simulation_time))
+        deadline = time.monotonic() + 8.
+        while time.monotonic() < deadline:
+            timeline.tick(arena.simulation_time)
+            if any(event.kind == 'time_stop_end' for event in arena.events):
+                break
+            time.sleep(.005)
+        end = next(e for e in arena.events if e.kind == 'time_stop_end')
+        self.assertFalse(end.data['aborted'])
+        self.assertTrue(any(e.kind == 'time_stop_shot' for e in arena.events))
+        self.assertEqual(owner.consumables[3].uses, 1)
+        self.assertEqual(owner.consumables[3].state_at(arena.simulation_time).state, COOLDOWN)
+        self.assertIsNone(timeline.entity)
 
     def test_shot_dispersion_is_shared_and_carries_bloom_into_time_stop(self):
         aiming = SimpleNamespace(dispersion_radius=.4, aiming_time=2., after_shot_dispersion=4.,
@@ -428,6 +509,56 @@ class TimeStopTests(TestCase):
             branch.tick(30. + tick*branch.STEP)
         self.assertEqual((branch.shell_id, branch.ammo, branch.clip), (2, 5, 1))
         self.assertAlmostEqual(branch.pump_at, 3.5)
+
+    def test_duplet_cancels_the_previous_pump_refill(self):
+        from solbreaker.sense_leakage.abilities import TIME_STOP as sense_stop
+        from solbreaker.sense_leakage.hellgames import UPGRADE_BY_ID, ABILITIES
+
+        duplet = next(ability.spec for ability in ABILITIES
+                       if UPGRADE_BY_ID.get(ability.spec.ident) is uprising.DUPLET)
+        self.owner.consumables = (None, None, None, ConsumableState(sense_stop), ConsumableState(duplet))
+        base = self.snapshot()
+        gun = replace(base.gun_loadout, shells=(self.shell,), reserve=((1, 7),), interval=2.,
+                      pump_times=(4., 6., 8.), pump_total=8., pump_remaining=.1)
+        for loaded in (1, 2):
+            with self.subTest(loaded=loaded):
+                snapshot = replace(base, clip=loaded, clip_size=3, ammo=7, gun_loadout=gun)
+                branch = TimelineSimulation(snapshot, self.geometry, level=Level(5, 1.))
+                self.addCleanup(branch.close)
+                self.assertTrue(branch.fire(1))
+                for tick in range(1, 25):
+                    branch.tick(30. + tick*branch.STEP)
+                self.assertEqual(branch.ledger.energy, 0)
+                self.assertEqual((branch.shots_fired, branch.clip, branch.ammo), (2, loaded-1, 6))
+                self.assertEqual([count for _, count in _frame(branch).shots], [1, uprising.DUPLET_SHOOTING])
+                if loaded == 1:
+                    self.assertAlmostEqual(branch.pump_at, 4.3)
+                else:
+                    self.assertTrue(branch.pump_waiting)
+                    self.assertEqual(branch.pump_at, 0.)
+
+    def test_empty_ammunition_switches_and_reloads_in_the_branch(self):
+        secondary = replace(self.shell, compact_id=2)
+        base = self.snapshot()
+        for pump_times in ((), (1., 1.)):
+            with self.subTest(pump_times=pump_times):
+                gun = replace(base.gun_loadout, shells=(self.shell, secondary), reserve=((1, 1), (2, 1)),
+                              full_reload=1., pump_times=pump_times)
+                snapshot = replace(base, clip=1, clip_size=2, ammo=1, gun_loadout=gun)
+                branch = TimelineSimulation(snapshot, self.geometry)
+                self.addCleanup(branch.close)
+                self.assertTrue(branch.fire(1))
+                self.assertEqual((branch.shell_id, branch.ammo, branch.clip), (2, 1, 0))
+                self.assertFalse(branch.fire(2))
+                for tick in range(1, 64):
+                    branch.tick(30. + tick*branch.STEP)
+                self.assertEqual(branch.clip, 1)
+                self.assertTrue(branch.fire(2))
+                for tick in range(64, 128):
+                    branch.tick(30. + tick*branch.STEP)
+                self.assertFalse(branch.fire(3))
+                self.assertEqual((branch.shell_id, branch.ammo, branch.clip), (2, 0, 0))
+                self.assertEqual(branch.ammo_by_shell, {1: 0, 2: 0})
 
     def test_burst_keeps_its_rate_and_applies_later_shell_change(self):
         secondary = replace(self.shell, compact_id=2)
@@ -862,6 +993,29 @@ class TimeStopTests(TestCase):
         self.assertFalse(timeline.merge_traps)
         self.assertIn(gravity_traps_message((live,)), event_messages(arena, arena.players[2], arena.drain_events()))
 
+    def test_prepared_paths_preserve_branch_movement_and_prop_hits(self):
+        self.map_geometry('prop')
+        world = self.arena.world
+        compact = build_spec(world, include_armor=True, compact=True)
+        compact = pickle.loads(pickle.dumps(compact))
+        self.assertEqual(compact.static_layout, self.geometry.static_layout)
+        self.assertEqual(tuple(compact.assets.static_paths[1]), tuple(world.assets.destructibles))
+        self.assertIsNone(compact.assets.destructibles[7].triangles)
+        snapshot = self.snapshot()
+        baseline = TimelineSimulation(snapshot, self.geometry)
+        self.addCleanup(baseline.close)
+        branch = TimelineSimulation(snapshot, compact)
+        self.addCleanup(branch.close)
+        for simulation in (baseline, branch):
+            self.assertTrue(simulation.fire(1, self.shell, cooldown=6.))
+        for tick in range(1, 21):
+            for simulation in (baseline, branch):
+                simulation.tick(30. + tick*simulation.STEP, flags=1)
+            self.assertEqual(branch.pose, baseline.pose)
+        self.assertIn(7, branch.world.destroyed)
+        self.assertNotIn(7, world.destroyed)
+        self.assertEqual(branch.ledger.events, baseline.ledger.events)
+
     def test_projectile_records_prop_and_keeps_tracing_in_branch_only(self):
         self.map_geometry('prop')
         branch = self.fork()
@@ -1006,24 +1160,6 @@ class TimeStopTests(TestCase):
         timeline.rearm = False
         arena.step(start + 2 * arena.STEP)
         self.assertGreater(arena.world.poses[entity].position[1], height)
-
-    def test_native_aim_batch_keeps_world_ray_and_ignores_unseen_hulls(self):
-        if armor_native.load_library() is None:
-            self.skipTest('Native armor library is unavailable')
-        arena, enemy = self.arena, self.enemy
-        world = arena.world
-        enemy.pose = replace(enemy.pose, yaw=.3)
-        world.relocate_training_body(enemy.entity_id, enemy.pose)
-        observers = self.owner, self.ally
-        direction = arena.shot_ray(self.owner)[1]
-        for present, spotted in ((True, True), (False, True), (True, False)):
-            world.set_tracked_presence(enemy.entity_id, present)
-            enemy.mad_unspotted = not spotted
-            markers = try_markers(arena, observers, _MARKER_BATCH_ARENA_METHODS)
-            self.assertIsNotNone(markers)
-            entity, point = arena.aim_hit(self.owner)
-            self.assertEqual(entity, enemy.entity_id if present and spotted else None)
-            self.assertEqual(markers[self.owner.entity_id], (point, direction))
 
     def test_safe_return_searches_the_same_level_as_the_occupied_pose(self):
         assets = QueryAssets('flat')

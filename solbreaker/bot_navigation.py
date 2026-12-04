@@ -19,6 +19,13 @@ from .mobility import engine_acceleration, rolling_acceleration
 from .navigation_cache import NavigationCache, sample_coordinates
 
 
+_OCTILE_INCREMENT = math.sqrt(2) - 1
+# An edge byte encodes the same eight neighbors for every map. Preserve
+# ascending direction order, including equal-score heap insertion order.
+_DIRECTIONS_BY_MASK = tuple(tuple(bit for bit in range(8) if mask & (1 << bit))
+                            for mask in range(256))
+
+
 @dataclass
 class Route:
     """Completed geometry, shared read-only with later searches."""
@@ -115,14 +122,18 @@ class Navigation:
         self.queue = deque()
         self.routes = OrderedDict()
         self._landmark_fields = {}
+        self._shared_landmarks = False
+        self._landmark_builder = None
         self._edges = np.zeros(self.nx*self.nz,dtype=np.uint8)
         self._offsets = tuple(dz*self.nx+dx for dx,dz,_ in self.NEIGHBOURS)
+        self._search_directions = tuple((dx, dz * self.nx, length)
+                                        for dx, dz, length in self.NEIGHBOURS)
         self._update_edges()
         self.stats = dict(expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0,
                           path_work=0,max_work_per_step=0,reused=0,waypoint_probes=0)
 
     @classmethod
-    def build(cls, world, entities, goals=None):
+    def build(cls, world, entities, goals=None, *, defer_landmarks=False):
         """Incremental loading work. No mutation of Bullet or vehicle poses."""
         entities=tuple(entities)
         assets = [world.assets_for(e) for e in entities]
@@ -215,13 +226,17 @@ class Navigation:
                 nav.actor_climb_costs[entity]=climb_costs[angle]
         landmark_started = time.monotonic()
         poses=getattr(world,'poses',{})
-        yield from nav._prepare_landmarks(((entity,getattr(poses.get(entity),'position',None))
-                                         for entity in entities), cache=cache, grid_key=grid_key)
+        spawns = tuple((entity, getattr(poses.get(entity), 'position', None)) for entity in entities)
+        if defer_landmarks:
+            nav._shared_landmarks = True
+            nav._landmark_builder = nav._prepare_landmarks(spawns, policies=(None,))
+        else:
+            yield from nav._prepare_landmarks(spawns, cache=cache, grid_key=grid_key)
         route_started = time.monotonic()
         # Initial routes use the current entities, spawn positions and goals.
         for entity,goal in (goals or {}).items():
             nav.request(entity,world.poses[entity].position,goal)
-            while nav.queue:
+            while not defer_landmarks and nav.queue:
                 nav.step()
                 yield
         nav.build_timings = dict(nav_grid_ms=(landmark_started-started)*1000,
@@ -339,10 +354,8 @@ class Navigation:
         if work:yield
         return distance
 
-    def _prepare_landmarks(self, spawns, *, cache=None, grid_key=None):
-        """Publish complete lower-bound fields before any initial search."""
-        if self.searches:raise RuntimeError('Prepare navigation landmarks before searches')
-        spawns=tuple(spawns)
+    def _prepare_landmarks(self, spawns, *, cache=None, grid_key=None, policies=None):
+        """Publish complete lower-bound fields for future searches."""
         if not any(position is not None for _,position in spawns):return
         # Breakables can disappear. Their initial barriers must never inflate
         # a lower bound used after destruction has opened a shortcut.
@@ -375,7 +388,8 @@ class Navigation:
             anchors = yield from cache.get(cache.key('anchors', grid_key, seed), build_seeds)
         seeds = tuple(map(int, anchors['seeds']))
         unweighted = self._field_from_array(anchors['forward'])
-        policies=tuple(dict.fromkeys(self.actor_climb_costs.get(entity) for entity,_ in spawns))
+        if policies is None:
+            policies = tuple(dict.fromkeys(self.actor_climb_costs.get(entity) for entity, _ in spawns))
         prepared={}
         for policy in policies[:self.MAX_LANDMARK_POLICIES]:
             if cache is None:
@@ -396,8 +410,12 @@ class Navigation:
                     reverse = forward if policy is None else self._field_from_array(pair[1])
                     fields.append((forward, reverse))
             prepared[policy]=tuple(fields)
-        if self.searches:raise RuntimeError('Navigation search started during landmark preparation')
         self._landmark_fields=prepared
+
+    def close(self):
+        if self._landmark_builder is not None:
+            self._landmark_builder.close()
+            self._landmark_builder = None
 
     @staticmethod
     def _field_from_array(values):
@@ -664,7 +682,10 @@ class Navigation:
                 and old.blocked==blocked and old.climb_edges is climb_edges
                 and old.climb_costs is climb_costs):
             return old
-        fields=getattr(self,'_landmark_fields',{}).get(climb_costs,())
+        fields = self._landmark_fields.get(climb_costs, ())
+        if self._shared_landmarks:
+            # Uphill multipliers can only increase the cost of the same edges.
+            fields = self._landmark_fields.get(None, ())
         terms=tuple((forward,reverse,forward[b],reverse[b]) for forward,reverse in fields)
         search=Search(a,b,self.generation,[(self._estimate(a,b,terms),0.,a)],{a:0.},
                       blocked=blocked,climb_edges=climb_edges,climb_costs=climb_costs,
@@ -717,7 +738,7 @@ class Navigation:
     def heuristic(self, a, b):
         az,ax=divmod(a,self.nx);bz,bx=divmod(b,self.nx)
         dx,dz=abs(ax-bx),abs(az-bz)
-        return max(dx,dz)+(math.sqrt(2)-1)*min(dx,dz)
+        return dx + _OCTILE_INCREMENT * dz if dx >= dz else dz + _OCTILE_INCREMENT * dx
 
     def _estimate(self, node, goal, terms=()):
         value=self.heuristic(node,goal)
@@ -806,22 +827,33 @@ class Navigation:
                 continue
             mask=int(self._edges[node])
             if s.climb_edges is not None:mask &= int(s.climb_edges[node])
-            for bit,(dx,dz,length) in enumerate(self.NEIGHBOURS):
-                if not mask&(1<<bit):continue
+            blocked, climb_costs, costs = s.blocked, s.climb_costs, s.costs
+            for bit in _DIRECTIONS_BY_MASK[mask]:
+                dx, row_offset, length = self._search_directions[bit]
                 other=node+self._offsets[bit]
-                if s.blocked and (other in s.blocked or dx and dz and
-                        (node+dx in s.blocked or node+dz*self.nx in s.blocked)):
+                if blocked and (other in blocked or dx and row_offset and
+                        (node+dx in blocked or node+row_offset in blocked)):
                     continue
-                multiplier=s.climb_costs[node*8+bit]/self.COST_SCALE if s.climb_costs is not None else 1.
+                multiplier=climb_costs[node*8+bit]/self.COST_SCALE if climb_costs is not None else 1.
                 new=cost+length*multiplier
-                if new>=s.costs.get(other,math.inf):continue
-                if other not in s.costs and len(s.costs)>=self.MAX_SEARCH_NODES:continue
-                s.costs[other]=new;s.parents[other]=node
-                heapq.heappush(s.frontier,(new+self._estimate(other,s.goal,s.landmark_terms),new,other))
+                previous = costs.get(other)
+                if previous is None:
+                    if len(costs)>=self.MAX_SEARCH_NODES:continue
+                elif new>=previous:
+                    continue
+                costs[other]=new;s.parents[other]=node
+                h = (self._estimate(other, s.goal, s.landmark_terms) if s.landmark_terms
+                     else self.heuristic(other, s.goal))
+                heapq.heappush(s.frontier,(new+h,new,other))
             self.queue.append(entity)
         self.stats['expanded']+=expanded
         self.stats['max_expanded_per_step']=max(self.stats['max_expanded_per_step'],expanded)
         self.stats['max_work_per_step']=max(self.stats['max_work_per_step'],work)
+        if work < budget and self._landmark_builder is not None:
+            try:
+                next(self._landmark_builder)
+            except StopIteration:
+                self._landmark_builder = None
         return work
 
     def _nearest_route_index(self, route, position):

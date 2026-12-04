@@ -69,13 +69,3 @@ def _factor(holders, level):
 def crew_role_factor(members, role, mastery=100, bonus=0):
     holders, mastery, bonus = _holders(members, role, mastery, bonus)
     return _factor(holders, (mastery + bonus) / 100.0)
-
-
-def crew_role_ratio(members, role, mastery=100, bonus=0):
-    holders, mastery, bonus = _holders(members, role, mastery, bonus)
-    if bonus == 0.0:
-        return 1.0
-    value = _factor(holders, (mastery + bonus) / 100.0) / _factor(holders, mastery / 100.0)
-    if not isfinite(value) or value <= 0:
-        raise ValueError("crew ratio must be finite and positive")
-    return value

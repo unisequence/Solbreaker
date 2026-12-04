@@ -15,8 +15,7 @@ installed MinGW runtime DLLs.
 
 | Component | Use | Terms and notices |
 | --- | --- | --- |
-| Rapier 3D f64 0.26.1, Dimforge and contributors | Historical fixture reader and Linux updater compatibility library | Apache-2.0. Original text in [Rapier LICENSE](licenses/rust/rapier3d-f64-0.26.1/LICENSE). |
-| Rapier's Rust dependencies | Geometry, numerics, containers, serialization and solver support | Exact versions, package checksums, authors, license declarations and text checksums are recorded in [the inventory](licenses/manifest.json). Original texts are under `licenses/rust/`. |
+| Rust native library dependencies | Numerics, dynamic loading and serialization for `physics_core` and native kernels | Exact versions, package checksums, authors, license declarations and text checksums are recorded in [the inventory](licenses/manifest.json). Original texts are under `licenses/rust/`. |
 | Bullet / PyBullet 3.2.7, Erwin Coumans, Yunfei Bai, Jasmine Hsu and contributors | Geometry queries and the Bullet physics backend | The Windows wheel retains its LICENSE.txt and AUTHORS.txt. Copies from the reference installation are under [PyBullet notices](licenses/python/pybullet-3.2.7/licenses/). The upstream license identifies exceptions for Extras and examples/ThirdPartyLibs. |
 
 The Rust inventory follows all 69 external packages in the checked-in Rapier Cargo.lock. It also includes additional dependencies from the experimental physics_core Cargo.lock. It records the lockfile closure, including build and optional dependencies. Some packages declare alternative licenses. Their original texts and declarations are retained.

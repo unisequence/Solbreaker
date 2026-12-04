@@ -78,25 +78,3 @@ def decode(payload):
         raise ValueError('Invalid flags or marker count')
     battle_id = uuid.UUID(bytes=struct.pack('<4I', *words[3:7]))
     return ReconSnapshot(battle_id, words[7], bool(words[8]), tuple(words[10:]))
-
-
-class SnapshotReceiver:
-    """Per-battle ordering guard. Construct anew on battle/session reset.
-
-    Sequence numbers cannot wrap within one battle. A new battle UUID requires
-    a fresh receiver. Invalid and stale snapshots leave state untouched.
-    """
-    def __init__(self, battle_id):
-        if not isinstance(battle_id, uuid.UUID) or battle_id.int == 0:
-            raise ValueError('Invalid battle ID')
-        self.battle_id = battle_id
-        self.latest = None
-
-    def accept(self, payload):
-        snapshot = decode(payload)
-        if snapshot.battle_id != self.battle_id:
-            raise ValueError('Snapshot belongs to another battle')
-        if self.latest is not None and snapshot.sequence <= self.latest.sequence:
-            raise ValueError('Stale snapshot')
-        self.latest = snapshot
-        return snapshot

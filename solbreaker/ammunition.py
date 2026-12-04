@@ -21,7 +21,7 @@ def finish_magazine_reload(vehicle):
     vehicle.reload_at = 0.
     if vehicle.clip:
         return 0
-    switched = apply_queued_shell(vehicle)
+    switched = apply_queued_shell(vehicle) or switch_empty_shell(vehicle)
     vehicle.clip = min(vehicle.clip_size, vehicle.ammo)
     return switched
 
@@ -29,6 +29,18 @@ def finish_magazine_reload(vehicle):
 def apply_queued_shell(vehicle):
     pending, vehicle.next_shell = vehicle.next_shell, 0
     return pending if switch_shell(vehicle, pending) else 0
+
+
+def switch_empty_shell(vehicle):
+    """Select the queued or first available type when the current stock is empty."""
+    if vehicle.ammo > 0:
+        return 0
+    switched = apply_queued_shell(vehicle)
+    if switched:
+        return switched
+    shell_id = next((shell for shell, count in vehicle.ammo_by_shell.items()
+                     if shell != vehicle.shell_id and count > 0), 0)
+    return shell_id if switch_shell(vehicle, shell_id) else 0
 
 
 def apply_burst_shell_switch(vehicle):
@@ -39,12 +51,11 @@ def apply_burst_shell_switch(vehicle):
     return 0
 
 
-def spend_round(vehicle, unlimited, *, from_reserve=False):
+def spend_round(vehicle, unlimited):
     if not unlimited:
         vehicle.ammo -= 1
-    vehicle.ammo_by_shell[vehicle.shell_id] = vehicle.ammo
-    if not from_reserve or vehicle.clip > 0:
-        vehicle.clip -= 1
+        vehicle.ammo_by_shell[vehicle.shell_id] = vehicle.ammo
+    vehicle.clip -= 1
 
 
 def magazine_reload_allowed(vehicle):

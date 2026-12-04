@@ -5,7 +5,7 @@ temporary directory, Bullet connection, armor model, or destructive effects.
 """
 from array import array
 import copy
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 import hashlib
 import math
 from pathlib import Path
@@ -86,6 +86,10 @@ class ReplicaAssets:
     # rejected before it can construct or activate a dynamic body.
     _convex_shapes: object = None
     armor: object = None
+    # TimeStop loads the same complete OBJ meshes as the live world. Its
+    # startup message can carry the prepared paths instead of source arrays
+    # that the worker would only hash to get those paths back.
+    static_paths: tuple | None = None
 
     def prepare_terrain(self, terrain):
         return self.terrain_paths
@@ -101,10 +105,7 @@ class ReplicaSpec:
     destroyed: frozenset
     # Ordered source paths and owner IDs, not assumptions about native IDs.
     static_layout: tuple
-    experimental_6dof: bool
     experimental_ground_impacts: bool
-    wall_trampoline: bool
-    sprung_tracks: bool
     trace_dynamic_contacts: bool
     gravity: float
 
@@ -117,6 +118,14 @@ def _path(value):
 
 def _owner_static_layout(world, paths):
     available = {}
+    resolved = {}
+
+    def canonical(path):
+        value = resolved.get(path)
+        if value is None:
+            value = resolved[path] = _path(path)
+        return value
+
     for body in world.map_bodies | world.terrain_bodies:
         path = getattr(world, '_mesh_body_paths', {}).get(body)
         if path is None:
@@ -124,19 +133,20 @@ def _owner_static_layout(world, paths):
             path = shapes[0][4] if len(shapes) == 1 else None
         if not path or path in ('unknown_file', b'unknown_file'):
             raise ValueError('Cannot identify an owner static collision mesh')
-        available.setdefault(_path(path), []).append(body)
+        available.setdefault(canonical(path), []).append(body)
     for bodies in available.values():
         bodies.sort()
     layout = []
     for path, destroyed in paths:
-        matches = available.get(_path(path), [])
+        path = canonical(path)
+        matches = available.get(path, [])
         if matches:
             body = matches.pop(0)
         elif destroyed:
             body = None
         else:
             raise ValueError('Prepared mesh does not match the owner static world')
-        layout.append((_path(path), body))
+        layout.append((path, body))
     if any(available.values()):
         raise ValueError('Owner has unrepresented static collision bodies')
     return tuple(layout)
@@ -154,7 +164,7 @@ def _definition(source):
     return result
 
 
-def build_spec(world, *, include_armor=False):
+def build_spec(world, *, include_armor=False, compact=False):
     """Snapshot reusable geometry without serializing live native resources."""
     if world.closed or world.closing or not world.build_ready:
         raise ValueError('Drive replica requires a complete live collision world')
@@ -166,6 +176,17 @@ def build_spec(world, *, include_armor=False):
         terrain.heights = array('H', world.terrain.heights)
     else:
         terrain = copy.deepcopy(terrain)
+    primary = world.assets
+    prepared = None
+    if compact:
+        def paths(vertices, triangles):
+            return tuple(primary.mesh_files.partition(vertices, triangles))
+
+        prepared = (paths(primary.vertices, primary.triangles),
+                    {key: paths(obj.vertices, obj.triangles) for key, obj in primary.destructibles.items()})
+        # The worker uses vertex extents when calculating a prop's fall
+        # angle. Its Bullet triangles are read in full from the prepared OBJ.
+        destructibles = {key: replace(obj, triangles=None) for key, obj in primary.destructibles.items()}
     source_assets = [world.assets, *(world.assets_for(entity) for entity in world.poses)]
     for source in source_assets:
         if id(source) in assets_by_id:
@@ -177,9 +198,10 @@ def build_spec(world, *, include_armor=False):
             partitions[_partition_key(vertices, triangles)] = paths
             return paths
 
-        partition(source.vertices, source.triangles)
-        for obj in source.destructibles.values():
-            partition(obj.vertices, obj.triangles)
+        if prepared is None:
+            partition(source.vertices, source.triangles)
+            for obj in source.destructibles.values():
+                partition(obj.vertices, obj.triangles)
         terrain_paths = tuple(source.prepare_terrain(world.terrain))
         proxies = getattr(source, 'contact_proxies', None)
         if proxies:
@@ -189,27 +211,32 @@ def build_spec(world, *, include_armor=False):
         else:
             for name, vertices in source.tank_shapes:
                 meshes[_mesh_key(vertices)] = source.mesh_files.mesh(vertices)
-        replica = ReplicaAssets(source.vertices, source.triangles,
-            dict(source.destructibles), tuple(source.tank_shapes), source.turret_node,
+        replica = ReplicaAssets(None if compact else source.vertices, None if compact else source.triangles,
+            destructibles if compact else dict(source.destructibles),
+            tuple(source.tank_shapes), source.turret_node,
             tuple(source.hull_center), tuple(source.support), source.max_slope,
             source.forward_speed, source.reverse_speed, source.rotation_speed,
             source.definition if include_armor else _definition(source.definition), tuple(source.bounds),
             PreparedMeshes(meshes, partitions), terrain_paths, proxies,
-            armor=getattr(source, 'armor', None) if include_armor else None)
+            armor=getattr(source, 'armor', None) if include_armor else None, static_paths=prepared)
         assets_by_id[id(source)] = replica
     for entity in world.poses:
         replicas[entity] = assets_by_id[id(world.assets_for(entity))]
-    source = world.assets
-    static_paths = [(path, False) for path in source.mesh_files.partition(source.vertices, source.triangles)]
-    for key, obj in source.destructibles.items():
-        static_paths.extend((path, key in world.destroyed)
-                            for path in source.mesh_files.partition(obj.vertices, obj.triangles))
-    static_paths.extend((path, False) for path in source.prepare_terrain(world.terrain))
+    if prepared is None:
+        map_paths = primary.mesh_files.partition(primary.vertices, primary.triangles)
+        object_paths = {key: primary.mesh_files.partition(obj.vertices, obj.triangles)
+                        for key, obj in primary.destructibles.items()}
+    else:
+        map_paths, object_paths = prepared
+    static_paths = [(path, False) for path in map_paths]
+    for key, paths in object_paths.items():
+        static_paths.extend((path, key in world.destroyed) for path in paths)
+    static_paths.extend((path, False) for path in primary.prepare_terrain(world.terrain))
     return ReplicaSpec(terrain, assets_by_id[id(world.assets)], replicas,
         dict(world.poses), dict(world.gun_angles), frozenset(world.destroyed),
-        _owner_static_layout(world, static_paths), bool(world.experimental_6dof),
-        bool(world.experimental_ground_impacts), bool(world.wall_trampoline),
-        bool(world.sprung_tracks), bool(world.trace_dynamic_contacts), world.GRAVITY)
+        _owner_static_layout(world, static_paths),
+        bool(world.experimental_ground_impacts),
+        bool(world.trace_dynamic_contacts), world.GRAVITY)
 
 
 class _RejectDrive(Exception):
@@ -309,9 +336,7 @@ class DriveReplica:
     def __init__(self, spec):
         self.spec = spec
         self.world = _ReplicaWorld(spec.assets, spec.terrain, vehicles=spec.poses,
-            vehicle_assets=spec.vehicle_assets, experimental_6dof=spec.experimental_6dof,
-            experimental_ground_impacts=False, wall_trampoline=spec.wall_trampoline,
-            sprung_tracks=spec.sprung_tracks)
+            vehicle_assets=spec.vehicle_assets, experimental_ground_impacts=False)
         try:
             self.world.experimental_ground_impacts = spec.experimental_ground_impacts
             self.world.trace_dynamic_contacts = spec.trace_dynamic_contacts

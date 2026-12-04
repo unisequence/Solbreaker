@@ -9,11 +9,15 @@ import struct
 import zlib
 
 from .account import account_method, pickle_document, variable16
-from .battle import FINISH_REASONS, pb_int, pb_blob, participant_ids
+from .battle import (BATTLE_CLIENT_MODES, FINISH_REASONS, pb_int, pb_blob, participant_ids,
+                     tied_ffa_side, viewer_team, viewer_winner)
 from .mercury import packed_blob
+from .sense_leakage.match import MODE as SENSE_MODE
 
 
 def snapshot(arena, account_id, credits=None):
+    if getattr(arena, 'sense_match', None) and hasattr(arena, 'sense_result_view'):
+        arena = arena.sense_result_view(account_id)
     if not arena.started or not arena.finished_at:
         raise ValueError('Results require a finished battle')
     player = arena.players[account_id]
@@ -25,7 +29,7 @@ def snapshot(arena, account_id, credits=None):
     for v in arena.vehicles.values():
         reward = v.battle_reward(arena.winner == v.team)
         vehicles.append(dict(entity_id=v.entity_id, account_id=v.account_id or 0,
-            name=v.nickname, team=v.team, vehicle_type=int.from_bytes(v.descriptor[:2], 'little'),
+            name=v.nickname, team=viewer_team(arena, player, v.team), vehicle_type=int.from_bytes(v.descriptor[:2], 'little'),
             health=v.health, max_health=v.max_health, shots=v.shots, hits=v.hits,
             credits=reward.credits if v.account_id in arena.players else 0,
             economy=asdict(reward),
@@ -41,10 +45,12 @@ def snapshot(arena, account_id, credits=None):
                 and v.account_id not in getattr(arena, 'training_swappers', ())):
             vehicles[-1].update(xp=reward.vehicle_xp, free_xp=reward.free_xp)
     report = dict(unique_id=arena.unique_id, account_id=account_id,
-        vehicle_id=player.vehicle_id, team=player.team,
+        vehicle_id=player.vehicle_id, team=viewer_team(arena, player, player.team),
         arena_type=getattr(arena, 'client_map_id', arena.map_id), bonus_type=2,
         created=int(arena.created_at), duration=max(0, int(arena.finished_at-arena.started)),
-        winner=arena.winner, reason=arena.finish_reason, credits=credits, vehicles=vehicles)
+        winner=viewer_winner(arena, player, arena.winner), reason=arena.finish_reason, credits=credits, vehicles=vehicles)
+    if getattr(arena, 'battle_mode', None) == SENSE_MODE:
+        report['battle_mode'] = SENSE_MODE
     if player.inventory_id is not None and account_id not in getattr(arena, 'training_swappers', ()):
         own = next(v for v in vehicles if v['entity_id']==player.vehicle_id)
         report.update(inventory_id=player.inventory_id, vehicle_xp=own['xp'], free_xp=own['free_xp'])
@@ -89,14 +95,25 @@ def _public(v, credits=0, *, participant_id):
     return b''.join(pb_int(k, x) for k, x in fields.items()) + pb_blob(122,pb_int(5,5))
 
 
+def _winner(report, own):
+    # Older frozen sense reports stored a global draw even for the runners-up.
+    if report.get('battle_mode') == SENSE_MODE and report['winner'] == 0:
+        return tied_ffa_side(own['kills'], (v['kills'] for v in report['vehicles']))
+    return report['winner']
+
+
 def protobuf(report):
     own = next(v for v in report['vehicles'] if v['entity_id']==report['vehicle_id'])
     participants = participant_ids((v['entity_id'],v['account_id']) for v in report['vehicles'])
     # Pinned FinishReason reflection registration at0x706868/0x70687b.
     reason = FINISH_REASONS.get(report['reason'],1)
     data = b''.join(pb_int(k,v) for k,v in {1:report['arena_type'],
-        2:report['created'], 3:report['winner'], 4:reason,
+        2:report['created'], 3:_winner(report, own), 4:reason,
         5:report['duration'], 6:report['bonus_type']}.items())
+    sense = report.get('battle_mode') == SENSE_MODE
+    if sense:
+        # BattleResultsClient.gameModeID (field 9) drives the native results view model.
+        data += pb_int(9, BATTLE_CLIENT_MODES[SENSE_MODE])
     # Fields from the pinned BattleResultsClient.proto / BattleResultsFinalXp.
     final_xp = b''
     if 'vehicle_xp' in report:
@@ -124,6 +141,11 @@ def protobuf(report):
         update += b''.join(pb_int(8, value) for value in cost)
     data += pb_blob(150,update) + pb_int(183,report['credits'])
     for v in report['vehicles']:
+        if sense:
+            # The stock TeamPage sorter works on one collection at a time.
+            # All FFA contestants share its single visible results table. The
+            # recipient's personal victory/defeat is still field 3 above.
+            v = dict(v, team=report['team'])
         info = pb_blob(1,v['name'].encode()) + pb_int(3,v['team'])
         participant = participants[v['entity_id']]
         data += pb_blob(201,pb_int(1,participant) + pb_blob(2,info))
@@ -140,7 +162,8 @@ def document(report):
 def account_notification(report, created):
     own = next(v for v in report['vehicles'] if v['entity_id']==report['vehicle_id'])
     # The native short-result enum is 0=win, 1=defeat, 2=draw; not a bool.
-    outcome = 2 if report['winner']==0 else int(report['winner']!=report['team'])
+    winner = _winner(report, own)
+    outcome = 2 if winner == 0 else int(winner != report['team'])
     short = dict(arenaUniqueID=report['unique_id'],arenaTypeID=report['arena_type'],
         serializedVehType=own['vehicle_type'],arenaCreateTime=report['created'],
         isWinner=outcome,credits=report['credits'],xp=report.get('vehicle_xp',0))

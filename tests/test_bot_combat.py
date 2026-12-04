@@ -241,7 +241,7 @@ class CombatManeuverTests(unittest.TestCase):
         world=SimpleNamespace(motion={},destroyed=set(),
             _static_rays=Mock(side_effect=AssertionError('Combat jink cast a world ray')))
         arena=SimpleNamespace(vehicles={entity:bot,300:enemy},training_bots={entity:ai},
-            world=world,players={},step_count=0,recon=None,
+            world=world,players={},step_count=0,recon=None,sense_lobby=False,
             _training_bot_braking_acceleration=lambda _:12.,
             _training_bot_closing_speed=lambda *_:0.)
         director=BotDirector(arena)

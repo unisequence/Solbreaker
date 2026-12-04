@@ -15,11 +15,3 @@ def requested_enabled(environ=None):
     if value not in ('0', '1'):
         raise ValueError(name + ' must be 0 or 1')
     return value == '1'
-
-
-def verify_running_recon(running, requested):
-    """Require the canonical boolean reported by the current local server."""
-    actual = running.get('recon_enabled')
-    if type(actual) is not bool or actual != requested:
-        raise ValueError('The running server has a different or unknown recon setting. '
-                         'Stop that server and restart with the requested SOLBREAKER_RECON_ENABLED setting.')

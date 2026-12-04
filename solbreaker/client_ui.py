@@ -4,6 +4,7 @@ Only the lab overlay is writable. The pinned game and the Steam installation
 stay intact; generated game resources are never part of the repository.
 """
 import hashlib
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from . import dvpl, client_branding, client_provisions, client_recon, client_bot
 from .client_practice_picker import STRINGS as PRACTICE_PICKER_STRINGS
 from .consumables import GRAVITY_JUMP_SPEC
 from .localization import login_error_labels
-from .profile import BOT_QUEUE_TITLES, PROVING_GROUND_DESCRIPTION, PROVING_GROUND_TITLE
+from .profile import BOT_QUEUE_TITLES, PROVING_GROUND_DESCRIPTION, PROVING_GROUND_TITLE, SENSE_TITLE, SENSE_DESCRIPTION
 
 
 BASE_HEADER = "UI/Screens3/Lobby/Common/Headers/BaseHeader.yaml.dvpl"
@@ -41,7 +42,19 @@ GAME_TYPE_CARD = "UI/Screens/Lobby/Hangar/GameTypeSelector.yaml.dvpl"
 BATTLE_LOADING = "UI/Screens/Battle/BattleLoadingScreen.yaml.dvpl"
 BATTLE_LOADING_STYLES = "UI/Screens/Battle/Styles/BattleLoadingScreenStyles.yaml.dvpl"
 BATTLE_LOADING_RESOURCES = (BATTLE_LOADING, BATTLE_LOADING_STYLES)
-GRAVITY_ABILITIES = "XML/item_defs/vehicles/common/consumables/lunar.xml.dvpl"
+RESULTS_ROOT = 'UI/Screens3/Lobby/BattleResults/'
+RESULTS_FOOTER = RESULTS_ROOT + 'Common/BattleResultsFooter.yaml.dvpl'
+RESULTS_LABEL = RESULTS_ROOT + 'Common/InfoLabel.yaml.dvpl'
+RESULTS_TABLE = RESULTS_ROOT + 'TeamEffectiveness/TeamEffectivenessTable.yaml.dvpl'
+RESULTS_ROW = RESULTS_ROOT + 'TeamEffectiveness/CommandRow.yaml.dvpl'
+RESULTS_TABLE_INIT = RESULTS_ROOT + 'TeamEffectiveness/TeamEffectivenessTable.animation.dvpl'
+RESULTS_RESOURCES = (RESULTS_FOOTER, RESULTS_LABEL, RESULTS_TABLE, RESULTS_ROW, RESULTS_TABLE_INIT)
+SENSE_RESULT_CONTESTANT_LIMIT = 18  # Archived matches can still have 18 contestants.
+EQUIPMENT_CATALOG = "XML/item_defs/vehicles/common/"
+GRAVITY_ABILITIES = EQUIPMENT_CATALOG + "consumables/lunar.xml.dvpl"
+SENSE_EFFECT_CATALOGS = (GRAVITY_ABILITIES, *(EQUIPMENT_CATALOG + path + ".xml.dvpl" for path in (
+    "consumables/madgames", "consumables/hellgames", "consumables/bossmode",
+    "provisions/madgames", "provisions/hellgames", "provisions/bossmode")))
 AVATAR_RATING = "UI/Screens3/Lobby/Hangar/PlayerAvatarWithRating.yaml.dvpl"
 CALIBRATION_POPUP = "UI/Screens3/Lobby/Hangar/CalibrationPopup.yaml.dvpl"
 NOTIFICATION_7X7 = "UI/Screens3/Lobby/Hangar/Notification7x7Enabled.yaml.dvpl"
@@ -57,17 +70,19 @@ SETTINGS_CASE_RESOURCES = (
 )
 HIDDEN_SECTIONS = ("crew_skills", "clans", "tournaments")
 PROVING_GROUND_MAP_NAME = '#maps:solbreaker_proving_ground:06_rudniki_rd/solbreaker_proving_ground.sc2'
-LOCAL_MAP_STRING_PREFIXES = ("#maps:user_map:", "#maps:solbreaker_proving_ground:")
+SENSE_LOBBY_MAP_NAME = '#maps:solbreaker_sense_lobby:06_rudniki_rd/solbreaker_sense_lobby.sc2'
+LOCAL_MAP_STRING_PREFIXES = ("#maps:user_map:", "#maps:solbreaker_proving_ground:",
+                             "#maps:solbreaker_sense_lobby:")
 UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTORY_PANEL, INVENTORY_ACTIONS,
                 HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL, INVENTORY,
                 SIDEBAR, COMMUNITY_LIST, ACCOUNT_OPTIONS, KEYBOARD_OPTIONS, GAME_TYPES, GAME_TYPE_CARD,
                 AVATAR_RATING, CALIBRATION_POPUP, NOTIFICATION_7X7, *SETTINGS_CASE_RESOURCES,
-                LOGIN_ENTRY, SERVER_SELECTION, SERVER_MAP_ELEMENT, *BATTLE_LOADING_RESOURCES,
+                LOGIN_ENTRY, SERVER_SELECTION, SERVER_MAP_ELEMENT, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                 client_battle_settings.FORM, client_battle_settings.ROOM,
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 45
+SANDBOX_BINDINGS_VERSION = 55
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -199,6 +214,13 @@ LOCAL_MODE_STRINGS = {
                  'Local/BotsDescription': 'Fight alongside allied bots against enemy bots.',
                  PROVING_GROUND_TITLE: 'PROVING GROUND',
                  PROVING_GROUND_MAP_NAME: 'Proving Ground',
+                 SENSE_LOBBY_MAP_NAME: 'Voting Lobby',
+                 SENSE_TITLE: 'sense leakage', SENSE_DESCRIPTION: 'potato.',
+                 'Local/Sense/Watch': 'Watch bots',
+                 'Local/Sense/Objective': 'Free-for-all. Score the most kills in 10 minutes.',
+                 'Local/Sense/Personal': 'You', 'Local/Sense/Opponents': 'Opponents',
+                 'Local/Sense/Standings': 'Individual standings',
+                 'Local/Sense/Placement': 'Place %(place) of %(count) · Kills %(kills)',
                  PROVING_GROUND_DESCRIPTION: 'Explore the proving ground solo. To play together, select Proving Ground when creating a training room.',
                  'Local/TargetTitle': 'TRAINING GROUND',
                  'Local/TargetDescription': 'Drive freely and practice against stationary targets.'},
@@ -207,15 +229,78 @@ LOCAL_MODE_STRINGS = {
                  'Local/BotsDescription': 'Бой вместе с союзными ботами против команды противника.',
                  PROVING_GROUND_TITLE: 'ИСПЫТАТЕЛЬНЫЙ ПОЛИГОН',
                  PROVING_GROUND_MAP_NAME: 'Испытательный полигон',
+                 SENSE_LOBBY_MAP_NAME: 'Лобби голосования',
+                 SENSE_TITLE: 'утечка смысла', SENSE_DESCRIPTION: 'картошка.',
+                 'Local/Sense/Watch': 'Наблюдать за ботами',
+                 'Local/Sense/Objective': 'Каждый сам за себя. За 10 минут уничтожь больше противников, чем остальные.',
+                 'Local/Sense/Personal': 'Ты', 'Local/Sense/Opponents': 'Соперники',
+                 'Local/Sense/Standings': 'Личный зачёт',
+                 'Local/Sense/Placement': 'Место %(place) из %(count) · Уничтожено %(kills)',
                  PROVING_GROUND_DESCRIPTION: 'Свободные испытания на отдельной карте. Чтобы играть с друзьями, выбери «Испытательный полигон» при создании тренировочной комнаты.',
                  'Local/TargetTitle': 'ПОЛИГОН',
                  'Local/TargetDescription': 'Свободная езда и стрельба по неподвижным мишеням.'},
+}
+SENSE_DRAW_DESCRIPTIONS = {
+    21: ('Dash forward or backward.', 'Рывок вперёд или назад.'),
+    22: ('Spend HP to increase your damage.', 'Тратит прочность и усиливает урон.'),
+    24: ('Boost engine power and top speed.', 'Повышает мощность двигателя и скорость.'),
+    25: ('Go invisible and move faster.', 'Скрывает танк и ускоряет движение.'),
+    26: ('Mark a target to deal more damage to it.', 'Повышает твой урон по отмеченной цели.'),
+    36: ('Mark a target that loses HP as it moves.', 'Отмеченная цель теряет прочность при движении.'),
+    37: ('Return to your position and HP four seconds ago.', 'Возвращает положение и прочность четырьмя секундами ранее.'),
+    38: ('Make your tank look destroyed to opponents.', 'Твой танк выглядит уничтоженным для противников.'),
+    42: ('Aim at a target to expose it to extra damage.', 'Отметь цель в прицеле, чтобы усилить урон по ней.'),
+    43: ('Turn a target’s hull in a random direction.', 'Разворачивает корпус цели в случайную сторону.'),
+    44: ('Leap up and in the direction of movement.', 'Подбрасывает танк вверх по ходу движения.'),
+    46: ('Push back and damage nearby opponents.', 'Отбрасывает ближайших противников и наносит урон.'),
+    52: ('Restore your HP and harm nearby opponents.', 'Лечит твой танк и наносит урон ближайшим противникам.'),
+    62: ('Damage opponents with an explosion around your tank.', 'Взрыв вокруг танка наносит урон противникам.'),
+    67: ('Charge a shot that poisons its victim.', 'Заряжает выстрел, который отравляет цель.'),
+    72: ('Place a trap that pulls opponents in.', 'Ставит ловушку, которая притягивает противников.'),
+    74: ('Increase damage dealt and taken. Aim and reload faster.', 'Повышает исходящий и входящий урон, ускоряет сведение и перезарядку.'),
+    75: ('Reflect part of the damage you take.', 'Отражает часть полученного урона.'),
+    244: ('Recover ammunition and reload faster.', 'Восполняет боекомплект и ускоряет перезарядку.'),
+    245: ('Shoot a plunger to yank a distant enemy straight toward you.',
+          'Выстреливает вантузом и с силой притягивает далёкого врага к тебе.'),
+    246: ('Slam nearby enemies, launching them and breaking their tracks.',
+          'Бьёт по области перед собой, подбрасывая врагов и сбивая им гусеницы.'),
+    247: ('Slap a nearby opponent to send them flying with light damage.',
+          'Шлёпает ближайшего врага с лёгким уроном и мощным отбросом.'),
+    248: ('problem delivery service.', 'доставка проблем.'),
+    249: ('Equip the test tool. Fire to push a nearby target.', 'Достаёт испытательный инструмент. Выстрел отбрасывает близкую цель.'),
+    250: ('Act inside a temporary branch while time outside stands still.',
+          'Позволяет действовать во временной ветке, пока снаружи время стоит.'),
+    251: ('Toss a banana peel that sends the first enemy over it spinning.',
+          'Кидает банановую кожуру — первый наехавший враг улетает в дикий занос.'),
+    252: ('Blast a wide sonic cone that launches every opponent in front of you.',
+          'Выдаёт широкий звуковой залп, сдувая всех противников перед собой.'),
+    253: ('Instantly swap positions and momentum with an opponent in sight.',
+          'Мгновенно меняет тебя местами и скоростью с противником в прицеле.'),
+}
+SENSE_DRAW_STRINGS = {
+    'Title': ('ABILITY DRAW', 'ВЫДАЧА СПОСОБНОСТЕЙ'),
+    'Respawn': ('RESPAWN IN', 'ДО ВОЗРОЖДЕНИЯ'),
+    'Passive': ('PASSIVE ABILITIES', 'ПАССИВНЫЕ СПОСОБНОСТИ'),
+    'ImpulseTool/Name': ('Impulse Tool', 'Импульсный инструмент'),
+    'PortableProblems/Name': ('portable problems', 'переносные проблемы'),
+    'Fish/Name': ('fish', 'рыба'),
+    'Banhammer/Name': ('banhammer', 'банхаммер'),
+    'Plunger/Name': ('plunger', 'вантуз'),
+    'Banana/Name': ('banana peel', 'банановая кожура'),
+    'Megaphone/Name': ('megaphone', 'мегафон'),
+    'Swapper/Name': ('swapper', 'сваппер'),
+}
+SENSE_ITEM_NOTICE_STRINGS = {
+    'Local/SiWait': ('Wait a moment before switching items.', 'Подожди немного перед сменой предмета.'),
+    'Local/SiBusy': ('Item action in progress.', 'Предмет ещё действует.'),
+    'Local/SiLoad': ('Item reloading.', 'Предмет перезаряжается.'),
+    'Local/SiMiss': ('No usable target.', 'Нет подходящей цели.'),
 }
 BOT_QUEUE_STRINGS = {
     relative: {
         title: f'{client_battle_settings.STRINGS[mode_locale][name_key].upper()} ({suffix})'
         for (mode, title), name_key in zip(
-            BOT_QUEUE_TITLES.items(), client_battle_settings.MODE_KEYS, strict=True)
+            BOT_QUEUE_TITLES.items(), client_battle_settings.BOT_MODE_KEYS, strict=True)
         for mode_locale in ('en' if mode == 'mad_games' else locale,)
     }
     for relative, locale, suffix in (
@@ -227,13 +312,15 @@ BATTLE_LOADING_MODES = {
     'hellgames': 'Uprising',
     'bossmode': 'BigBoss',
     'gravitizing': 'Gravity',
+    'virtual': 'Sense',
 }
 BATTLE_LOADING_STRINGS = {
     relative: {
         'Local/BattleLoading/Elimination': elimination,
         **{
-            f'Local/BattleLoading/{key}': client_battle_settings.STRINGS[
-                'en' if key == 'MadGames' else locale][key].upper()
+            f'Local/BattleLoading/{key}': (
+                LOCAL_MODE_STRINGS[relative][SENSE_TITLE] if key == 'Sense'
+                else client_battle_settings.STRINGS['en' if key == 'MadGames' else locale][key].upper())
             for key in (*BATTLE_LOADING_MODES.values(), 'Supremacy')
         },
     }
@@ -299,6 +386,19 @@ def _local_labels(relative):
         **{f'Local/BattleSettings/{key}': value
            for key, value in client_battle_settings.STRINGS[locale].items()},
         **{f'Local/SbSetup{key}': values[index] for key, values in setup_strings.items()},
+        **{f'Local/Sense/Draw/{key}': values[index] for key, values in SENSE_DRAW_STRINGS.items()},
+        **{f'Local/Sense/Draw/Description/{ident}': values[index]
+           for ident, values in SENSE_DRAW_DESCRIPTIONS.items()},
+        '#solbreaker:Sense/ImpulseTool/Name': SENSE_DRAW_STRINGS['ImpulseTool/Name'][index],
+        'Local/Sense/ImpulseTool/Name': SENSE_DRAW_STRINGS['ImpulseTool/Name'][index],
+        'Local/Sense/PortableProblems/Name': SENSE_DRAW_STRINGS['PortableProblems/Name'][index],
+        'Local/Sense/Fish/Name': SENSE_DRAW_STRINGS['Fish/Name'][index],
+        'Local/Sense/Banhammer/Name': SENSE_DRAW_STRINGS['Banhammer/Name'][index],
+        'Local/Sense/Plunger/Name': SENSE_DRAW_STRINGS['Plunger/Name'][index],
+        'Local/Sense/Banana/Name': SENSE_DRAW_STRINGS['Banana/Name'][index],
+        'Local/Sense/Megaphone/Name': SENSE_DRAW_STRINGS['Megaphone/Name'][index],
+        'Local/Sense/Swapper/Name': SENSE_DRAW_STRINGS['Swapper/Name'][index],
+        **{key: values[index] for key, values in SENSE_ITEM_NOTICE_STRINGS.items()},
         **COMMUNITY_STRINGS[relative],
     }
     labels['gameplaymode/Supremacy'] = labels['Local/BattleLoading/Supremacy']
@@ -474,11 +574,46 @@ def _battle_loading_labels(document):
             'path': 'value',
             'components': {'UITextComponent': {'text': f'Local/BattleLoading/{key}'}},
         }]
+    # UITipsView sets the stock hintText from its random hints when the map
+    # loads. Give the objective its own text slot within that same control.
+    hint, = (n for n in walk_dicts(document) if n.get('name') == 'hint')
+    hint['components']['LinearLayout']['skipInvisible'] = True
+    stock, = (n for n in hint['children'] if n.get('path') == 'hintText')
+    objective = deepcopy(stock)
+    # The imported Tips prototype normally uses only its own font sheet.
+    # Its stock text must also see the battle loading screen's mode selector.
+    stock['components']['StyleSheet'] = {
+        'inheritsStylesFromParent': True,
+        'styles': '~res:/UI/Screens/Fonts.yaml;~res:/UI/Screens/Battle/Styles/BattleLoadingScreenStyles.yaml'}
+    stock['components']['UIOpacityComponent'] = {}
+    del objective['path']
+    objective.update(name='sense-objective', **{'class': 'UIStaticText', 'input': False})
+    components = objective['components']
+    components['UITextComponent']['text'] = 'Local/Sense/Objective'
+    components['SizePolicy']['verticalPolicy'] = 'PercentOfContent'
+    components['Anchor'] = {'hCenterAnchorEnabled': True}
+    components['StyleSheet'] = {'inheritsStylesFromParent': True,
+                                'styles': '~res:/UI/Screens/Fonts.yaml'}
+    hint['children'].append(objective)
+    header, = (n for n in walk_dicts(document) if n.get('name') == 'table-header')
+    for name, key in (('title-left', 'Personal'), ('title-right', 'Opponents')):
+        stock, = (n for n in header['children'] if n['name'] == name)
+        label = deepcopy(stock)
+        label['name'] = 'sense-' + name
+        label['components']['UITextComponent']['text'] = 'Local/Sense/' + key
+        header['children'].append(label)
 
 
 def _battle_loading_styles(document):
     styles = document['StyleSheets']
     styles.extend([
+        {'selectors': ['#sense-objective', '#sense-title-left', '#sense-title-right'],
+         'properties': {'visible': False}},
+        {'selectors': ['.virtual * #sense-objective', '.virtual * #sense-title-left', '.virtual * #sense-title-right'],
+         'properties': {'visible': True}},
+        {'selectors': ['.virtual * #hintText', '.virtual * #title-left', '.virtual * #title-right'],
+         'properties': {'visible': False}},
+        {'selectors': ['.virtual * #hintText'], 'properties': {'opacity-opacity': 0.}},
         {'selectors': [f'#solbreaker-loading-{mode_class}' for mode_class in BATTLE_LOADING_MODES],
          'properties': {'visible': False}},
         {'selectors': [f'.{mode_class} * #solbreaker-loading-{mode_class}'
@@ -496,11 +631,86 @@ def _battle_loading_styles(document):
     ])
 
 
-def patched_resource(source, relative, *, navigation_enabled=True):
-    if relative in CONSUMABLE_STRINGS:
-        return patched_strings(source, relative, navigation_enabled=navigation_enabled)
+def _sense_result_widgets(document, relative):
+    sense = 'int(gameplayMode) == 21'
+
+    def control(name):
+        found, = (n for n in walk_dicts(document) if n.get('name') == name)
+        return found
+
+    if relative == RESULTS_FOOTER:
+        root = control('BattleResultsFooter')
+        variables = root['components']['UIDataLocalBindingsComponent']['data']
+        title, = (row for row in variables if row[1] == 'gameModeStr')
+        title[2] = f'when {sense} -> "{SENSE_TITLE}", ({title[2]})'
+        # DAVA's results model has no individual place. Compare actual kills
+        # so equal scores share a place even if the table is re-sorted by XP.
+        ahead = ' + '.join(
+            f'(when senseCount > {i} and senseContestants[{i}].kills > senseKills -> 1, 0)'
+            for i in range(SENSE_RESULT_CONTESTANT_LIMIT))
+        variables.extend([
+            ['vector<TeamData>', 'senseContestants', 'results.teams.my.dataSort'],
+            ['int', 'senseCount', 'Size(senseContestants)'],
+            ['int', 'senseKills', 'results.battleStats.vehiclesDestroyed'],
+            ['int', 'sensePlace', f'when {sense} -> 1 + {ahead}, 0'],
+        ])
+        game_type = control('GameType')['components']['UIChildComponent0']
+        game_type['condition'] = f'({sense}) or ({game_type["condition"]})'
+        game_type['args']['caption'] = (
+            f'when {sense} -> format(localize("Local/Sense/Placement"), '
+            '{ "place" = sensePlace; "count" = senseCount; "kills" = senseKills; }), ""')
+    elif relative == RESULTS_LABEL:
+        control('InfoLabel')['components']['UIDataParamsComponent']['params'].append(
+            ['string', 'caption', '""', '""'])
+        text, = (b for b in control('Value')['bindings'] if b[0] == 'UITextComponent.text')
+        text[1] = f'when caption != "" -> caption, textValue == "{SENSE_TITLE}" -> localize(textValue), {text[1]}'
+    elif relative == RESULTS_ROW:
+        text, = (b for b in control('Kills')['bindings'] if b[0] == 'UITextComponent.text')
+        text[1] = f'when int(gameMode) == 21 -> data.kills, ({text[1]})'
+    elif relative == RESULTS_TABLE:
+        root = control('TeamEffectivenessTable')
+        local = root['components']['UIDataLocalBindingsComponent']['data']
+        local.insert(0, ['bool', 'senseResults', sense])
+        title, = (row for row in local if row[1] == 'myTeamTitle')
+        title[2] = f'when senseResults -> "Local/Sense/Standings", ({title[2]})'
+        for node in walk_dicts(document):
+            for binding in node.get('bindings', ()):
+                prop, expr = binding[:2]
+                if prop == 'SizePolicy.horizontalValue' and expr == '(rowWidth * 2) + 1':
+                    binding[1] = 'when senseResults -> rowWidth, ' + expr
+        # Only the personal competition has one list. The native repeat
+        # template normally pads both columns with teamData.teamTable.
+        mine = control('MyCommandRows')['components']['UIRepeatComponent']
+        mine['dataContainer'] = 'when senseResults -> myTeamData, teamData.teamTable'
+        # The stock first-show animation otherwise moves rows from their old
+        # damage-sorted slots and asks other players' rows for the local selection.
+        mine['args']['item'] = 'when senseResults -> _index, (' + mine['args']['item'] + ')'
+        other = control('EnemyCommandRows')
+        other['components']['UIRepeatComponent']['dataContainer'] = (
+            'when senseResults -> null, teamData.teamTable')
+        control('TableNav')['components']['LinearLayout']['skipInvisible'] = True
+        control('scrollContainerControl')['components']['LinearLayout']['skipInvisible'] = True
+        for name in ('EnemyTeam', 'Separators', 'VerticalSeparatorWrapper',
+                     'VerticalLineTopHolder', 'VerticalLineBottomHolder'):
+            control(name).setdefault('bindings', []).append(['visible', 'not senseResults'])
+        for binding in other['bindings']:
+            if binding[0] == 'visible':
+                binding[1] = 'not senseResults and (' + binding[1] + ')'
+
+
+def _sense_effect_catalog(source, relative):
+    from .sense_leakage.abilities import CATALOG
+
+    root = ElementTree.fromstring(dvpl.read(source))
+    # The battle-effects loader filters its particle and sound sources using
+    # the arena's game mode and the native equipment XML names.
+    names = {ability.spec.tag for ability in CATALOG}
+    names.update(('engineBoostII', 'damageBoostII', 'reloadBoostII', 'rammingII', 'lightningII'))
+    for equipment in root:
+        if equipment.tag in names and (mode_filter := equipment.find('gameModeFilter')) is not None:
+            if mode_filter.find('virtual') is None:
+                ElementTree.SubElement(mode_filter, 'virtual')
     if relative == GRAVITY_ABILITIES:
-        root = ElementTree.fromstring(dvpl.read(source))
         jump = root.find('gravityJump')
         if jump is None or jump.findtext('id') != str(GRAVITY_JUMP_SPEC.ident):
             raise ValueError('Unsupported Lunar ability catalog')
@@ -511,9 +721,27 @@ def patched_resource(source, relative, *, navigation_enabled=True):
         vehicle = ElementTree.SubElement(exclude, 'vehicle')
         ElementTree.SubElement(vehicle, 'tags').text = 'heavyTank'
         jump.find('script/cooldown').text = f'{GRAVITY_JUMP_SPEC.cooldown:g}'
-        return dvpl.encode(ElementTree.tostring(root, encoding='utf-8'))
+    return dvpl.encode(ElementTree.tostring(root, encoding='utf-8'))
+
+
+def patched_resource(source, relative, *, navigation_enabled=True):
+    if relative in CONSUMABLE_STRINGS:
+        return patched_strings(source, relative, navigation_enabled=navigation_enabled)
+    if relative in SENSE_EFFECT_CATALOGS:
+        return _sense_effect_catalog(source, relative)
     if relative not in UI_RESOURCES:
         raise ValueError(f"Unsupported UI resource: {relative}")
+    if relative == RESULTS_TABLE_INIT:
+        text = dvpl.read(source).decode()
+        header = 'animation TeamEffectiveness(bool replacing)'
+        if not text.startswith(header) or '{' not in text:
+            raise ValueError('Unsupported native team results animation')
+        opening = text.index('{') + 1
+        sort = ('\n    if (int(gameplayMode) == 21)\n    {\n'
+                '        ChangeData(selectedFilter, int(eTeamEffectivenessFilterType.Kills));\n'
+                '        Event("TeamPageTableSorting", arg1 = eTeamEffectivenessFilterType.Kills, '
+                'arg2 = false);\n    }\n')
+        return dvpl.encode((text[:opening] + sort + text[opening:]).encode())
     if relative == BASE_LOBBY_ACTIONS:
         text = dvpl.read(source).decode('utf-8')
         return dvpl.encode((text + '''
@@ -554,6 +782,8 @@ action SolbreakerSettingsSaved(int arg1)
         _battle_loading_labels(document)
     elif relative == BATTLE_LOADING_STYLES:
         _battle_loading_styles(document)
+    elif relative in RESULTS_RESOURCES:
+        _sense_result_widgets(document, relative)
     elif relative == BASE_LOBBY:
         root, = [n for n in document['Prototypes'] if n.get('name') == 'BaseLobby']
         root['components']['UIDataLocalVarsComponent']['data'].append(
@@ -690,7 +920,7 @@ action SolbreakerSettingsSaved(int arg1)
             raise ValueError('Unsupported game type card')
         root.setdefault('bindings', []).append(['visible',
             'mode.gameMode == eGameMode.Regular or mode.gameMode == eGameMode.Rating or ('
-            + client_bot_mode.CARD_PROVING_GROUND + ')'])
+            + client_bot_mode.CARD_PROVING_GROUND + ') or (' + client_bot_mode.CARD_SENSE + ')'])
         client_bot_mode.patch_card(document)
     elif relative == GAME_TYPES:
         panes = [item for item in walk_dicts(document) if item.get('name') == 'Pane'
@@ -793,6 +1023,16 @@ def local_directory(path, pinned_game):
         raise
 
 
+def sense_card_patches():
+    assets = Path(__file__).with_name('assets')
+    cover = client_bot_mode.SENSE_COVER.removeprefix('~res:/')
+    return {
+        f'{cover}{suffix}.packed.webp.dvpl':
+        dvpl.encode((assets / f'{Path(cover).name}{suffix}.packed.webp').read_bytes())
+        for suffix in ('', '@2x')
+    }
+
+
 def community_icon_patches():
     assets = Path(__file__).with_name('assets')
     return {
@@ -853,6 +1093,7 @@ def install_ui_guards(lab):
     patches = {name: patched_resource(game / "Data" / name, name)
                for name in (*UI_RESOURCES, *CONSUMABLE_STRINGS)}
     patches.update(community_icon_patches())
+    patches.update(sense_card_patches())
     from .server_identity import server_name
     name = server_name(manifest)
     source_game = Path(manifest.get('source_game', game)).resolve(strict=True)
@@ -874,9 +1115,10 @@ def install_ui_guards(lab):
     provision_source = source / client_provisions.RESOURCE
     if provision_source.is_file():
         patches[client_provisions.RESOURCE] = client_provisions.patched_resource(provision_source)
-    gravity_source = source / GRAVITY_ABILITIES
-    if gravity_source.is_file():
-        patches[GRAVITY_ABILITIES] = patched_resource(gravity_source, GRAVITY_ABILITIES)
+    for relative in SENSE_EFFECT_CATALOGS:
+        original = source / relative
+        if original.is_file():
+            patches[relative] = patched_resource(original, relative)
     patches.update(client_branding.patches())
     patches.update(client_battle_settings.extra_resources())
     training_screen = source / client_battle_settings.TRAINING_SCREEN
@@ -953,7 +1195,9 @@ def install_sandbox_bindings(lab, manifest):
         INVENTORY_PANEL: patched_resource(source/'Data'/INVENTORY_PANEL, INVENTORY_PANEL),
         GAME_TYPE_CARD: patched_resource(source/'Data'/GAME_TYPE_CARD, GAME_TYPE_CARD),
     }
-    for relative in (*SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, GRAVITY_ABILITIES, COMMUNITY_LIST):
+    patches.update(sense_card_patches())
+    for relative in (*SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
+                     *SENSE_EFFECT_CATALOGS, COMMUNITY_LIST):
         original = source/'Data'/relative
         if original.is_file():
             patches[relative] = patched_resource(original, relative)

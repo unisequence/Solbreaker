@@ -16,6 +16,8 @@ import yaml
 from .dava_scene import active_nodes, components, scene
 from .dvpl import read
 from .base_capture import CapturePoint
+from .lobbymap import KEY as SENSE_LOBBY_KEY, MAP_ID as SENSE_LOBBY_ID
+from .sense_leakage.match import CAPACITY as SENSE_CAPACITY, LOBBY_MODE as SENSE_LOBBY_MODE, MODE as SENSE_MODE
 from .supremacy import StrategicPoint
 
 
@@ -41,6 +43,7 @@ _SUPPORTED = {
     # catalog does not contain this artist map.
     "user_map": 100,
     "solbreaker_proving_ground": 107,
+    SENSE_LOBBY_KEY: SENSE_LOBBY_ID,
 }
 MAP_CATALOG_RESOURCE = "maps.yaml.dvpl"
 _HIDDEN_MAPS = frozenset(key for key, ident in _SUPPORTED.items() if 44 <= ident <= 72)
@@ -75,6 +78,8 @@ def map_camouflage_slot(map_id):
 
 
 def room_team_capacity(map_id, mode, settings):
+    if mode in (SENSE_MODE, SENSE_LOBBY_MODE):
+        return SENSE_CAPACITY // 2
     from .roster import LARGE_TEAM_SIZE, TEAM_SIZE
     if settings is not None and settings.large_teams:
         if map_team_capacity(map_id) < TEAM_SIZE:
@@ -84,6 +89,8 @@ def room_team_capacity(map_id, mode, settings):
 
 
 def room_battle_capacity(map_id, mode, settings):
+    if mode in (SENSE_MODE, SENSE_LOBBY_MODE):
+        return SENSE_CAPACITY
     from .roster import LARGE_BATTLE_SIZE
     if settings is not None and settings.large_teams:
         # room_team_capacity owns the small-map validation.
@@ -157,6 +164,8 @@ def room_map_spec(spec, capacity):
 
 
 def map_team_capacity(map_id):
+    if map_id == SENSE_LOBBY_ID:
+        return 9
     return 5 if map_id in (_SUPPORTED["rudniki_01"], _SUPPORTED["rudniki_02"]) else 7
 
 # Local training placement shared by solo and room runtimes.
@@ -225,7 +234,7 @@ def supported_maps(game=None):
     overlay, so it naturally stays out of the pinned game view.
     """
     if game is None:
-        return (*_SUPPORTED, *WEATHER_MAPS)
+        return (*(key for key in _SUPPORTED if key != SENSE_LOBBY_KEY), *WEATHER_MAPS)
     return tuple(training_map_catalog(game).values())
 
 
@@ -260,7 +269,7 @@ def training_map_catalog(game):
     result = {}
     for key, expected_id in _SUPPORTED.items():
         row = maps.get(key)
-        if (not isinstance(row, dict) or type(row.get("id")) is not int
+        if (key == SENSE_LOBBY_KEY or not isinstance(row, dict) or type(row.get("id")) is not int
                 or row["id"] != expected_id
                 or (key not in _HIDDEN_MAPS and row.get("avaliableInTrainingRoom") is not True)):
             continue
@@ -305,7 +314,8 @@ def _load_map_spec(game, key):
     if not isinstance(row, dict):
         raise ValueError(f"Pinned map catalog has no entry for {key}")
     if (row.get("id") != _SUPPORTED[key]
-            or (key not in _HIDDEN_MAPS and row.get("avaliableInTrainingRoom") is not True)):
+            or (key not in _HIDDEN_MAPS and key != SENSE_LOBBY_KEY
+                and row.get("avaliableInTrainingRoom") is not True)):
         raise ValueError(f"Pinned map metadata does not admit {key} for training")
 
     local_name = row.get("localName")

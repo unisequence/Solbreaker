@@ -290,6 +290,7 @@ class ProvingGroundTests(TestCase):
         world.cid = bullet.connect(bullet.DIRECT)
         self.addCleanup(bullet.disconnect, world.cid)
         world.collision_zone = rules.in_pvp
+        world.tank_collisions = True
         world.suspended_entities = set()
         world._body_zones = {}
         shape = bullet.createCollisionShape(bullet.GEOM_BOX, halfExtents=(1.,1.,1.), physicsClientId=world.cid)

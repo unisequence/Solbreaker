@@ -20,7 +20,7 @@ class UnifiedDynamicsTests(unittest.TestCase):
         vehicles = [arena.vehicle_for(account) for account in (1, 2)]
         world = arena.world = CollisionWorld(assets, ground,
             vehicles={v.entity_id: v.pose for v in vehicles},
-            experimental_6dof=True, experimental_ground_impacts=True, sprung_tracks=True)
+            experimental_ground_impacts=True)
         for vehicle, z, yaw in zip(vehicles, (5., -5.), (math.pi, 0.)):
             vehicle.health = vehicle.max_health = 5000
             vehicle.pose = Pose((0., 24., z), yaw)
