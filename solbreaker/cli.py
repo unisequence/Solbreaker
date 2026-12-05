@@ -89,6 +89,11 @@ def main(argv=None):
     t49 = commands.add_parser('restore-t49-textures', help='Restore T49 P textures from an owned Steam depot')
     t49.add_argument('--lab', type=Path, required=True)
     t49.add_argument('--source', type=Path, required=True)
+    stock_exe = commands.add_parser(
+        'restore-stock-exe',
+        help='Download only stock 11.21 wotblitz.exe (~74 MB) via DepotDownloader QR',
+    )
+    stock_exe.add_argument('--lab', type=Path, required=True)
     for mode in ('gui', 'tui'):
         interface = commands.add_parser(mode, help='Open the Solbreaker management interface')
         interface.add_argument('--config', type=Path, default=Path('runtime/manager.json'))
@@ -192,6 +197,11 @@ def main(argv=None):
         elif args.command == 'restore-t49-textures':
             from .client_t49_textures import restore
             result = restore(args.lab, args.source)
+        elif args.command == 'restore-stock-exe':
+            from .connection import ensure_lab
+            from .steam_depot import restore_stock_exe_from_depot
+            lab_path, manifest = ensure_lab(args.lab)
+            result = restore_stock_exe_from_depot(lab_path, manifest)
         elif args.command == 'manage-depot':
             from . import managed_depot
             record = managed_depot.read_record(args.receipt)

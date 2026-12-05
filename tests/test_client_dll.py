@@ -147,9 +147,61 @@ class ClientDllTests(TestCase):
                 self.assertEqual(reverted['client_exe_sha256'], stock_sha)
                 self.assertEqual((lab / 'client' / 'wotblitz.exe').read_bytes(), stock_bytes)
 
-            # Unrecognized executable raises ValueError instead of silently launching broken binary.
+            # Unrecognized executable raises StockExecutableRestoreError with ~74 MB QR hint.
             (lab / 'client' / 'wotblitz.exe').write_bytes(b'CORRUPT')
             with (mock.patch.object(client_patch, 'BUILD_SHA256', stock_sha),
                   mock.patch.object(client_dll, 'STOCK_UNPATCH_TABLE', unpatch_table)):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(client_dll.StockExecutableRestoreError) as ctx:
                     client_dll.restore_stock_executable(lab, standalone_manifest)
+                self.assertIn('74 МБ', str(ctx.exception))
+                self.assertIn('QR', str(ctx.exception))
+
+    def test_single_exe_depot_fallback_downloads_verifies_and_forbids_remember_password(self):
+        import hashlib
+        import json
+        from unittest import mock
+        from solbreaker import client_patch, steam_depot
+
+        stock_bytes = b'STOCK-WOTBLITZ-11.21-EXE'
+        stock_sha = hashlib.sha256(stock_bytes).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp) / 'lab'
+            (lab / 'client').mkdir(parents=True)
+            (lab / 'client' / 'wotblitz.exe').write_bytes(b'BROKEN')
+            manifest = {'client_exe_sha256': 'deadbeef'}
+            (lab / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+
+            captured_cmd = []
+
+            def fake_run(cmd):
+                captured_cmd.extend(cmd)
+                self.assertIn('-manifest', cmd)
+                self.assertIn('-filelist', cmd)
+                self.assertIn('-qr', cmd)
+                self.assertNotIn('-remember-password', cmd)
+                filelist = Path(cmd[cmd.index('-filelist') + 1])
+                self.assertEqual(filelist.read_text(encoding='utf-8').strip(), 'wotblitz.exe')
+                out_dir = Path(cmd[cmd.index('-dir') + 1])
+                (out_dir / 'wotblitz.exe').write_bytes(stock_bytes)
+                return 0
+
+            with mock.patch.object(client_patch, 'BUILD_SHA256', stock_sha):
+                updated = steam_depot.restore_stock_exe_from_depot(
+                    lab, manifest, downloader='DepotDownloader', run_command=fake_run)
+                self.assertEqual(updated['client_exe_sha256'], stock_sha)
+                self.assertEqual((lab / 'client' / 'wotblitz.exe').read_bytes(), stock_bytes)
+
+            # Hash mismatch leaves existing executable untouched.
+            (lab / 'client' / 'wotblitz.exe').write_bytes(b'KEEP-ME')
+
+            def bad_hash_run(cmd):
+                out_dir = Path(cmd[cmd.index('-dir') + 1])
+                (out_dir / 'wotblitz.exe').write_bytes(b'WRONG-EXE')
+                return 0
+
+            with mock.patch.object(client_patch, 'BUILD_SHA256', stock_sha):
+                with self.assertRaises(ValueError):
+                    steam_depot.restore_stock_exe_from_depot(
+                        lab, manifest, downloader='DepotDownloader', run_command=bad_hash_run)
+                self.assertEqual((lab / 'client' / 'wotblitz.exe').read_bytes(), b'KEEP-ME')

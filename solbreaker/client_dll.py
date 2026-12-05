@@ -309,6 +309,10 @@ def unpatch_to_stock(data: bytes, *, table_path: Path | None = None) -> bytes | 
     return bytes(buf)
 
 
+class StockExecutableRestoreError(ValueError):
+    """Raised when wotblitz.exe cannot be restored to stock 11.21 locally."""
+
+
 def restore_stock_executable(lab: Path, manifest: dict) -> dict:
     """Restore unmodified stock wotblitz.exe in a client lab.
 
@@ -353,9 +357,11 @@ def restore_stock_executable(lab: Path, manifest: dict) -> dict:
         client_patch._write_manifest(lab / 'manifest.json', updated)
         return updated
 
-    raise ValueError(
-        'Не удалось восстановить стоковый wotblitz.exe 11.21. '
-        'Пересоздай клиент из депо 11.21.0.1235_7376187.'
+    raise StockExecutableRestoreError(
+        'wotblitz.exe не совпадает со стоковой сборкой 11.21 и не откатывается локально. '
+        'Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader '
+        '(команда restore-stock-exe, вход по QR в приложении Steam) '
+        'или пересоздать клиент полностью из депо 11.21.0.1235_7376187.'
     )
 
 

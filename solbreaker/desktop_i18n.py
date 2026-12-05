@@ -218,6 +218,7 @@ ENGLISH = {
     'Ноутбук (без Numpad)': 'Laptop (no Numpad)',
     'Клавиши песочницы': 'Sandbox key preset',
     'Набор клавиш песочницы по умолчанию при сбросе управления.': 'Default sandbox keybinding preset when resetting controls.',
+    'wotblitz.exe не совпадает со стоковой сборкой 11.21. Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader (нужен QR в приложении Steam) или пересоздать клиент полностью.': 'wotblitz.exe does not match stock build 11.21. You can download only wotblitz.exe (~74 MB) via DepotDownloader (Steam app QR sign-in required) or recreate the client completely.',
     'Сохранить параметры': 'Save settings',
     'Применить сетевой TOML': 'Apply network TOML',
     'Подробности подготовки и запуска': 'Setup and launch details',

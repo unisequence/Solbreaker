@@ -4,10 +4,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 
-from .build_info import STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
+from .build_info import BUILD_SHA256, STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
 from .resource_copy import resource_tree_facts
 from .resource_source import inspect_game
 
@@ -86,3 +89,56 @@ def verify_depot(game, *, progress=None, cancelled=lambda: False, catalog=CATALO
     if resource_tree_facts(game, include_change_time=False) != before:
         raise ValueError('Файлы изменились во время проверки. Дождись окончания загрузки и повтори проверку')
     return dict(facts, files=len(files), bytes=total, tree_fingerprint=before['fingerprint'])
+
+
+def single_exe_command(downloader, target_dir: Path, filelist_path: Path) -> list[str]:
+    """Build DepotDownloader args to fetch only stock 11.21 wotblitz.exe (~74 MB) via QR."""
+    return [
+        str(downloader),
+        '-app', str(STEAM_APP),
+        '-depot', str(STEAM_DEPOT),
+        '-manifest', str(STEAM_MANIFEST),
+        '-filelist', str(filelist_path),
+        '-qr',
+        '-dir', str(target_dir),
+    ]
+
+
+def restore_stock_exe_from_depot(lab: Path, manifest: dict, *, downloader=None, run_command=None) -> dict:
+    """Download only stock 11.21 wotblitz.exe (~74 MB) via DepotDownloader QR and verify SHA-256."""
+    from . import client_patch
+
+    lab = Path(lab)
+    target = lab / 'client' / 'wotblitz.exe'
+    exe_tool = downloader or bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
+    if not exe_tool:
+        raise ValueError(
+            'DepotDownloader не найден. Установи его или пересоздай клиент полностью из депо 11.21.'
+        )
+    runner = run_command or (lambda cmd: subprocess.run(cmd, check=False).returncode)
+    with tempfile.TemporaryDirectory(prefix='solbreaker-stock-exe-', dir=lab) as tmp:
+        tmp_dir = Path(tmp)
+        filelist = tmp_dir / 'filelist.txt'
+        filelist.write_text('wotblitz.exe\n', encoding='utf-8')
+        out_dir = tmp_dir / 'depot'
+        out_dir.mkdir()
+        cmd = single_exe_command(exe_tool, out_dir, filelist)
+        code = runner(cmd)
+        if code != 0:
+            raise ValueError(
+                f'DepotDownloader завершился с ошибкой ({code}). '
+                'Повтори вход по QR в приложении Steam или пересоздай клиент полностью.'
+            )
+        downloaded = out_dir / 'wotblitz.exe'
+        if not downloaded.is_file():
+            raise ValueError('DepotDownloader не скачал wotblitz.exe. Пересоздай клиент полностью.')
+        raw = downloaded.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != client_patch.BUILD_SHA256:
+            raise ValueError(
+                'Скачанный wotblitz.exe не совпал с эталонным SHA-256 сборки 11.21. '
+                'Пересоздай клиент полностью.'
+            )
+        client_patch._write_client(target, raw)
+    updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
+    client_patch._write_manifest(lab / 'manifest.json', updated)
+    return updated
