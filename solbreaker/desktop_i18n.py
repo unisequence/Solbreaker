@@ -212,6 +212,8 @@ ENGLISH = {
     'HTTP-порт': 'HTTP port',
     'UDP-порт входа': 'Login UDP port',
     'Использовать уже собранные Rust-библиотеки': 'Use prebuilt Rust libraries',
+    'DX11-шейдеры (ACES, Bloom, SSAO)': 'DX11 shaders (ACES, Bloom, SSAO)',
+    'Экспериментальный постпроцессинг в d3d11.dll. По умолчанию выключен.': 'Experimental post-processing in d3d11.dll. Disabled by default.',
     'Сохранить параметры': 'Save settings',
     'Применить сетевой TOML': 'Apply network TOML',
     'Подробности подготовки и запуска': 'Setup and launch details',

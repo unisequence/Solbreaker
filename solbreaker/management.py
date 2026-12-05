@@ -117,6 +117,7 @@ class Settings:
     server_name: str = 'Solbreaker'
     sandbox: bool = False
     map_lighting: str = 'original'
+    dx11_shaders: bool = False
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -142,7 +143,7 @@ class Settings:
             elif name == 'server_name':
                 from .server_identity import validate_name
                 validate_name(value)
-            elif name in ('reuse_native', 'remember_login', 'sandbox'):
+            elif name in ('reuse_native', 'remember_login', 'sandbox', 'dx11_shaders'):
                 if type(value) is not bool:
                     raise ValueError('Неверное значение логической настройки')
             elif not isinstance(value, str) or '\0' in value:
@@ -294,6 +295,8 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
             args += ['--replay', str(replay)]
         args.append('--auto-login' if settings.remember_login else '--no-auto-login')
         args += ['--lighting', settings.map_lighting]
+        if settings.dx11_shaders:
+            args.append('--dx11-shaders')
         if server_url:
             args += ['--url', server_url]
         elif connection:

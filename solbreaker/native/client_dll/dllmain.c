@@ -54,6 +54,25 @@ static void *real_proc(const char *name) {
     return mod ? GetProcAddress(mod, name) : NULL;
 }
 
+static int env_flag_set(const char *name) {
+    typedef DWORD (STDCALL *GetEnvFn)(LPCSTR, char *, DWORD);
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return 0;
+    GetEnvFn fn = (GetEnvFn)GetProcAddress(k32, "GetEnvironmentVariableA");
+    if (!fn) return 0;
+    char buf[8];
+    DWORD n = fn(name, buf, (DWORD)sizeof(buf));
+    return n > 0 && buf[0] != '0';
+}
+
+/* DX11 shader pack is opt-in (SOLBREAKER_DX11_SHADERS=1) so the critical
+ * TLS/recon/battle-settings/sandbox proxy never touches DXGI/D3D11 vtables
+ * unless explicitly requested. */
+static int dx11_shaders_enabled(void) {
+    if (env_flag_set("SOLBREAKER_NO_DX11_HOOK")) return 0;
+    return env_flag_set("SOLBREAKER_DX11_SHADERS");
+}
+
 BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
@@ -69,21 +88,14 @@ BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
                 sb_recon_bridge_install();
                 sb_battle_settings_install();
             }
-            sb_shader_pack_init(g_client_dir);
+            if (dx11_shaders_enabled()) {
+                sb_shader_pack_init(g_client_dir);
+            } else {
+                sb_log_str("[solbreaker] dx11 shader hook disabled (opt-in via SOLBREAKER_DX11_SHADERS=1)");
+            }
         }
     }
     return 1;
-}
-
-static int dx11_hook_disabled(void) {
-    typedef DWORD (STDCALL *GetEnvFn)(LPCSTR, char *, DWORD);
-    HMODULE k32 = GetModuleHandleA("kernel32.dll");
-    if (!k32) return 0;
-    GetEnvFn fn = (GetEnvFn)GetProcAddress(k32, "GetEnvironmentVariableA");
-    if (!fn) return 0;
-    char buf[8];
-    DWORD n = fn("SOLBREAKER_NO_DX11_HOOK", buf, (DWORD)sizeof(buf));
-    return n > 0 && buf[0] != '0';
 }
 
 HRESULT STDCALL sb_D3D11CreateDevice(
@@ -95,7 +107,7 @@ HRESULT STDCALL sb_D3D11CreateDevice(
     Fn fn = (Fn)real_proc("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && !dx11_hook_disabled()) {
+    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && dx11_shaders_enabled()) {
         sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, NULL);
     }
     return hr;
@@ -112,7 +124,7 @@ HRESULT STDCALL sb_D3D11CreateDeviceAndSwapChain(
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver,
                     sc_desc, out_sc, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && !dx11_hook_disabled()) {
+    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && dx11_shaders_enabled()) {
         sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, out_sc ? *out_sc : NULL);
     }
     return hr;

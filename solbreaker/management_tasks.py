@@ -109,7 +109,7 @@ def refresh_client_resources(lab, manifest, lighting, *, use_external_source=Tru
         install_motion_blur(lab, manifest)
 
 
-def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None, refresh_lan=False):
+def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None, refresh_lan=False, dx11_shaders=False):
     if replay is not None:
         replay = Path(replay).expanduser().resolve()
         if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
@@ -177,6 +177,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .client_tls import configure_environment
         from .client_dll import configure_wine_environment
         environment = dict(os.environ, SteamAppId='444200', SteamGameId='444200')
+        if dx11_shaders:
+            environment['SOLBREAKER_DX11_SHADERS'] = '1'
         configure_environment(environment, lab, manifest)
         configure_wine_environment(environment, lab)
         if sys.platform == 'win32':

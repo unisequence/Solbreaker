@@ -1237,6 +1237,10 @@ class Window(QMainWindow):
         self.reuse = QCheckBox(tr('Использовать уже собранные Rust-библиотеки'))
         self.reuse.setChecked(self.manager.settings.reuse_native)
         column.addWidget(self.reuse)
+        self.dx11_shaders = QCheckBox(tr('DX11-шейдеры (ACES, Bloom, SSAO)'))
+        self.dx11_shaders.setToolTip(tr('Экспериментальный постпроцессинг в d3d11.dll. По умолчанию выключен.'))
+        self.dx11_shaders.setChecked(self.manager.settings.dx11_shaders)
+        column.addWidget(self.dx11_shaders)
         actions = QHBoxLayout()
         actions.addWidget(button(tr('Сохранить параметры'), self.save, True))
         actions.addWidget(button(tr('Применить сетевой TOML'), lambda: self.execute('network')))
@@ -1285,6 +1289,7 @@ class Window(QMainWindow):
                 values[key] = field.value() if isinstance(field, QSpinBox) else field.text().strip()
         values['reuse_native'] = self.reuse.isChecked()
         values['sandbox'] = self.sandbox.isChecked()
+        values['dx11_shaders'] = self.dx11_shaders.isChecked()
         return Settings(**values)
 
     def create_windows_shortcut(self):
@@ -1329,6 +1334,7 @@ class Window(QMainWindow):
                 field.setText(value)
         self.reuse.setChecked(self.manager.settings.reuse_native)
         self.sandbox.setChecked(self.manager.settings.sandbox)
+        self.dx11_shaders.setChecked(self.manager.settings.dx11_shaders)
 
     def save(self, **changes):
         try:
