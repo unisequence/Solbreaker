@@ -981,7 +981,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     projectiles=len(a.projectiles),steps=a.step_count,dropped_seconds=a.dropped_time,
                     simulation=(a.owner_simulation if getattr(a, 'owner_backed', False)
                                 and hasattr(a, 'owner_simulation') else
-                                runtime_status(getattr(a,'world',None),getattr(a,'drive_workers',None))))
+                                runtime_status(getattr(a,'world',None))))
                     for a in self.arenas.arenas.values()]}
 
     def tick(self):

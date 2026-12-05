@@ -502,6 +502,7 @@ solbreaker/sense_leakage/spawn_pads.py
 solbreaker/sense_leakage/swapper.py
 solbreaker/sense_leakage/swapper_assets.py
 solbreaker/sense_leakage/vfx_assets.py
+solbreaker/runtime_config.py
 solbreaker/sandbox.py
 solbreaker/server.py
 solbreaker/server_benchmark.py

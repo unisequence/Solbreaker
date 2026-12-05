@@ -364,7 +364,7 @@ class Trace:
                                    for name, attr in (('engine', 'engines'), ('ammo', 'ammo_racks'), ('fuel', 'fuels'))},
                           vehicles=_vehicle_state(arena))
             from .sim_native import runtime_status
-            record['runtime'] = runtime_status(arena.world, arena.drive_workers)
+            record['runtime'] = runtime_status(arena.world)
         record['capture_ns'] = time.perf_counter_ns()-capture_started
         recorder = get_recorder()
         if recorder is not None:

@@ -221,17 +221,10 @@ class UprisingTests(TestCase):
             return workers.closed
 
         world.replace_training_body.side_effect = replace_body
-        workers.advance_close.side_effect = release_workers
-        arena.drive_workers = workers
-        arena._drive_workers_attempted = True
         with patch.object(arena, 'world', world):
             arena.reserve_training_seat(1)
             arena.reenter_training(1, scene, None, ())
-            workers.advance_close.assert_called_once_with()
-            self.assertTrue(workers.closing)
-            self.assertFalse(arena._drive_workers_attempted)
             arena.step(1.)
-            self.assertIsNone(arena.drive_workers)
             replacement = arena.vehicle_for(1)
             self.assertEqual(replacement.entity_id, tank.entity_id)
             self.assertEqual(replacement.health, 800)

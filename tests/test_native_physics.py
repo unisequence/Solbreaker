@@ -100,11 +100,6 @@ class MassModelTests(unittest.TestCase):
 
 
 class NativeLibraryTests(unittest.TestCase):
-    def test_invalid_backend_setting_is_rejected(self):
-        with patch.dict(os.environ, SOLBREAKER_NATIVE_PHYSICS='auto'):
-            with self.assertRaisesRegex(ValueError, 'SOLBREAKER_NATIVE_PHYSICS must be 0 or 1'):
-                CollisionWorld(None, None)
-
     def test_height_grid_shares_native_uint16_and_converts_legacy_samples(self):
         samples = array('H', (0, 1, 65534, 65535))
         actual = height_grid(SimpleNamespace(size=2, heights=samples))
@@ -151,15 +146,10 @@ class NativePhysicsTests(unittest.TestCase):
         offset = matrix(pose.yaw, pose.pitch, pose.roll) @ world.dynamic_bodies[entity].center_of_mass
         return world._center_velocity(world.motion[entity].velocity, world.flight_spin(entity), offset)
 
-    def world(self, assets, enabled=None, *, gravity=CollisionWorld.GRAVITY, large_battle=False):
-        with patch.dict(os.environ):
-            if enabled is None:
-                os.environ.pop('SOLBREAKER_NATIVE_PHYSICS', None)
-            else:
-                os.environ['SOLBREAKER_NATIVE_PHYSICS'] = str(int(enabled))
-            result = CollisionWorld(assets, terrain(),
-                vehicles={200:Pose((0.,0.,0.),0.), 201:Pose((15.,0.,10.),0.)},
-                experimental_ground_impacts=True, gravity=gravity, large_battle=large_battle)
+    def world(self, assets, *, gravity=CollisionWorld.GRAVITY, large_battle=False):
+        result = CollisionWorld(assets, terrain(),
+            vehicles={200:Pose((0.,0.,0.),0.), 201:Pose((15.,0.,10.),0.)},
+            experimental_ground_impacts=True, gravity=gravity, large_battle=large_battle)
         self.addCleanup(result.close)
         return result
 
@@ -207,11 +197,10 @@ class NativePhysicsTests(unittest.TestCase):
         self.assertTrue(world.destroy(7, (1., 0.)))
         self.assertEqual(native.query(operation='rays', rays=rays)[0][0], -1)
 
-    def test_no_flag_uses_native_and_explicit_zero_uses_legacy(self):
+    def test_native_physics_is_always_active(self):
         assets = self.assets('flat')
-        native, legacy = self.world(assets), self.world(assets, False)
+        native = self.world(assets)
         self.assertIsNotNone(native._native_physics)
-        self.assertIsNone(legacy._native_physics)
         native.move(.05, 0., 200, dt=1/60)
         self.assertEqual(native._native_physics.steps, 1)
 
@@ -574,20 +563,19 @@ class NativePhysicsTests(unittest.TestCase):
         self.addCleanup(result.mesh_files.close)
         return result
 
-    def test_ground_movement_matches_existing_wall_and_prop_paths(self):
+    def test_ground_movement_handles_flat_wall_and_prop_paths(self):
         for scenario in ('flat','wall','prop'):
             with self.subTest(scenario=scenario):
                 assets = self.assets(scenario)
-                baseline, native = self.world(assets, False), self.world(assets)
+                native = self.world(assets)
                 for frame in range(180):
-                    for world in (baseline,native):
-                        world.begin_ground_step()
-                        world.move(.05, .002 if frame>120 else 0., 200, dt=1/60)
-                    a,b = baseline.poses[200], native.poses[200]
-                    np.testing.assert_allclose((*a.position,a.yaw,a.pitch,a.roll),
-                        (*b.position,b.yaw,b.pitch,b.roll), atol=1e-7, rtol=0.)
-                    self.assertEqual(baseline.last_contact, native.last_contact)
-                self.assertEqual(baseline.destroyed, native.destroyed)
+                    native.begin_ground_step()
+                    native.move(.05, .002 if frame>120 else 0., 200, dt=1/60)
+                self.assertEqual(native._native_physics.steps, 180)
+                if scenario == 'wall':
+                    self.assertLess(native.poses[200].position[2], 3.)
+                elif scenario == 'prop':
+                    self.assertTrue(native.destroyed)
 
     def test_ground_contact_loop_does_not_call_python_solver(self):
         world = self.world(self.assets('wall'))
@@ -947,29 +935,27 @@ class NativePhysicsTests(unittest.TestCase):
             self.assertLess(pose.position[1], .6)
 
     def test_grounded_tank_can_reverse_out_of_existing_rock_overlap(self):
-        for native in (False, True):
-            with self.subTest(native=native):
-                assets = self.assets('rock')
-                assets.vertices = box((-5., 0., 4.), (5., 3., 6.))
-                world = self.world(assets, native)
-                entity = 200
-                start = Pose((0., .05, 2.32), 0.)
-                world.relocate_training_body(entity, start)
+        assets = self.assets('rock')
+        assets.vertices = box((-5., 0., 4.), (5., 3., 6.))
+        world = self.world(assets)
+        entity = 200
+        start = Pose((0., .05, 2.32), 0.)
+        world.relocate_training_body(entity, start)
 
-                pose, moved = world.move(.024, 0., entity, dt=1/60)
-                self.assertFalse(moved)
-                self.assertEqual(pose, start)
-                for _ in range(20):
-                    previous = pose
-                    pose, moved = world.move(-.024, 0., entity, dt=1/60)
-                    self.assertTrue(moved)
-                    self.assertLess(pose.position[2], previous.position[2])
-                    self.assertTrue(world.motion[entity].grounded)
-                self.assertFalse(world._contacts(pose, entity, suspension=True))
+        pose, moved = world.move(.024, 0., entity, dt=1/60)
+        self.assertFalse(moved)
+        self.assertEqual(pose, start)
+        for _ in range(20):
+            previous = pose
+            pose, moved = world.move(-.024, 0., entity, dt=1/60)
+            self.assertTrue(moved)
+            self.assertLess(pose.position[2], previous.position[2])
+            self.assertTrue(world.motion[entity].grounded)
+        self.assertFalse(world._contacts(pose, entity, suspension=True))
 
-                for _ in range(30):
-                    pose, _ = world.move(.024, 0., entity, dt=1/60)
-                self.assertLessEqual(pose.position[2], 2.)
+        for _ in range(30):
+            pose, _ = world.move(.024, 0., entity, dt=1/60)
+        self.assertLessEqual(pose.position[2], 2.)
 
     def test_airborne_body_collides_with_static_cover_and_grounded_tanks(self):
         for obstacle, launch_z, tank_z, limit in (('wall', -3., 20., 2.15),
@@ -1028,20 +1014,18 @@ class NativePhysicsTests(unittest.TestCase):
         self.assertEqual(world.poses[200], deep)
 
     def test_red_border_preserves_ground_motion_along_the_wall(self):
-        for native in (False, True):
-            with self.subTest(native=native):
-                assets = self.assets('flat')
-                assets.bounds = (-20., -20., 20., 20.)
-                world = self.world(assets, native)
-                world.relocate_training_body(200, world.ground_pose(18.4, 0., 0., entity=200))
-                for _ in range(24):
-                    world.move(0., 0., 200, dt=1/60, planar_displacement=(.17, .12))
-                x, _, z = world.poses[200].position
-                self.assertGreater(x, 18.4)
-                self.assertLess(x, 19.)
-                self.assertGreater(z, 2.7)
-                self.assertTrue(world.motion[200].grounded)
-                self.assertIsNone(world.last_wall_recoil)
+        assets = self.assets('flat')
+        assets.bounds = (-20., -20., 20., 20.)
+        world = self.world(assets)
+        world.relocate_training_body(200, world.ground_pose(18.4, 0., 0., entity=200))
+        for _ in range(24):
+            world.move(0., 0., 200, dt=1/60, planar_displacement=(.17, .12))
+        x, _, z = world.poses[200].position
+        self.assertGreater(x, 18.4)
+        self.assertLess(x, 19.)
+        self.assertGreater(z, 2.7)
+        self.assertTrue(world.motion[200].grounded)
+        self.assertIsNone(world.last_wall_recoil)
 
     def test_red_border_removes_only_outward_air_velocity(self):
         assets = self.assets('flat')

@@ -365,16 +365,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         # Private native-lab instrumentation only.  It records the state after
         # every fixed drive integration without changing the protocol cadence
         # or emitting any client-visible battle event.
-        self.drive_trace = os.environ.get('SOLBREAKER_DRIVE_TRACE') == '1'
+        from .runtime_config import RuntimeConfig
+        self.drive_trace = RuntimeConfig.from_env().drive_trace
         self.closed = False
         self.retiring = False
         self.world = None
-        self.drive_workers = None
-        self._drive_workers_attempted = False
-        self._drive_workers_retry_at = 0.
         self._vehicles_configured = False
         self._incremental_loading = bool(incremental)
-        self.parallel_drive_stats = Counter()
         self.building = False
         self.shell = collision_scene.armor.shell if collision_scene else shell
         teams = [a.get('team',i%2+1) for i,a in enumerate(accounts)]
@@ -756,14 +753,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         self._settle_large_team_spawns(complete.value)
                 finally:
                     self._navigation_cpu_ms += (time.thread_time()-cpu)*1000
-        # Replica construction belongs to loading for both build modes. A
-        # synchronous caller otherwise pays build_spec/spawn on its first
-        # live physics step (55 ms in the Fort/14 startup trace).
-        self._ensure_drive_workers()
-        if self.drive_workers is not None:
-            self.drive_workers.poll()
-            # A ready world can start immediately. The regular drive path
-            # runs on the owner until speculative workers become ready.
         self.building = False
         return True
 
@@ -1808,10 +1797,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._bot_navigation_builder = None
         if self.bot_director is not None and self.bot_director.navigation is not None:
             self.bot_director.navigation.close()
-        if self.drive_workers is not None:
-            if not self.drive_workers.advance_close():
-                return False
-            self.drive_workers = None
         if self.world is None or self.world.advance_close():
             for scene in self._owned_bot_scenes:
                 scene.close()
@@ -2022,11 +2007,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _start_if_ready(self, now=None):
         if not self.started and not self.finished_at and all(p.loaded for p in self.players.values() if p.attached):
             now = time.monotonic() if now is None else now
-            # Let replicas finish constructing before opening the live frame
-            # loop. A failed pool already has the ordinary local-drive fallback.
-            workers = self.drive_workers
-            if self.prebattle_seconds and workers is not None and not workers.ready and not workers.failed:
-                return
             if self.prebattle_seconds and not self.prebattle_end:
                 self.prebattle_end = now + self.prebattle_seconds
                 self.emit('period', period=2, seconds=self.prebattle_seconds, winner=0)
@@ -2521,10 +2501,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.emit('training_reentry', entity)
 
     def _refresh_training_geometry(self):
-        if self.drive_workers is not None:
-            # The main simulation handles driving while the replicas rebuild.
-            self.drive_workers.advance_close()
-            self._drive_workers_attempted = False
         if self.time_stop is not None:
             self.time_stop.refresh_geometry()
 
@@ -5186,174 +5162,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._observe_landing(vehicle, now)
         return moved
 
-    def _ensure_drive_workers(self):
-        if self.sense_lobby or self.proving_ground or getattr(self.world, '_native_physics', None) is not None:
-            return
-        if (self.drive_workers is not None or self._drive_workers_attempted
-                or not isinstance(self.world,CollisionWorld)
-                or not self.world.build_ready
-                or sum(self._player_attached(v) for v in self.vehicles.values()) < 6):
-            return
-        now = time.monotonic()
-        if now < self._drive_workers_retry_at:
-            return
-        from .drive_workers import configured_workers, DriveWorkers, WorkerCapacityError, has_worker_capacity
-        count = configured_workers()
-        adaptive = os.environ.get('SOLBREAKER_SIM_WORKERS', 'auto') == 'auto'
-        if not count:
-            self._drive_workers_attempted = True
-            return
-        # Another arena can temporarily own the bounded process capacity.
-        # Avoid constructing a replica until it is available, and poll at a
-        # bounded rate instead of doing work on every simulation step.
-        if not has_worker_capacity(1 if adaptive else count):
-            self._drive_workers_retry_at = now + 1.
-            return
-        try:
-            from .drive_replica import build_spec
-            spec = build_spec(self.world)
-            self.drive_workers = (DriveWorkers(spec,count,allow_partial=True) if adaptive
-                                  else DriveWorkers(spec,count))
-        except WorkerCapacityError:
-            # Capacity may have changed since the cheap check above.
-            self._drive_workers_retry_at = now + 1.
-        except Exception:
-            self._drive_workers_attempted = True
-            self.parallel_drive_stats['startup_failed'] += 1
-        else:
-            self._drive_workers_attempted = True
-
     def _drive_vehicles(self, vehicles, dt, now):
-        world = self.world
-        native = getattr(world, '_native_physics', None)
-        if native is not None:
-            self._last_drive_parallel = False
-            return {v.entity_id: self._drive(v, dt, now) for v in vehicles}
-        adaptive = (os.environ.get('SOLBREAKER_SIM_WORKERS','auto') == 'auto'
-            or os.environ.get('SOLBREAKER_ADAPTIVE_DRIVE') == '1')
-        pool = self.drive_workers
-        if (not adaptive or type(self) is not Arena or type(world) is not CollisionWorld
-                or not getattr(getattr(world,'_rust_drive',None),'_pipeline_enabled',False)
-                or pool is None or not pool.ready):
-            return Arena._drive_vehicles_impl(self,vehicles,dt,now)
-        from .drive_workers import DriveDispatchPolicy
-        policy = getattr(self,'_drive_dispatch_policy',None)
-        if policy is None:
-            policy = self._drive_dispatch_policy = DriveDispatchPolicy()
-        mode = policy.choose()
-        before = time.perf_counter_ns()
-        if mode == 'serial':
-            self._ensure_drive_workers()
-            if self.drive_workers is not None:
-                self.drive_workers.poll()
-            self._last_drive_parallel = False
-            result = {v.entity_id:self._drive(v,dt,now) for v in vehicles}
-        else:
-            result = Arena._drive_vehicles_impl(self,vehicles,dt,now)
-        policy.observe('parallel' if self._last_drive_parallel else 'serial',
-                       time.perf_counter_ns()-before)
-        return result
-
-    def _drive_vehicles_impl(self, vehicles, dt, now):
-        """Prepare own-vehicle inputs, then commit moves in the original order.
-
-        Workers execute the existing solver speculatively. Replies share one
-        frame barrier of at most 2 ms; missing or rejected results use world.move.
-        Damage, destruction, ramming and dynamic integration stay on the owner.
-        """
-        world = self.world
-        self._ensure_drive_workers()
-        pool = self.drive_workers
-        if pool is not None:
-            pool.poll()
-        dynamic = (getattr(world, 'dynamic_bodies', None)
-                   or getattr(world, 'pending_dynamics', None))
-        if pool is None or not pool.ready or dynamic:
-            self._last_drive_parallel = False
-            return {v.entity_id:self._drive(v,dt,now) for v in vehicles}
-        self._last_drive_parallel = True
-
-        from dataclasses import replace
-        from .drive_jobs import DriveJob, capture_state
-        from .drive_replica import accept_reply, sensor_rect
-        flows, jobs = [], []
-        for vehicle in vehicles:
-            flow = self._drive_steps(vehicle,dt,now)
-            try:
-                args,options = next(flow)
-            except StopIteration as done:
-                flows.append((vehicle,None,None,None,done.value))
-                continue
-            entity = vehicle.entity_id
-            flows.append((vehicle,flow,args,options,None))
-            state = world.motion[entity]
-            seen = world._synced.get(entity)
-            if (state.grounded and entity not in world.dynamic_bodies
-                    and entity not in world.pending_dynamics and seen is not None
-                    and entity not in world.open_map_borders
-                    and seen[0] == world.poses[entity] and seen[1] is state):
-                jobs.append(DriveJob(entity,world.poses[entity],replace(state),
-                    args[0],args[1],options,capture_state(world,entity),
-                    world._drive_efforts.get(entity,(0.,0.,0.)),world.gun_angles[entity]))
-        # Reserve the head for the owner: its computation overlaps tail jobs.
-        reserve = max(1,math.ceil(len(jobs)/(pool.count+1)))
-        tail = jobs[reserve:]
-        revision = frozenset(world.destroyed)
-        # A speculative proposal whose current sensor already overlaps a
-        # neighbour is very likely to fail the later footprint admission.
-        # Leave such moves to the authoritative owner; never skip a move.
-        # This is only a hint: neighbours can move before admission.
-        bounds = None
-        if tail:
-            try:
-                initial = {entity:sensor_rect(world,entity) for entity in world.bodies}
-                gap = world.GROUND_CONTACT_GAP
-                def separate(job):
-                    x0,z0,x1,z1 = initial[job.entity]
-                    return all(other == job.entity or x1 < a-gap or x0 > c+gap
-                               or z1 < b-gap or z0 > d+gap
-                               for other,(a,b,c,d) in initial.items())
-                filtered = [job for job in tail if separate(job)]
-            except Exception:
-                # The speculative optimisation must not prevent the normal
-                # submission path if the preliminary bounds query fails.
-                self.parallel_drive_stats['prefilter_probe_failed'] += 1
-            else:
-                self.parallel_drive_stats['prefilter_skipped'] += len(tail)-len(filtered)
-                tail = filtered
-                bounds = initial
-        generation = pool.submit(tail,dict(world.poses),dict(world.gun_angles),revision)
-        # Only this owner changes sensors during the atomic drive phase.
-        # Cache actual native bounds once, and refresh after every commit or
-        # local move before admitting the next actor's proposal.
-        if bounds is None:
-            bounds = {entity:sensor_rect(world,entity) for entity in world.bodies}
-        results = {}
-        for vehicle,flow,args,options,done_value in flows:
-            entity = vehicle.entity_id
-            if flow is None:
-                results[entity] = done_value
-                continue
-            reply = pool.take(generation,entity)
-            accepted = (reply is not None and reply.accepted
-                        and revision == world.destroyed
-                        and accept_reply(world,reply,other_bounds=bounds,transfer=True))
-            if accepted:
-                self.parallel_drive_stats['accepted'] += 1
-                result = reply.pose,reply.moved
-            else:
-                self.parallel_drive_stats['local'] += 1
-                if reply is not None:
-                    self.parallel_drive_stats['rejected'] += 1
-                result = world.move(*args,**options)
-            bounds[entity] = sensor_rect(world,entity)
-            try:
-                flow.send(result)
-            except StopIteration as done:
-                results[entity] = done.value
-            else:
-                raise RuntimeError('Drive yielded more than one movement request')
-        return results
+        self._last_drive_parallel = False
+        return {v.entity_id: self._drive(v, dt, now) for v in vehicles}
 
     def _aim(self, vehicle, dt, previous_yaw=None):
         if vehicle.autoaim_target:
@@ -5398,15 +5209,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             deadline = own_deadline if deadline is None else min(deadline, own_deadline)
         elapsed = now-self.last_tick
         self.last_tick = now
-        if self.drive_workers is not None:
-            # Startup can fail after loading completes but before any player
-            # is ready. Reap incrementally even when no fixed step can run.
-            if self.drive_workers.closing:
-                self.drive_workers.advance_close()
-            else:
-                self.drive_workers.poll()
-            if self.drive_workers.closed:
-                self.drive_workers = None
         if not self.started:
             self.simulation_time = now
             if any(p.attached for p in self.players.values()) or (self.sense_match or self.sense_lobby) and not self.players:

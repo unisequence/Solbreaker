@@ -822,7 +822,7 @@ async def _scenario(state, map_key, scenario, count, requested_tanks, seconds, w
                             'owner_step_roundtrip': durations(owner_ticks.get(key, ())),
                             'motion_gap': durations(endpoint.motion_gaps[key]),
                             'physics': (getattr(arena, 'owner_simulation', {}) if owner_recipes
-                                        else runtime_status(arena.world, arena.drive_workers)),
+                                        else runtime_status(arena.world)),
                             **samples[key].report()})
         rss, peak = process_memory()
         owner_cpu_after = owner_cpu_times(worker_pids)

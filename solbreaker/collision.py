@@ -244,13 +244,12 @@ class CollisionWorld(_CollisionDynamicsMixin):
         available_cpus = (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity')
                           else os.cpu_count() or 1)
         self._ray_threads = min(2, available_cpus)
+        from .runtime_config import RuntimeConfig
+        runtime = RuntimeConfig.from_env()
         self.experimental_ground_impacts = (
-            os.environ.get('SOLBREAKER_EXPERIMENTAL_GROUND_IMPACTS', '1') == '1'
+            runtime.experimental_ground_impacts
             if experimental_ground_impacts is None else bool(experimental_ground_impacts))
-        native = os.environ.get('SOLBREAKER_NATIVE_PHYSICS', '1')
-        if native not in ('0', '1'):
-            raise ValueError('SOLBREAKER_NATIVE_PHYSICS must be 0 or 1')
-        self._native_physics_enabled = tank_collisions and native == '1' and (
+        self._native_physics_enabled = tank_collisions and (
             collision_zone is None or isinstance(collision_zone, CircularZone))
         self.cid = None
         self.closed = False
@@ -263,7 +262,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
         self._wall_glances = {}
         if large_battle:
             self._wall_pivot_retries = {}
-        self.trace_dynamic_contacts = os.environ.get('SOLBREAKER_DRIVE_TRACE') == '1'
+        self.trace_dynamic_contacts = runtime.drive_trace
         self.dynamic_contact_trace = {}
         self.last_reject_reason = None
         self._last_validation_rejection = None

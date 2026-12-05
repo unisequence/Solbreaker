@@ -54,7 +54,7 @@ def snapshot(arena: Arena, events=(), *, account_id=None, training_error=None) -
                            tuple(v.ammo_by_shell.items()), v.gun.yaw, v.gun.pitch)
                           for eid, v in vehicles]),
         'game_events': tuple(events),
-        'simulation': runtime_status(arena.world, arena.drive_workers),
+        'simulation': runtime_status(arena.world),
     }
     if arena.sense_lobby:
         state['sense_votes'] = arena.sense_vote_positions()
