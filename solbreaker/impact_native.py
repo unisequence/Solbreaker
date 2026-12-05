@@ -68,10 +68,12 @@ def load_library():
 
 
 def try_ground_impacts(world,state,pairs):
-    mode = os.environ.get('SOLBREAKER_SIM_IMPACTS','python')
+    from .runtime_config import RuntimeConfig
+    cfg = RuntimeConfig.from_env()
+    mode = cfg.sim_impacts
     if mode not in ('python','rust'):
         raise ValueError('SOLBREAKER_SIM_IMPACTS must be python or rust')
-    if mode != 'rust' or os.environ.get('SOLBREAKER_SIM_BACKEND',DEFAULT_BACKEND) not in ('rust','auto'):
+    if mode != 'rust' or cfg.sim_backend not in ('rust','auto'):
         return None
     library = load_library()
     if library is None:

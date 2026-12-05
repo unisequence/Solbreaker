@@ -49,7 +49,8 @@ class ArenaOwnerTransport:
         self.on_fault = on_fault
         self.simulation_debt = simulation_debt
         self._queue = _TransportQueue(maxsize=limit)
-        self._batching = (os.environ.get('SOLBREAKER_OWNER_INPUT_BATCH', '1') == '1'
+        from .runtime_config import RuntimeConfig
+        self._batching = (RuntimeConfig.from_env().owner_input_batch == '1'
                           and getattr(route, 'supports_input_batch', False))
         self._input_batch_limit = INPUT_BATCH_LIMIT if large_teams else 16
         self._keep_tick_phase = large_teams

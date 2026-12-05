@@ -152,7 +152,8 @@ def _memory_limited_workers(count, budget):
 
 
 def configured_workers():
-    raw = os.environ.get('SOLBREAKER_SIM_WORKERS', 'auto')
+    from .runtime_config import RuntimeConfig
+    raw = RuntimeConfig.from_env().sim_workers
     if raw == 'auto':
         cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
         count = max(0, min(3, cores-1))

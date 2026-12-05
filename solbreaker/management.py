@@ -420,12 +420,14 @@ class Manager:
 
     @property
     def can_prepare_maps(self):
+        from .runtime_config import RuntimeConfig
+        runtime = RuntimeConfig.from_env()
         try:
-            capacity = int(os.environ.get('SOLBREAKER_MAP_CACHE_MIB', '1024'))
+            capacity = int(runtime.map_cache_mib)
         except ValueError:
             return False
         return (self.settings.local_connection and (Path(self.settings.state)/'manifest.json').is_file()
-                and os.environ.get('SOLBREAKER_MAP_PREWARM', '1') == '1'
+                and runtime.map_prewarm == '1'
                 and 0 < capacity <= 65536)
 
     def map_preparation_status(self, translate=str):

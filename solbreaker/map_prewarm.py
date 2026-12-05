@@ -12,8 +12,10 @@ from .map_cache import DEFAULT_BYTES, MapCache
 
 
 def settings(lab):
-    enabled = os.environ.get('SOLBREAKER_MAP_PREWARM', '1')
-    limit = int(os.environ.get('SOLBREAKER_MAP_CACHE_MIB', str(DEFAULT_BYTES >> 20)))
+    from .runtime_config import RuntimeConfig
+    runtime = RuntimeConfig.from_env()
+    enabled = runtime.map_prewarm
+    limit = int(runtime.map_cache_mib)
     if enabled not in ('0', '1') or not 0 <= limit <= 65536:
         raise ValueError('Expected SOLBREAKER_MAP_PREWARM=0 or 1 and SOLBREAKER_MAP_CACHE_MIB=0..65536')
     return (MapCache(Path(lab) / 'cache' / 'maps', limit << 20) if limit else None,

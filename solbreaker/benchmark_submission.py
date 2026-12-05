@@ -100,7 +100,8 @@ def request_json(request):
 
 
 def service_url():
-    development = os.environ.get('SOLBREAKER_BENCHMARK_API_URL')
+    from .runtime_config import RuntimeConfig
+    development = RuntimeConfig.from_env().benchmark_api_url or None
     if development:
         value = development
     else:

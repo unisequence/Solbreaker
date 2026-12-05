@@ -120,7 +120,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._sandbox_flights = {}
         self._resolved_time_branches = set()
         self.time_stop = None
-        self.time_stop_enabled = sense_mode or (sandbox_enabled and os.environ.get('SOLBREAKER_TIME_STOP') == '1')
+        from .runtime_config import RuntimeConfig
+        runtime = RuntimeConfig.from_env()
+        self.time_stop_enabled = sense_mode or (sandbox_enabled and runtime.time_stop)
         self.prebattle_end = 0.
         self.step_budget = _step_budget(step_budget)
         if type(recon_enabled) is not bool:
@@ -177,12 +179,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             from .sense_leakage.media import Media
             self.sense_equipment = Equipment()
             self.sense_media = Media()
-            if os.getenv('SOLBREAKER_SENSE_MEDIA_DEMO') == '1':
+            if runtime.sense_media_demo:
                 from .sense_leakage.media_demo import Demo
                 self.sense_media_demo = Demo()
             self.sense_abilities = AbilityLoadouts(
-                self.result_id, demo=os.getenv('SOLBREAKER_SENSE_ITEM_DEMO') == '1',
-                debug_perks=os.getenv(DEBUG_PERKS_ENV, '') if sandbox_enabled else '',
+                self.result_id, demo=runtime.sense_item_demo,
+                debug_perks=runtime.sense_debug_perks if sandbox_enabled else '',
             )
             self.autopilot_accounts = frozenset(a['id'] for a in accounts if a.get('sense_autopilot'))
             self.large_teams = self.unlimited_ammo = False

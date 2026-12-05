@@ -120,12 +120,7 @@ class GunAim:
         self.point = None
         self.angles_requested = False
         self.local = True
-        # Diagnostic switch for the hull counter-rotation used while turning
-        # a world-space aim point into turret-local yaw/pitch. By default the
-        # existing behavior is preserved; set the env var to 1 to bypass it.
-        self.hull_aim_compensation = os.environ.get(
-            'SOLBREAKER_DISABLE_AIM_HULL_COMPENSATION', '').strip().lower() not in {
-                '1', 'true', 'yes', 'on'}
+        self.hull_aim_compensation = True
         # Timed consumable traverse multipliers, neutral until a battle sets them.
         self.yaw_factor = self.pitch_factor = 1.
 

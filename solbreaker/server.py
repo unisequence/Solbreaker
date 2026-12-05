@@ -38,14 +38,16 @@ LOG = logging.getLogger("solbreaker")
 
 class LocalServer:
     def __init__(self, lab: Path, *, sandbox=False, resource_client=None):
-        if sandbox and os.environ.get('SOLBREAKER_TIME_STOP') == '1':
+        from .runtime_config import RuntimeConfig
+        runtime = RuntimeConfig.from_env()
+        if sandbox and runtime.time_stop:
             from .time_stop import Rules
             Rules.from_environment()
         from .diagnostics import install
         self.diagnostics = install()
         self.lab = lab
         self.sandbox = sandbox
-        self.developer_mode = os.environ.get("SOLBREAKER_DEVELOPER_MODE") == "1"
+        self.developer_mode = runtime.developer_mode
         self.manifest = json.loads((lab / "manifest.json").read_text())
         from .server_identity import server_name
         self.server_name = server_name(self.manifest)
@@ -81,7 +83,7 @@ class LocalServer:
         # Capture the resolved startup setting.  A later launcher must not
         # mistake an already-running server for one started with its own env.
         self.simulation_workers = configured_workers()
-        owner_setting = os.environ.get('SOLBREAKER_ARENA_OWNERS', '0')
+        owner_setting = RuntimeConfig.from_env().arena_owners
         if owner_setting not in ('0', '1'):
             raise ValueError('SOLBREAKER_ARENA_OWNERS must be 0 or 1')
         self.arena_owners = owner_setting == '1'

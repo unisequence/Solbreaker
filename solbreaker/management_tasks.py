@@ -95,7 +95,8 @@ def refresh_client_resources(lab, manifest, lighting, *, use_external_source=Tru
     manifest = install_weather_maps(lab, manifest, **extra)
     install_proving_ground(lab, manifest)
     install_sense_lobby(lab, manifest)
-    legacy_lighting = os.environ.get('SOLBREAKER_MINES_LIGHTING', 'day') if lighting is None else 'day'
+    from .runtime_config import RuntimeConfig
+    legacy_lighting = RuntimeConfig.from_env().mines_lighting if lighting is None else 'day'
     if legacy_lighting not in ('day', 'evening'):
         raise ValueError('SOLBREAKER_MINES_LIGHTING must be day or evening')
     lighting = lighting or ('evening' if legacy_lighting == 'evening' else 'original')
@@ -160,7 +161,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             install_banana(lab)
             install_megaphone(lab)
             install_swapper(lab)
-            if os.getenv('SOLBREAKER_SENSE_MEDIA_DEMO') == '1':
+            from .runtime_config import RuntimeConfig
+            if RuntimeConfig.from_env().sense_media_demo:
                 from .sense_leakage.custom_audio import demo_bank, install_banks
                 install_banks(lab, (demo_bank(),))
                 from .sense_leakage.vfx_assets import install as install_sense_vfx

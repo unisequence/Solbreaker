@@ -73,7 +73,8 @@ def _can_finish(arena, actor, target):
         return False
     if in_beatdown(arena, actor.entity_id) or in_beatdown(arena, target.entity_id):
         return False
-    if os.environ.get('SOLBREAKER_FISH_ALWAYS_FINISH') == '1':
+    from ..runtime_config import RuntimeConfig
+    if RuntimeConfig.from_env().fish_always_finish:
         return True
     threshold = max(FINISHER_HP_MIN, int(target.max_health * FINISHER_HP_RATIO))
     return target.health <= threshold

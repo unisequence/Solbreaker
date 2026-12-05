@@ -42,7 +42,8 @@ class Release:
 
 
 def package_kind(root):
-    if (not os.environ.get('SOLBREAKER_RELEASE_LAUNCHER')
+    from .runtime_config import RuntimeConfig
+    if (not RuntimeConfig.from_env().release_launcher
             or platform.machine().lower() not in ('amd64', 'x86_64')):
         return None
     checkout = (root/'.git').exists()

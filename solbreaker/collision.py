@@ -1234,23 +1234,9 @@ class CollisionWorld(_CollisionDynamicsMixin):
         ray_starts = list(zip(x_values,tops.tolist(),z_values))
         ray_ends = list(zip(x_values,(terrain-.4).tolist(),z_values))
         raised_hits = None
-        fuse = (os.environ.get('SOLBREAKER_GROUND_RAY_BATCH') == '1'
-                and bullet.rayTestBatch is _GROUND_RAY_BATCH_SOURCE
-                and getattr(self._static_rays,'__func__',None) is _GROUND_RAYS_IMPL)
-        if plane is not None:
-            if plan is None:
-                raised = np.flatnonzero(starts > tops)
-            if fuse and len(raised):
-                raised_x,raised_z = xs[raised].tolist(),zs[raised].tolist()
-                extra_starts = list(zip(raised_x,starts[raised].tolist(),raised_z))
-                extra_ends = list(zip(raised_x,(terrain[raised]-.4).tolist(),raised_z))
-                all_hits = self._static_rays(ray_starts+extra_starts,ray_ends+extra_ends)
-                hits,raised_hits = all_hits[:len(xs)],all_hits[len(xs):]
-                self._batched_ground_queries = getattr(self,'_batched_ground_queries',0)+1
-            else:
-                hits = self._static_rays(ray_starts,ray_ends)
-        else:
-            hits = self._static_rays(ray_starts,ray_ends)
+        if plane is not None and plan is None:
+            raised = np.flatnonzero(starts > tops)
+        hits = self._static_rays(ray_starts,ray_ends)
         heights = terrain.copy()
         for index, hit in enumerate(hits):
             if (hit[0] in self.map_bodies and hit[0] not in self.breakable_bodies

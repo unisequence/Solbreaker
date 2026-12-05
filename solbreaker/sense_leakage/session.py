@@ -83,7 +83,8 @@ class SenseSessions:
         self.sessions = {}
         self.membership = {}
         self.next_tick = 0.
-        bots = os.environ.get('SOLBREAKER_SENSE_BOTS', '1')
+        from ..runtime_config import RuntimeConfig
+        bots = RuntimeConfig.from_env().sense_bots
         if bots not in ('0', '1'):
             raise ValueError('SOLBREAKER_SENSE_BOTS must be 0 or 1')
         self.bots_enabled = bots == '1'

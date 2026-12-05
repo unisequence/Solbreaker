@@ -385,11 +385,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         self.battle_chat = BattleChat(self)
         self.reconnects = {}
         self.transport = None
-        owner_setting = os.environ.get('SOLBREAKER_ARENA_OWNERS', '0')
+        from .runtime_config import RuntimeConfig
+        runtime = RuntimeConfig.from_env()
+        owner_setting = runtime.arena_owners
         if owner_setting not in ('0', '1'):
             raise ValueError('SOLBREAKER_ARENA_OWNERS must be 0 or 1')
         self.arena_owners_enabled = owner_setting == '1'
-        self.max_arenas = int(os.environ.get('SOLBREAKER_MAX_ARENAS', '0'))
+        self.max_arenas = int(runtime.max_arenas)
         if not 0 <= self.max_arenas <= 64:
             raise ValueError('SOLBREAKER_MAX_ARENAS must be between 0 and 64')
         game = Path(server.manifest["game"])

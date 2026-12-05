@@ -797,7 +797,8 @@ class Window(QMainWindow):
         self.replay_view_task = None
         self.update_detail = ''
         self.update_progress.connect(self.show_update_progress, Qt.QueuedConnection)
-        self.update_result = os.environ.pop('SOLBREAKER_UPDATE_RESULT', '')
+        from .runtime_config import pop_update_result
+        self.update_result = pop_update_result()
         QApplication.instance().setStyleSheet(theme_style(self.manager.settings.gui_theme))
         self.build_ui()
         self.timer = QTimer(self)

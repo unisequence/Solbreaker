@@ -11,6 +11,8 @@ from pathlib import Path
 import sys
 import struct
 
+from .runtime_config import RuntimeConfig
+
 import numpy as np
 try:
     from . import _support_checks
@@ -319,7 +321,8 @@ def load_library():
 
 
 def backend_status():
-    mode = os.environ.get('SOLBREAKER_SIM_BACKEND',DEFAULT_BACKEND)
+    from .runtime_config import RuntimeConfig
+    mode = RuntimeConfig.from_env().sim_backend
     if mode not in ('python','rust','auto'):
         raise ValueError('SOLBREAKER_SIM_BACKEND must be python, rust or auto')
     library = load_library() if mode != 'python' else None
@@ -374,7 +377,8 @@ def _callback_view(pointer, count):
 
 def try_support_plane(phi,target,weight,lower,hint):
     """The same active-set fit for contact/landing paths kept in Python."""
-    if os.environ.get('SOLBREAKER_SIM_BACKEND',DEFAULT_BACKEND) not in ('rust','auto'):
+    from .runtime_config import RuntimeConfig
+    if RuntimeConfig.from_env().sim_backend not in ('rust','auto'):
         return None
     library = load_library()
     if library is None or not hasattr(library,'tfs_support_plane'):
@@ -403,7 +407,8 @@ class RustDrive:
         self.world,self.Pose = world,Pose
         self.stats = Counter()
         self.support_stats = Counter()
-        self.mode = os.environ.get('SOLBREAKER_SIM_BACKEND',DEFAULT_BACKEND)
+        from .runtime_config import RuntimeConfig
+        self.mode = RuntimeConfig.from_env().sim_backend
         if self.mode not in ('python','rust','auto'):
             raise ValueError('SOLBREAKER_SIM_BACKEND must be python, rust or auto')
         self.library = load_library() if self.mode != 'python' else None
@@ -414,10 +419,10 @@ class RustDrive:
         self._error = None
         self._layouts = {}
         self._drive_prefix = None
-        self._prefix_enabled = os.environ.get('SOLBREAKER_DRIVE_PREFIX')=='1'
-        self._rotation_enabled = os.environ.get('SOLBREAKER_ROTATION_PREFIX')=='1'
-        self._pipeline_enabled=os.environ.get('SOLBREAKER_SUPPORT_PIPELINE')=='1'
-        self._replica_pipeline_enabled=os.environ.get('SOLBREAKER_REPLICA_PIPELINE')=='1'
+        self._prefix_enabled = False
+        self._rotation_enabled = False
+        self._pipeline_enabled = False
+        self._replica_pipeline_enabled = False
         self._capture_rotation_validation = False
         self._rotation_validation = None
         self._sample_fn = SampleCallback(self._sample)
@@ -555,7 +560,7 @@ class RustDrive:
         world = self.world
         from .terrain import MapTerrain
         if (function is None or floors is not None
-                or os.environ.get('SOLBREAKER_SIM_BACKEND',DEFAULT_BACKEND) not in ('rust','auto')
+                or RuntimeConfig.from_env().sim_backend not in ('rust','auto')
                 or not isinstance(world.terrain,MapTerrain)
                 or getattr(world.terrain.height,'__func__',None) is not MapTerrain.height):
             return None
