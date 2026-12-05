@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from solbreaker import battle, big_boss, client_sandbox, mad_games, uprising
+from solbreaker import battle, big_boss, mad_games, uprising
 from solbreaker.arena import Arena
 from solbreaker.arena_owner_game import GameArenaHandler
 from solbreaker.arena_time_stop import BattleTimeStop
@@ -288,22 +288,3 @@ class SenseEffectTests(TestCase):
             self.assertEqual(battle.event_messages(arena, arena.players[1], (private,)), fx)
             self.assertEqual(battle.event_messages(arena, arena.players[2], (private,)), b'')
         self.assertTrue(all(visual.event.data['skip_owner'] for visual in shots.return_visuals()))
-
-    def test_native_registry_retains_stock_branches_and_checks_mode_and_catalog(self):
-        # Each guard runs in the stock registry with eax = ClientArena. All
-        # six rel32 exits are decoded against their actual executable addresses.
-        for name, stock, skip, success in (
-            ('sense_hell_effects', bytes.fromhex('83b89401000002'), 0x1d64c0b, 0x1d64c11),
-            ('sense_lunar_effects', bytes.fromhex('83b89401000003'), 0x1d65c0a, 0x1d65c10),
-            ('sense_boss_effects', bytes.fromhex('68d1f8e40a'), 0x1d65ce9, 0x1d65d1d),
-        ):
-            address = client_sandbox.ENTRIES[name]
-            start = address - client_sandbox.VA
-            code = client_sandbox.BLOB[start:start+36]
-            self.assertEqual(code[:7], bytes.fromhex('83b85801000015'))
-            self.assertEqual(code[7:9], bytes.fromhex('750d'))
-            self.assertEqual(code[9:18], bytes.fromhex('83b894010000010f84'))
-            self.assertEqual(address + 22 + struct.unpack_from('<i', code, 18)[0], success)
-            self.assertEqual(code[22:22+len(stock)], stock)
-            self.assertEqual(code[22+len(stock)], 0xe9)
-            self.assertEqual(address + 27 + len(stock) + struct.unpack_from('<i', code, 23+len(stock))[0], skip)

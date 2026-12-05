@@ -131,10 +131,25 @@ class ClientDllTests(TestCase):
                 again = client_dll.restore_stock_executable(lab, updated)
                 self.assertEqual(again['client_exe_sha256'], stock_sha)
 
-            # Standalone lab without game dir leaves existing exe untouched.
+            # Standalone lab without game dir reverts in-place via stock_unpatch.bin.
+            import struct
             standalone_manifest = {'client_exe_sha256': patched_sha}
-            (lab / 'client' / 'wotblitz.exe').write_bytes(patched_bytes)
-            with mock.patch.object(client_patch, 'BUILD_SHA256', stock_sha):
-                kept = client_dll.restore_stock_executable(lab, standalone_manifest)
-                self.assertEqual(kept['client_exe_sha256'], patched_sha)
-                self.assertEqual((lab / 'client' / 'wotblitz.exe').read_bytes(), patched_bytes)
+            (lab / 'client' / 'wotblitz.exe').write_bytes(patched_bytes + b'EXTRA-SECTION')
+            unpatch_table = root / 'unpatch.bin'
+            unpatch_table.write_bytes(
+                struct.pack('<4sIII', b'SBUP', 1, len(stock_bytes), 1)
+                + struct.pack('<II', 0, len(stock_bytes))
+                + stock_bytes
+            )
+            with (mock.patch.object(client_patch, 'BUILD_SHA256', stock_sha),
+                  mock.patch.object(client_dll, 'STOCK_UNPATCH_TABLE', unpatch_table)):
+                reverted = client_dll.restore_stock_executable(lab, standalone_manifest)
+                self.assertEqual(reverted['client_exe_sha256'], stock_sha)
+                self.assertEqual((lab / 'client' / 'wotblitz.exe').read_bytes(), stock_bytes)
+
+            # Unrecognized executable raises ValueError instead of silently launching broken binary.
+            (lab / 'client' / 'wotblitz.exe').write_bytes(b'CORRUPT')
+            with (mock.patch.object(client_patch, 'BUILD_SHA256', stock_sha),
+                  mock.patch.object(client_dll, 'STOCK_UNPATCH_TABLE', unpatch_table)):
+                with self.assertRaises(ValueError):
+                    client_dll.restore_stock_executable(lab, standalone_manifest)

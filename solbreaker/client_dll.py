@@ -16,6 +16,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -40,6 +41,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
 NATIVE_DIR = Path(__file__).resolve().parent / 'native' / 'client_dll'
 SHADERS_DIR = NATIVE_DIR / 'shaders'
 PREBUILT_DLL = NATIVE_DIR / 'd3d11.dll'
+STOCK_UNPATCH_TABLE = NATIVE_DIR / 'stock_unpatch.bin'
 
 C_SOURCES = (
     'dllmain.c',
@@ -261,12 +263,60 @@ def has_dll(lab: Path) -> bool:
     return (Path(lab) / 'client' / 'd3d11.dll').is_file()
 
 
-def restore_stock_executable(lab: Path, manifest: dict) -> dict:
-    """Restore unmodified stock wotblitz.exe from manifest['game'] when available.
+def ensure_installed(lab: Path) -> bool:
+    """Install or refresh d3d11.dll in a client lab."""
+    lab = Path(lab)
+    installed = lab / 'client' / 'd3d11.dll'
+    if PREBUILT_DLL.is_file():
+        prebuilt_bytes = PREBUILT_DLL.read_bytes()
+        if not installed.is_file() or installed.read_bytes() != prebuilt_bytes:
+            install(lab)
+        return True
+    if not installed.is_file():
+        install(lab)
+    return True
 
-    Enables seamless 0.4.0 -> 0.5.0 migration on ordinary labs without re-downloading
-    game files. On standalone/copied labs where no unmodified source exists, leaves the
-    existing executable untouched (d3d11.dll patches both stock and legacy executables).
+
+def unpatch_to_stock(data: bytes, *, table_path: Path | None = None) -> bytes | None:
+    """Revert a legacy Solbreaker-patched wotblitz.exe back to stock 11.21 in-place.
+
+    Uses the compact reverse-diff table (stock_unpatch.bin) and verifies the
+    resulting SHA-256 against BUILD_SHA256. Returns None if the input cannot be
+    reverted cleanly.
+    """
+    from . import client_patch
+
+    table = (table_path or STOCK_UNPATCH_TABLE).read_bytes()
+    if len(table) < 16:
+        return None
+    magic, version, stock_size, chunk_count = struct.unpack_from('<4sIII', table, 0)
+    if magic != b'SBUP' or version != 1 or len(data) < stock_size:
+        return None
+    buf = bytearray(data[:stock_size])
+    pos = 16
+    for _ in range(chunk_count):
+        if pos + 8 > len(table):
+            return None
+        offset, length = struct.unpack_from('<II', table, pos)
+        pos += 8
+        if pos + length > len(table) or offset + length > stock_size:
+            return None
+        buf[offset:offset + length] = table[pos:pos + length]
+        pos += length
+    if hashlib.sha256(buf).hexdigest() != client_patch.BUILD_SHA256:
+        return None
+    return bytes(buf)
+
+
+def restore_stock_executable(lab: Path, manifest: dict) -> dict:
+    """Restore unmodified stock wotblitz.exe in a client lab.
+
+    Tries, in order:
+    1. Already stock (SHA-256 matches BUILD_SHA256) -> sync manifest if needed.
+    2. Copy stock wotblitz.exe from manifest['game'] if it is still 11.21.
+    3. Revert a legacy 0.1-0.4.x patched wotblitz.exe in-place via stock_unpatch.bin
+       and verify the resulting SHA-256 against BUILD_SHA256.
+    Raises ValueError if the executable cannot be restored to stock 11.21.
     """
     from . import client_patch
 
@@ -284,20 +334,28 @@ def restore_stock_executable(lab: Path, manifest: dict) -> dict:
         return manifest
 
     game = manifest.get('game')
-    if not game:
-        return manifest
-    stock = Path(game) / 'wotblitz.exe'
-    if not stock.is_file():
-        return manifest
-    with stock.open('rb') as handle:
-        stock_digest = hashlib.file_digest(handle, 'sha256').hexdigest()
-    if stock_digest != client_patch.BUILD_SHA256:
-        return manifest
+    if game:
+        stock = Path(game) / 'wotblitz.exe'
+        if stock.is_file():
+            with stock.open('rb') as handle:
+                stock_digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+            if stock_digest == client_patch.BUILD_SHA256:
+                client_patch._write_client(target, stock.read_bytes())
+                updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
+                client_patch._write_manifest(lab / 'manifest.json', updated)
+                return updated
 
-    client_patch._write_client(target, stock.read_bytes())
-    updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
-    client_patch._write_manifest(lab / 'manifest.json', updated)
-    return updated
+    restored = unpatch_to_stock(target.read_bytes())
+    if restored is not None:
+        client_patch._write_client(target, restored)
+        updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
+        client_patch._write_manifest(lab / 'manifest.json', updated)
+        return updated
+
+    raise ValueError(
+        'Не удалось восстановить стоковый wotblitz.exe 11.21. '
+        'Пересоздай клиент из депо 11.21.0.1235_7376187.'
+    )
 
 
 def configure_wine_environment(environment: dict, lab: Path) -> dict:

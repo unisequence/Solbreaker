@@ -298,7 +298,6 @@ solbreaker/certificate_authorities.py
 solbreaker/cipher.py
 solbreaker/cli.py
 solbreaker/client_atmosphere.py
-solbreaker/client_atgm_aim.py
 solbreaker/client_battle_settings.py
 solbreaker/client_battle_setup.py
 solbreaker/client_boss_supply.py
@@ -313,8 +312,6 @@ solbreaker/client_provisions.py
 solbreaker/client_recon.py
 solbreaker/client_registration.py
 solbreaker/client_reticle.py
-solbreaker/client_sandbox.py
-solbreaker/client_sandbox_history.py
 solbreaker/client_sense_hud.py
 solbreaker/client_setup.py
 solbreaker/client_t49_textures.py
@@ -378,13 +375,11 @@ solbreaker/motion.py
 solbreaker/native/armor_query/Cargo.lock
 solbreaker/native/armor_query/Cargo.toml
 solbreaker/native/armor_query/src/lib.rs
-solbreaker/native/battle_settings_client.S
 solbreaker/native/battle_settings_maps.inc
 solbreaker/native/sense_attachment.inc
 solbreaker/native/sense_audio.inc
 solbreaker/native/sense_item_input.inc
 solbreaker/native/sense_vfx.inc
-solbreaker/native/battle_settings_navigation.S
 solbreaker/native/client_dll/battle_settings_bridge.c
 solbreaker/native/client_dll/battle_settings_bridge.h
 solbreaker/native/client_dll/core_patches.c
@@ -410,6 +405,7 @@ solbreaker/native/client_dll/shaders/bloom_extract.hlsl
 solbreaker/native/client_dll/shaders/composite.hlsl
 solbreaker/native/client_dll/shaders/post_vs.hlsl
 solbreaker/native/client_dll/shaders/ssao.hlsl
+solbreaker/native/client_dll/stock_unpatch.bin
 solbreaker/native/client_dll/win32_min.h
 solbreaker/native/contact_queries.c
 solbreaker/native/impact_core/Cargo.lock
@@ -438,7 +434,6 @@ solbreaker/native/sim_core/src/math.rs
 solbreaker/native/sim_core/src/measured_support.rs
 solbreaker/native/sim_core/src/support_slice.rs
 solbreaker/native/support_checks/_support_checks.pyx
-solbreaker/native/windows_profile.S
 solbreaker/native_physics.py
 solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
@@ -468,7 +463,6 @@ solbreaker/recon_target.py
 solbreaker/recon_transport.py
 solbreaker/recon_wire.py
 solbreaker/replay_inspector.py
-solbreaker/replay_patch.py
 solbreaker/replay_ui.py
 solbreaker/replay_viewer.py
 solbreaker/resource_copy.py
@@ -515,7 +509,6 @@ solbreaker/server_identity.py
 solbreaker/setup_progress.py
 solbreaker/sim_native.py
 solbreaker/social_chat.py
-solbreaker/stats_patch.py
 solbreaker/steam_depot.py
 solbreaker/storage.py
 solbreaker/supremacy.py
@@ -533,7 +526,6 @@ solbreaker/uprising.py
 solbreaker/vector_math.py
 solbreaker/vehicle_data.py
 solbreaker/vehicles.py
-solbreaker/windows_profile_patch.py
 solbreaker/windows_shortcut.py
 start-server.ps1
 start-server.sh

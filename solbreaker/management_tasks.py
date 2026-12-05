@@ -83,7 +83,6 @@ def refresh_client_resources(lab, manifest, lighting, *, use_external_source=Tru
     from .lobbymap import install as install_sense_lobby
     from .client_dll import has_dll
     from .client_patch import BUILD_SHA256
-    from .client_sandbox import OUTPUT_SHA256
 
     extra = {} if use_external_source else {'use_external_source': False}
     manifest = upgrade_form(lab, manifest, **extra)
@@ -104,9 +103,7 @@ def refresh_client_resources(lab, manifest, lighting, *, use_external_source=Tru
             and (lighting != 'original' or manifest.get('mines_evening_overlay') or manifest.get('map_lighting_overlays'))):
         _, manifest = ensure_lab(lab)
         apply_preset(lab, manifest, lighting, mines_only=legacy_lighting == 'evening')
-    if use_external_source and (manifest.get('client_exe_sha256') == OUTPUT_SHA256 or (
-        has_dll(lab) and manifest.get('client_exe_sha256') == BUILD_SHA256
-    )):
+    if use_external_source and has_dll(lab) and manifest.get('client_exe_sha256') == BUILD_SHA256:
         from .client_motion_blur import install_motion_blur
         _, manifest = ensure_lab(lab)
         install_motion_blur(lab, manifest)
@@ -125,27 +122,12 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         if executable.is_symlink():
             raise ValueError('Клиент отличается от подготовленной копии')
-        from . import client_atgm_aim, client_dll, client_patch, client_sandbox
+        from . import client_dll
         from .resource_source import copied_game, is_prepared_copy
         standalone = is_prepared_copy(manifest)
-        if client_dll.PREBUILT_DLL.is_file():
-            prebuilt_bytes = client_dll.PREBUILT_DLL.read_bytes()
-            installed_dll = lab / 'client' / 'd3d11.dll'
-            if not installed_dll.is_file() or installed_dll.read_bytes() != prebuilt_bytes:
-                client_dll.install(lab)
-        dll_mode = client_dll.has_dll(lab)
-        if dll_mode:
-            if not standalone:
-                manifest = client_dll.restore_stock_executable(lab, manifest)
-                digest = manifest.get('client_exe_sha256', digest)
-            elif digest == client_patch.BUILD_SHA256 and manifest.get('client_exe_sha256') != client_patch.BUILD_SHA256:
-                manifest = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
-                client_patch._write_manifest(lab/'manifest.json', manifest)
-        else:
-            if digest != client_sandbox.OUTPUT_SHA256 and digest not in client_sandbox.PREVIOUS_ENTRIES:
-                manifest = client_atgm_aim.upgrade(lab, manifest, digest)
-                digest = manifest['client_exe_sha256']
-            manifest = client_sandbox.upgrade(lab, manifest, digest)
+        client_dll.ensure_installed(lab)
+        manifest = client_dll.restore_stock_executable(lab, manifest)
+        digest = manifest.get('client_exe_sha256', digest)
         if standalone:
             copied_game(lab, manifest, digest=digest if digest == manifest['client_exe_sha256'] else None)
         if profile is not None and refresh_lan and replay is None:
@@ -161,7 +143,7 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .client_ui import install_server_name
         install_server_name(lab)
         _, manifest = ensure_lab(lab)
-        if manifest.get('client_exe_sha256') == client_sandbox.OUTPUT_SHA256 or dll_mode:
+        if client_dll.has_dll(lab):
             from .sense_leakage.attachment_assets import install as install_sense_items
             from .sense_leakage.banana_assets import install as install_banana
             from .sense_leakage.banhammer_assets import install as install_banhammer

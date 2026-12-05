@@ -40,8 +40,7 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
     required = (1 << 30) + (source_facts['allocated_bytes'] if windows and not shared else 0)
     if windows and shutil.disk_usage(destination.parent).free < required:
         raise ValueError('Client copy requires the full game size plus 1 GiB of free space')
-    from . import client_atgm_aim, client_patch, client_recon, client_sandbox, client_tls, windows_profile_patch
-    from . import replay_patch, stats_patch, client_ui, replay_ui, scene_quality
+    from . import client_dll, client_tls, client_ui, replay_ui, scene_quality
     from .client_registration import install as install_registration
     with tempfile.TemporaryDirectory(prefix='.solbreaker-client-', dir=destination.parent) as temporary:
         stage = Path(temporary)/'installation'
@@ -71,34 +70,20 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         (stage/'private').mkdir(mode=0o700)
         (stage/'documents').mkdir()
         report('Настраиваем клиент, интерфейс и подключение…')
-        patched = client_patch.install_picker(game/'wotblitz.exe', client/'wotblitz.exe')
-        from . import dvpl
+        if not (client/'wotblitz.exe').is_file():
+            shutil.copyfile(game/'wotblitz.exe', client/'wotblitz.exe')
+        client_dll.install(stage)
         import yaml
         from .bootstrap import initial_regions
         regions = initial_regions(game, 'http://127.0.0.1:18080')
         (stage/'regions.yaml').write_text(yaml.safe_dump(regions, sort_keys=False, allow_unicode=True))
         manifest = dict(facts, client=str(client), documents=str(stage/'documents'),
-                        client_exe_sha256=patched, client_only=True, resource_policy='copy' if windows else 'links',
+                        client_exe_sha256=facts['exe_sha256'], client_only=True,
+                        resource_policy='copy' if windows else 'links',
                         runtime='windows-native' if windows else 'linux-proton', http_port=18080, login_port=20016)
         manifest_path = stage/'manifest.json'
         atomic_write(manifest_path, (json.dumps(manifest, indent=2)+'\n').encode())
         connect_client(stage, profile)
-        client_patch.upgrade_damage_popup_timing(stage)
-        client_patch.upgrade_marker_ray(stage)
-        client_patch.upgrade_hold_fire(stage)
-        replay_patch.upgrade(stage)
-        stats_patch.upgrade(stage)
-        client_recon.upgrade(stage)
-        manifest = json.loads(manifest_path.read_text())
-        image = windows_profile_patch.patch((client/'wotblitz.exe').read_bytes())
-        client_patch._write_client(client/'wotblitz.exe', image)
-        manifest.update(client_exe_sha256=hashlib.sha256(image).hexdigest(),
-                        windows_profile=windows_profile_patch.METADATA)
-        atomic_write(manifest_path, (json.dumps(manifest, indent=2)+'\n').encode())
-        client_tls.upgrade(stage)
-        manifest = json.loads(manifest_path.read_text())
-        manifest = client_atgm_aim.upgrade(stage, manifest, manifest['client_exe_sha256'])
-        client_sandbox.upgrade(stage, manifest, manifest['client_exe_sha256'])
         client_ui.install_ui_guards(stage)
         client_ui.install_chat_filter(stage, json.loads(manifest_path.read_text()))
         from .client_practice_picker import install as install_target_picker
@@ -128,6 +113,7 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
                       'export STEAM_COMPAT_DATA_PATH="$PWD/runtime/proton"\n'
                       f'export STEAM_COMPAT_CLIENT_INSTALL_PATH={shlex.quote(str(steam))}\n'
                       'export SteamAppId=444200 SteamGameId=444200\n'
+                      'export WINEDLLOVERRIDES="d3d11=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"\n'
                       'mkdir -p "$STEAM_COMPAT_DATA_PATH"\ncd client\n'
                       f'exec {shlex.quote(str(proton))} run "$PWD/wotblitz.exe" "$@"\n')
             (stage/'start-client.sh').write_text(script)

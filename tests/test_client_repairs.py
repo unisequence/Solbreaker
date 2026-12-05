@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import yaml
 
-from solbreaker import client_atgm_aim, client_atmosphere, client_sandbox, client_t49_textures as t49, dvpl
+from solbreaker import client_atmosphere, client_t49_textures as t49, dvpl
 from solbreaker.client_patch import BUILD_SHA256
 from solbreaker.management_tasks import launch_client
 
@@ -20,44 +20,6 @@ def digest(data):
 
 
 class ClientRepairs(unittest.TestCase):
-    def test_sandbox_blob_matches_native_room_parser(self):
-        import os
-        blob, entries = client_sandbox.build_blob()
-        self.assertEqual(set(entries), set(client_sandbox.ENTRIES))
-        self.assertLessEqual(abs(len(blob) - len(client_sandbox.BLOB)), 64)
-        if not os.environ.get('CI'):
-            self.assertEqual(blob, client_sandbox.BLOB)
-            self.assertEqual(entries, client_sandbox.ENTRIES)
-        self.assertIn(client_sandbox.PREVIOUS_SANDBOX_SHA256,
-                      client_sandbox.PREVIOUS_ENTRIES)
-        self.assertIn(client_sandbox.PREVIOUS_CONTROLS_SHA256,
-                      client_sandbox.PREVIOUS_ENTRIES)
-        self.assertTrue(client_sandbox.recognizes(client_sandbox.OUTPUT_SHA256,
-                                                  client_sandbox.PREVIOUS_SUPPLY_SHA256))
-
-    def test_battle_settings_adapters_match_assembly(self):
-        from solbreaker import client_battle_settings
-
-        source = Path(client_battle_settings.__file__).with_name('native')
-        with TemporaryDirectory() as directory:
-            obj, linked, code = (Path(directory) / name for name in
-                                 ('settings.o', 'settings.elf', 'settings.bin'))
-            for defines, expected in (
-                ([], client_battle_settings.DIRECT_HANGAR_EXTENSION),
-                (['--defsym', 'standalone_settings=1'],
-                 client_battle_settings.STANDALONE_SETTINGS_EXTENSION),
-            ):
-                with self.subTest(defines=defines):
-                    subprocess.run(['as', '--32', '-I', source, '--defsym', 'direct_hangar=1',
-                                    *defines, source / 'battle_settings_client.S', '-o', obj],
-                                   check=True)
-                    subprocess.run(['ld', '-m', 'elf_i386', '-Ttext=0x4b1de00',
-                                    '--section-start=.battle_maps=0x4b21a00',
-                                    '-e', 'settings_get', '-o', linked, obj], check=True)
-                    subprocess.run(['objcopy', '-O', 'binary', '--only-section=.text', linked, code],
-                                   check=True)
-                    self.assertEqual(code.read_bytes(), expected)
-
     def test_standalone_battle_settings_header_routes_back_to_the_lobby(self):
         from solbreaker import client_battle_settings
 
@@ -158,7 +120,9 @@ class ClientRepairs(unittest.TestCase):
         (catalog/'common/nations.xml.dvpl').write_bytes(dvpl.encode(b'<nations><usa/></nations>'))
         (catalog/'usa/list.xml.dvpl').write_bytes(dvpl.encode(b'<list><tank/></list>'))
         (catalog/'usa/tank.xml.dvpl').write_bytes(dvpl.encode(b'<tank/>'))
-        with (patch('solbreaker.management_tasks.require_executable_idle'),
+        with (patch('solbreaker.client_patch.BUILD_SHA256', digest(image)),
+              patch('solbreaker.management_tasks.require_executable_idle'),
+              patch('solbreaker.client_motion_blur.install_motion_blur'),
               patch('solbreaker.client_ui.install_server_name'),
               patch('solbreaker.client_tls.configure_environment'),
               patch('solbreaker.management_tasks.subprocess.call', return_value=0) as launch):
@@ -278,54 +242,6 @@ class ClientRepairs(unittest.TestCase):
             client_atmosphere.apply_preset(
                 self.lab, json.loads(self.manifest.read_text()), 'original')
             self.assertEqual(mines_path.read_bytes(), original)
-
-    def test_atgm_patch_recovers_an_interrupted_launch_upgrade(self):
-        target = self.client/'wotblitz.exe'
-        before, after = b'old image', b'new image'
-        target.write_bytes(before)
-        self.write_manifest(client_exe_sha256=digest(before))
-
-        with (patch.object(client_atgm_aim, 'INPUT_SHA256', digest(before)),
-              patch.object(client_atgm_aim, 'OUTPUT_SHA256', digest(after)),
-              patch.object(client_atgm_aim, 'PATCHES', ((0, b'old', b'new'),)),
-              patch('solbreaker.management_tasks.require_executable_idle'),
-              patch('solbreaker.client_reticle.install', side_effect=lambda lab, manifest: manifest),
-              patch('solbreaker.client_ui.install_server_name'),
-              patch('solbreaker.client_tls.configure_environment'),
-              patch('solbreaker.management_tasks.subprocess.call', return_value=0) as launch):
-            with patch('solbreaker.client_patch._write_manifest', side_effect=OSError('interrupted')):
-                with self.assertRaises(OSError):
-                    launch_client(self.lab)
-                launch.assert_not_called()
-            self.assertEqual(target.read_bytes(), after)
-            self.assertEqual(launch_client(self.lab), 0)
-            self.assertEqual(json.loads(self.manifest.read_text())['client_exe_sha256'], digest(after))
-            launch.assert_called_once()
-
-    def test_sandbox_v1_client_upgrades_and_recovers_if_manifest_write_fails(self):
-        target = self.client/'wotblitz.exe'
-        before, after = b'previous sandbox', b'updated sandbox'
-        target.write_bytes(before)
-        self.write_manifest(client_exe_sha256=digest(before))
-
-        with (patch.dict(client_sandbox.PREVIOUS_ENTRIES, {digest(before): {}}),
-              patch.object(client_sandbox, 'OUTPUT_SHA256', digest(after)),
-              patch.object(client_sandbox, 'patch', return_value=after) as upgrade_image,
-              patch('solbreaker.management_tasks.require_executable_idle'),
-              patch('solbreaker.client_reticle.install', side_effect=lambda lab, manifest: manifest),
-              patch('solbreaker.client_motion_blur.install_motion_blur'),
-              patch('solbreaker.client_ui.install_server_name'),
-              patch('solbreaker.client_tls.configure_environment'),
-              patch('solbreaker.management_tasks.subprocess.call', return_value=0) as launch):
-            with patch('solbreaker.client_patch._write_manifest', side_effect=OSError('interrupted')):
-                with self.assertRaises(OSError):
-                    launch_client(self.lab)
-                launch.assert_not_called()
-            self.assertEqual(target.read_bytes(), after)
-            self.assertEqual(launch_client(self.lab), 0)
-            self.assertEqual(json.loads(self.manifest.read_text())['client_exe_sha256'], digest(after))
-            upgrade_image.assert_called_once_with(before)
-            launch.assert_called_once()
 
     def test_bad_depot_leaves_client_untouched_and_correct_import_is_repeatable(self):
         self.write_manifest()

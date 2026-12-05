@@ -1112,13 +1112,6 @@ def install_ui_guards(lab):
         patches[relative] = dvpl.encode(yaml.safe_dump(
             document, sort_keys=False, allow_unicode=True, width=1 << 30).encode())
     patches[SKIP_7X7] = dvpl.encode(b'animation CONFIRM_7X7\n{\n    Event("CLOSE_NOTIFICATION");\n}\n')
-    from .recon_config import requested_enabled
-    from .client_tls import base_hash
-    navigation_enabled = (requested_enabled()
-                          or base_hash(manifest.get('client_exe_sha256')) == client_recon.OUTPUT_SHA256)
-    if GAME_TYPES in patches and not navigation_enabled:
-        patches[GAME_TYPES] = patched_resource(game/'Data'/GAME_TYPES, GAME_TYPES,
-                                               navigation_enabled=False)
     source = Path(manifest.get('source_game', game)).resolve(strict=True) / 'Data'
     provision_source = source / client_provisions.RESOURCE
     if provision_source.is_file():
