@@ -351,9 +351,26 @@ void sb_shader_pack_init(const char *client_dir) {
     g_start_tick = GetTickCount();
 }
 
+static void release_device_objects(void) {
+    release_ptr(&g_vs_quad);
+    release_ptr(&g_ps_ssao);
+    release_ptr(&g_ps_bloom_extract);
+    release_ptr(&g_ps_bloom_blur);
+    release_ptr(&g_ps_composite);
+    release_ptr(&g_cbuffer);
+    release_ptr(&g_samp_linear);
+    release_ptr(&g_samp_point);
+    release_ptr(&g_rs_state);
+    release_ptr(&g_ds_state);
+    release_ptr(&g_blend_state);
+    g_shaders_ready = 0;
+    g_last_logged_mode = -1;
+}
+
 void sb_shader_pack_attach_device(void *device, void *context) {
     if (g_device == device && g_context == context) return;
     release_targets();
+    release_device_objects();
     g_device = device;
     g_context = context;
     create_fixed_states();

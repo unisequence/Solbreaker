@@ -1445,6 +1445,90 @@ class NativePhysicsTests(unittest.TestCase):
         self.assertGreater(world.poses[200].position[2], 8.)
         self.assertFalse(world.destruction_events[0][0].client_registered)
 
+    def test_ground_airborne_transitions_stay_smooth(self):
+        from solbreaker.orientation import matrix as orient_matrix
+
+        # 1. Landing handoff uses projected Bullet angular_velocity + clamp,
+        #    not finite-difference pose spike, and settles smoothly.
+        assets = self.assets('flat')
+        assets.terrain_meshes = {}
+        assets.prepare_terrain = collision.CollisionScene.prepare_terrain.__get__(assets)
+        world = self.world(assets)
+        entity = 200
+        start = Pose((0., .5, 0.), math.pi / 2)
+        world.relocate_training_body(entity, start)
+        self.assertTrue(world.set_flight_velocity(entity, (0., -.4, 0.), (0., 0., -.5)))
+        previous = Pose((0., .25, 0.), math.pi / 2, .45, -.35)
+        pose = Pose((0., .05, 0.), math.pi / 2, .05, .02)
+        rotation = orient_matrix(pose.yaw, pose.pitch, pose.roll)
+        # At yaw=pi/2, local X=(0,0,-1), local Z=(1,0,0), so world omega=(0.3, 0, -0.5)
+        # projects to pitch_rate=+0.5, roll_rate=+0.3.
+        world._commit_dynamic_handoff(entity, pose, pose, previous,
+                                      (0., -.4, 0.), 0., 1 / 60,
+                                      angular_velocity=(.3, 0., -.5), rotation=rotation)
+        heave, pitch_rate, roll_rate = world.motion[entity].suspension_velocity
+        self.assertAlmostEqual(heave, -.4, places=5)
+        self.assertAlmostEqual(pitch_rate, float(np.dot((.3, 0., -.5), rotation[:, 0])), places=6)
+        self.assertAlmostEqual(roll_rate, float(np.dot((.3, 0., -.5), rotation[:, 2])), places=6)
+        self.assertLess(abs(pitch_rate), 1.)  # finite difference would spike to -24 rad/s
+        self.assertLess(abs(roll_rate), 1.)   # finite difference would spike to +22.2 rad/s
+        self.assertEqual(world.motion[entity].support_angular_rates, (pitch_rate, roll_rate))
+        # Also verify upper clamp on excessive Bullet angular velocity.
+        self.assertTrue(world.set_flight_velocity(entity, (0., -.2, 0.), (0., 0., 0.)))
+        world._commit_dynamic_handoff(entity, pose, pose, previous,
+                                      (0., -.2, 0.), 0., 1 / 60,
+                                      angular_velocity=(10., 0., -10.), rotation=rotation)
+        _, clamped_pitch, clamped_roll = world.motion[entity].suspension_velocity
+        self.assertAlmostEqual(clamped_pitch, world.DYNAMIC_SETTLE_ANGULAR_SPEED)
+        self.assertAlmostEqual(clamped_roll, world.DYNAMIC_SETTLE_ANGULAR_SPEED)
+        for _ in range(10):
+            settled_pose, _ = world.move(0., 0., entity, dt=1 / 60)
+            self.assertLess(abs(settled_pose.pitch), .15)
+            self.assertLess(abs(settled_pose.roll), .15)
+
+        # 2. Hysteresis & micro-bounce damping in _dynamic_can_handoff.
+        world.relocate_training_body(entity, Pose((0., .05, 0.), 0.))
+        self.assertTrue(world.set_flight_velocity(entity, (0., .6, 0.), (0., 0., 0.)))
+        dynamic = world.dynamic_bodies[entity]
+        terrain = next(iter(world.terrain_bodies))
+        pose = Pose((0., 0., 0.), 0.)
+        up = (0., 1., 0.)
+        # 1-tick contact impulse dropout near ground decays settled_steps instead of resetting.
+        dynamic.settled_steps = 2
+        weak_contact = [(None, None, terrain, None, None, None, None, (0., 1., 0.), .01, 0.)]
+        self.assertIsNone(world._dynamic_can_handoff(entity, dynamic, pose, (0., 0., 0.), (0., 0., 0.), up, weak_contact))
+        self.assertEqual(dynamic.settled_steps, 1)
+        # Minor spin noise decays settled_steps; genuine separation resets to 0.
+        dynamic.settled_steps = 2
+        firm_contact = [(None, None, terrain, None, None, None, None, (0., 1., 0.), 0., 10.)]
+        self.assertIsNone(world._dynamic_can_handoff(entity, dynamic, pose, (0., 0., 0.), (1.3, 0., 0.), up, firm_contact))
+        self.assertEqual(dynamic.settled_steps, 1)
+        self.assertIsNone(world._dynamic_can_handoff(entity, dynamic, pose, (0., 0., 0.), (0., 0., 0.), up, []))
+        self.assertEqual(dynamic.settled_steps, 0)
+        # Aligned track contact with small upward micro-bounce damps Bullet vy.
+        collision.bullet.resetBaseVelocity(dynamic.body, linearVelocity=(0., .6, 0.),
+                                           angularVelocity=(0., 0., 0.), physicsClientId=world.cid)
+        dynamic.settled_steps = 0
+        world._dynamic_can_handoff(entity, dynamic, pose, (0., .6, 0.), (0., 0., 0.), up, firm_contact)
+        damped_linear, _ = collision.bullet.getBaseVelocity(dynamic.body, physicsClientId=world.cid)
+        self.assertLess(damped_linear[1], .3)
+
+        # 3. Takeoff angular velocity transfer when _queue_dynamic omits angular_velocity.
+        world._deactivate_dynamic(entity, Pose((0., .6, 0.), math.pi / 2), (0., 0., 0.))
+        world.motion[entity].support_angular_rates = (.8, -.3)
+        self.assertTrue(world._queue_dynamic(entity, world.poses[entity], (0., 2., 0.)))
+        queued_spin = world.pending_dynamics[entity][2]
+        # At yaw=pi/2: pitch around (0,0,-1) -> wz=-0.8; roll around (1,0,0) -> wx=-0.3.
+        self.assertAlmostEqual(queued_spin[0], -.3, places=5)
+        self.assertAlmostEqual(queued_spin[1], 0., places=5)
+        self.assertAlmostEqual(queued_spin[2], -.8, places=5)
+        world.dynamic_commit(1 / 60)
+        self.assertIn(entity, world.dynamic_bodies)
+        _, launch_omega = collision.bullet.getBaseVelocity(world.dynamic_bodies[entity].body,
+                                                           physicsClientId=world.cid)
+        self.assertAlmostEqual(launch_omega[0], -.3, places=2)
+        self.assertAlmostEqual(launch_omega[2], -.8, places=2)
+
 
 if __name__ == '__main__':
     unittest.main()
