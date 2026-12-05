@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.3
+
+- Fixed a `FailedToCreateSwapchain` / `0xC0000005` crash on native Windows
+  DirectX 11 when the client creates a second `ID3D11Device` or recreates the
+  swapchain after startup (`d3d11.dll` now releases old device states/shaders on
+  device re-attach, clears tracked backbuffer references and unbinds render
+  targets before `CreateSwapChain`/`ResizeBuffers`, logs failure `HRESULT`s, and
+  supports `SOLBREAKER_NO_DX11_HOOK=1` as a fallback switch).
+- Smoothed ground <-> airborne vehicle transitions in `collision_dynamics.py`:
+  landing handoff now projects Bullet's actual `angular_velocity` into the hull
+  frame with clamping instead of using finite-difference pose deltas,
+  `_dynamic_can_handoff` decays `settled_steps` on single-tick contact noise and
+  damps small upward micro-bounces, and `_queue_dynamic` carries grounded
+  pitch/roll/yaw rates into takeoff.
+
+### Русский
+
+- Исправлен вылет `FailedToCreateSwapchain` / `0xC0000005` на нативной Windows
+  под DirectX 11 при повторном `D3D11CreateDevice` или пересоздании swapchain
+  после запуска (`d3d11.dll` теперь освобождает старые стейты/шейдеры при смене
+  девайса, сбрасывает ссылки на backbuffer и отвязывает RT перед
+  `CreateSwapChain`/`ResizeBuffers`, пишет `HRESULT` при ошибке и поддерживает
+  флаг `SOLBREAKER_NO_DX11_HOOK=1`).
+- Сглажены переходы земля <-> воздух (трамплины и посадка) в
+  `collision_dynamics.py`: при посадке угловые скорости подвески берутся из
+  проекции реальной `angular_velocity` Bullet с ограничением вместо конечной
+  разности, добавлен гистерезис `settled_steps` с гашением микроотскоков, а при
+  взлёте пробрасываются текущие угловые скорости корпуса.
+
 ## 0.5.2
 
 - Fixed `Proving ground requires the pinned SC2 map resources` on copied

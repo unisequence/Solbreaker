@@ -121,6 +121,14 @@ static void swap_com(void **slot, void *next) {
     if (*slot) com_addref(*slot);
 }
 
+static int is_texture2d(void *res) {
+    if (!res) return 0;
+    typedef void (STDCALL *GetTypeFn)(void *, UINT *);
+    UINT dim = 0;
+    ((GetTypeFn)com_vtbl(res)[7])(res, &dim);
+    return dim == 3u; /* D3D11_RESOURCE_DIMENSION_TEXTURE2D */
+}
+
 static void clear_tracked_scene(void) {
     swap_com(&g_scene_rtv, NULL);
     swap_com(&g_scene_tex, NULL);
@@ -307,11 +315,11 @@ static void STDCALL hook_om_set_rt(void *self, UINT num_views, void *const *rtvs
         sb_zero(&dd, sizeof(dd));
         if (num_views >= 1 && rtvs && rtvs[0]) {
             ((GetResFn)com_vtbl(rtvs[0])[7])(rtvs[0], &rtex);
-            if (rtex) ((GetDescFn)com_vtbl(rtex)[10])(rtex, &rd);
+            if (rtex && is_texture2d(rtex)) ((GetDescFn)com_vtbl(rtex)[10])(rtex, &rd);
         }
         if (dsv) {
             ((GetResFn)com_vtbl(dsv)[7])(dsv, &dtex);
-            if (dtex) ((GetDescFn)com_vtbl(dtex)[10])(dtex, &dd);
+            if (dtex && is_texture2d(dtex)) ((GetDescFn)com_vtbl(dtex)[10])(dtex, &dd);
         }
 
         if (g_trace_frame && g_trace_passes < 32) {
@@ -404,13 +412,30 @@ static HRESULT STDCALL hook_present(void *self, UINT sync, UINT flags) {
     return g_orig_present(self, sync, flags);
 }
 
-static HRESULT STDCALL hook_resize(void *self, UINT count, UINT w, UINT h, UINT fmt, UINT flags) {
-    g_in_hook = 1;
+static void prepare_swapchain_change(int unbind_rt) {
     sb_shader_pack_on_resize();
     clear_tracked_scene();
+    if (unbind_rt && g_context) {
+        typedef void (STDCALL *OMSetRTFn)(void *, UINT, void *const *, void *);
+        typedef void (STDCALL *FlushFn)(void *);
+        ((OMSetRTFn)com_vtbl(g_context)[33])(g_context, 0, NULL, NULL);
+        ((FlushFn)com_vtbl(g_context)[111])(g_context);
+    }
+    g_swapchain = NULL;
+    g_bb_w = 0;
+    g_bb_h = 0;
+}
+
+static HRESULT STDCALL hook_resize(void *self, UINT count, UINT w, UINT h, UINT fmt, UINT flags) {
+    g_in_hook = 1;
+    prepare_swapchain_change(1);
     HRESULT hr = g_orig_resize(self, count, w, h, fmt, flags);
-    g_swapchain = self;
-    refresh_bb_size();
+    if (SUCCEEDED(hr)) {
+        g_swapchain = self;
+        refresh_bb_size();
+    } else {
+        sb_log_kv_hex("[dx11] ResizeBuffers failed hr=", (uint32_t)hr);
+    }
     g_in_hook = 0;
     return hr;
 }
@@ -426,20 +451,30 @@ static void hook_swapchain(void *sc) {
 }
 
 static HRESULT STDCALL hook_create_sc(void *self, void *dev, void *desc, void **out_sc) {
+    g_in_hook = 1;
+    prepare_swapchain_change(1);
+    g_in_hook = 0;
     HRESULT hr = g_orig_create_sc(self, dev, desc, out_sc);
     if (SUCCEEDED(hr) && out_sc && *out_sc) {
         sb_log_str("[dx11] Captured swapchain via IDXGIFactory::CreateSwapChain");
         hook_swapchain(*out_sc);
+    } else if (FAILED(hr)) {
+        sb_log_kv_hex("[dx11] CreateSwapChain failed hr=", (uint32_t)hr);
     }
     return hr;
 }
 
 static HRESULT STDCALL hook_create_sc_hwnd(void *self, void *dev, HWND hwnd, const void *desc,
                                            const void *fs, void *restrict_out, void **out_sc) {
+    g_in_hook = 1;
+    prepare_swapchain_change(1);
+    g_in_hook = 0;
     HRESULT hr = g_orig_create_sc_hwnd(self, dev, hwnd, desc, fs, restrict_out, out_sc);
     if (SUCCEEDED(hr) && out_sc && *out_sc) {
         sb_log_str("[dx11] Captured swapchain via IDXGIFactory2::CreateSwapChainForHwnd");
         hook_swapchain(*out_sc);
+    } else if (FAILED(hr)) {
+        sb_log_kv_hex("[dx11] CreateSwapChainForHwnd failed hr=", (uint32_t)hr);
     }
     return hr;
 }
@@ -477,6 +512,9 @@ void sb_dx11_on_device_created(void *device, void *context, void *swapchain) {
         ((GetImmFn)com_vtbl(device)[40])(device, &context);
         if (context) com_release(context);
     }
+    prepare_swapchain_change(0);
+    g_dss_count = 0;
+    sb_zero(g_upgraded_depth, sizeof(g_upgraded_depth));
     g_context = context;
     sb_log_str("[dx11] Attaching hooks to D3D11 device/context");
     sb_hook_vtable(device, 5, (void *)hook_create_tex2d, (void **)&g_orig_create_tex2d);

@@ -3693,7 +3693,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
                         # the actual contact. Zeroing gravity here leaves it
                         # suspended forever a few centimetres above a stone.
                         self._queue_dynamic(entity,pose,impact_velocity,
-                            self.short_flight_spins.get(entity,(0.,0.,0.)))
+                            self.short_flight_spins.get(entity))
                     vy = 0.
                     break
                 vy = 0.
@@ -3718,7 +3718,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
                     pose = ballistic
                     moved |= math.hypot(dx,dz) > 1e-5
                 self._queue_dynamic(entity,pose,(vx,vy,vz),
-                    self.short_flight_spins.get(entity,(0.,0.,0.)))
+                    self.short_flight_spins.get(entity))
                 break
             pose = candidate
             moved |= math.hypot(dx,dz) > 1e-5
@@ -3760,7 +3760,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
                                           pose.position[1],entity)
             if separating or pose.position[1]-ground.position[1] > self.DYNAMIC_MIN_CLEARANCE:
                 self._queue_dynamic(entity, pose, state.velocity,
-                                    self.short_flight_spins.get(entity,(0.,0.,0.)))
+                                    self.short_flight_spins.get(entity))
         return moved
 
     def raycast(self, origin, direction, distance=500, *, movable_armor_states=None):

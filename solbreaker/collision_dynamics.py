@@ -449,6 +449,33 @@ class _CollisionDynamicsMixin:
         self.set_pose(self.bodies[entity], active_pose)
         return active_pose
 
+    def _ground_angular_velocity(self, entity, pose):
+        """World-space angular velocity from the grounded controller's rates."""
+        state = self.motion.get(entity)
+        if state is None:
+            return (0., 0., 0.)
+        vpitch, vroll = state.support_angular_rates
+        if vpitch == 0. and vroll == 0.:
+            _, vpitch, vroll = state.suspension_velocity
+        vyaw = float(self.ground_commands.get(entity, (None, 0.))[1])
+        if vpitch == 0. and vroll == 0. and vyaw == 0.:
+            return (0., 0., 0.)
+        cy, sy = math.cos(pose.yaw), math.sin(pose.yaw)
+        forward = matrix(pose.yaw, pose.pitch, pose.roll)[:, 2]
+        omega = (
+            vpitch * cy + vroll * float(forward[0]),
+            vyaw + vroll * float(forward[1]),
+            -vpitch * sy + vroll * float(forward[2]),
+        )
+        if not all(math.isfinite(value) for value in omega):
+            return (0., 0., 0.)
+        magnitude = math.hypot(*omega)
+        limit = self.TRACKED_MAX_LAUNCH_ANGULAR_SPEED
+        if magnitude > limit:
+            scale = limit / magnitude
+            omega = tuple(value * scale for value in omega)
+        return tuple(float(value) for value in omega)
+
     def _queue_dynamic(self, entity, pose, velocity, angular_velocity=None):
         """Defer a kinematic-to-rigid handoff until this arena tick has ended.
 
@@ -462,7 +489,10 @@ class _CollisionDynamicsMixin:
             return False
         if angular_velocity is None:
             previous = self.pending_dynamics.get(entity)
-            angular_velocity = previous[2] if previous is not None else (0.,0.,0.)
+            if previous is not None and any(previous[2]):
+                angular_velocity = previous[2]
+            else:
+                angular_velocity = self._ground_angular_velocity(entity, pose)
         if (len(velocity) != 3 or len(angular_velocity) != 3
                 or not all(math.isfinite(value) for value in (*velocity,*angular_velocity))):
             raise ValueError('Invalid pending dynamic state')
@@ -520,25 +550,34 @@ class _CollisionDynamicsMixin:
         return Pose(pose.position, yaw, pitch, math.remainder(roll, math.tau))
 
     def _commit_dynamic_handoff(self, entity, handoff, pose, previous,
-                                velocity, yaw_rate, dt):
+                                velocity, yaw_rate, dt, *,
+                                angular_velocity=None, rotation=None):
         ground_pose = self._ground_handoff_pose(pose)
         rebased = ground_pose is not pose
-        rates_pose, rates_previous = pose, previous
-        if (rebased
-                or self._ground_handoff_pose(previous) is not previous
-                or abs(pose.pitch-previous.pitch) > math.pi
-                or abs(pose.roll-previous.roll) > math.pi):
-            # Align both ends before taking differences: changing Euler branch
-            # is not angular velocity. Preserve the existing finite-difference
-            # convention without introducing a 2*pi/dt spring impulse.
-            rates_pose = ground_pose
-            rates_previous = self._pose_from_quaternion(previous.position,
-                quaternion(previous.yaw, previous.pitch, previous.roll), ground_pose)
+        limit = self.DYNAMIC_SETTLE_ANGULAR_SPEED
+        if angular_velocity is not None:
+            basis = (matrix(ground_pose.yaw, ground_pose.pitch, ground_pose.roll)
+                     if rotation is None else rotation)
+            omega = np.asarray(angular_velocity, dtype=float)
+            pitch_rate = float(np.dot(omega, basis[:, 0]))
+            roll_rate = float(np.dot(omega, basis[:, 2]))
+        else:
+            rates_pose, rates_previous = pose, previous
+            if (rebased
+                    or self._ground_handoff_pose(previous) is not previous
+                    or abs(pose.pitch-previous.pitch) > math.pi
+                    or abs(pose.roll-previous.roll) > math.pi):
+                rates_pose = ground_pose
+                rates_previous = self._pose_from_quaternion(previous.position,
+                    quaternion(previous.yaw, previous.pitch, previous.roll), ground_pose)
+            pitch_rate = float((rates_pose.pitch-rates_previous.pitch)/dt)
+            roll_rate = float((rates_pose.roll-rates_previous.roll)/dt)
+        pitch_rate = max(-limit, min(limit, pitch_rate))
+        roll_rate = max(-limit, min(limit, roll_rate))
         self._deactivate_dynamic(entity, handoff, velocity, yaw_rate)
         self.motion[entity].suspension_velocity = (
-            float(velocity[1]), float((rates_pose.pitch-rates_previous.pitch)/dt),
-            float((rates_pose.roll-rates_previous.roll)/dt))
-        self.motion[entity].support_angular_rates = self.motion[entity].suspension_velocity[1:]
+            float(velocity[1]), pitch_rate, roll_rate)
+        self.motion[entity].support_angular_rates = (pitch_rate, roll_rate)
         if rebased:
             self._spring_rates.pop(entity, None)
             self.dynamic_orientation_resets.append((entity, handoff))
@@ -586,15 +625,28 @@ class _CollisionDynamicsMixin:
 
     def _dynamic_can_handoff(self, entity, dynamic, pose, velocity, angular_velocity, up, contacts):
         """Return a quiet, terrain-supported pose that matches its support fit."""
+        def decay_settled():
+            dynamic.settled_steps = max(0, dynamic.settled_steps - 1)
+
         spin = math.sqrt(sum(value*value for value in angular_velocity))
         if spin > self.DYNAMIC_SETTLE_ANGULAR_SPEED:
-            dynamic.settled_steps = 0
+            if spin > self.DYNAMIC_SETTLE_ANGULAR_SPEED * 1.5:
+                dynamic.settled_steps = 0
+            else:
+                decay_settled()
             return None
-        if not any((point[2] in self.map_bodies or point[2] in self.terrain_bodies)
-                   and point[7][1] > .35
-                   and point[8] <= self.SKIN and point[9] > 0.
-                   for point in contacts):
-            dynamic.settled_steps = 0
+        ground_contacts = [point for point in contacts
+                           if (point[2] in self.map_bodies or point[2] in self.terrain_bodies)
+                           and point[7][1] > .35]
+        has_support_contact = any(point[8] <= self.SKIN and point[9] > 0.
+                                  for point in ground_contacts)
+        if not has_support_contact:
+            # 1-tick contact impulse dropout near the surface decays settled_steps
+            # instead of wiping it; genuine separation resets completely.
+            if any(point[8] <= self.DYNAMIC_HANDOFF_DISTANCE for point in ground_contacts):
+                decay_settled()
+            else:
+                dynamic.settled_steps = 0
             return None
         # A terrain support fit has an upward normal. For an overturned hull,
         # its horizontal up-vector component bounds the best possible alignment
@@ -606,21 +658,33 @@ class _CollisionDynamicsMixin:
         candidate = self._landing_support(pose.position[0],pose.position[2],ground_pose.yaw,
                                          pose.position[1],entity)
         candidate_up = matrix(candidate.yaw,candidate.pitch,candidate.roll)[:,1]
-        normal_speed = abs(float(np.dot(velocity,candidate_up)))
-        if normal_speed > self.DYNAMIC_SETTLE_SPEED:
-            # A hull still falling or bouncing into its support must remain
-            # dynamic even when its total speed is mostly along the ground.
-            dynamic.settled_steps = 0
-            return None
-        if (math.dist(candidate.position, pose.position) > self.DYNAMIC_HANDOFF_DISTANCE
-                or float(np.dot(up, candidate_up)) < self.DYNAMIC_GROUND_ALIGNMENT):
+        distance = math.dist(candidate.position, pose.position)
+        aligned = float(np.dot(up, candidate_up)) >= self.DYNAMIC_GROUND_ALIGNMENT
+        if distance > self.DYNAMIC_HANDOFF_DISTANCE or not aligned:
             # A low-speed body can be wedged against a wall or resting on its
             # side. Only return it to the tracked solver when both its origin
             # and its up direction agree with the terrain-supported fit.
             dynamic.settled_steps = 0
             return None
+        vn = float(np.dot(velocity, candidate_up))
+        normal_speed = abs(vn)
+        if .05 < vn <= self.DYNAMIC_SETTLE_SPEED * 1.5:
+            # Tracks are in support contact and upright: softly damp small
+            # upward micro-bounces before handoff so the hull settles cleanly.
+            damped = tuple(float(v - .65 * vn * u) for v, u in zip(velocity, candidate_up))
+            bullet.resetBaseVelocity(dynamic.body, linearVelocity=damped,
+                                     angularVelocity=angular_velocity,
+                                     physicsClientId=self.cid)
+        if normal_speed > self.DYNAMIC_SETTLE_SPEED:
+            # A hull still falling or bouncing hard must reset; small 1-tick
+            # normal-speed noise decays settled_steps instead.
+            if normal_speed > self.DYNAMIC_SETTLE_SPEED * 1.5:
+                dynamic.settled_steps = 0
+            else:
+                decay_settled()
+            return None
         if self._has_suspension(entity) and not self._can_carry_origin(entity,ground_pose):
-            dynamic.settled_steps = 0
+            decay_settled()
             return None
         dynamic.settled_steps += 1
         if dynamic.settled_steps < self.DYNAMIC_SETTLE_STEPS:
@@ -631,7 +695,7 @@ class _CollisionDynamicsMixin:
                                suspension=self._has_suspension(entity))
         self._sensor_filter(entity, 0, 0)
         if not valid:
-            dynamic.settled_steps = 0
+            decay_settled()
             return None
         self._road_poses[entity] = candidate
         # Keep the actual settled attitude/height and let the sprung hull
@@ -1062,7 +1126,9 @@ class _CollisionDynamicsMixin:
                                   -forward[0]*forward_rate[2])
                                  / max(1e-8,forward[0]**2+forward[2]**2))
                 self._commit_dynamic_handoff(entity, handoff, pose, previous,
-                                              origin_velocity, yaw_rate, dt)
+                                              origin_velocity, yaw_rate, dt,
+                                              angular_velocity=angular,
+                                              rotation=rotation)
                 continue
             if dynamic.stationary_anchor is None or math.dist(
                     dynamic.stationary_anchor,pose.position) > self.DYNAMIC_STUCK_RADIUS:

@@ -75,6 +75,17 @@ BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
     return 1;
 }
 
+static int dx11_hook_disabled(void) {
+    typedef DWORD (STDCALL *GetEnvFn)(LPCSTR, char *, DWORD);
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return 0;
+    GetEnvFn fn = (GetEnvFn)GetProcAddress(k32, "GetEnvironmentVariableA");
+    if (!fn) return 0;
+    char buf[8];
+    DWORD n = fn("SOLBREAKER_NO_DX11_HOOK", buf, (DWORD)sizeof(buf));
+    return n > 0 && buf[0] != '0';
+}
+
 HRESULT STDCALL sb_D3D11CreateDevice(
     void *adapter, UINT driver_type, HMODULE sw, UINT flags,
     const UINT *levels, UINT num_levels, UINT sdk_ver,
@@ -84,7 +95,7 @@ HRESULT STDCALL sb_D3D11CreateDevice(
     Fn fn = (Fn)real_proc("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev) {
+    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && !dx11_hook_disabled()) {
         sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, NULL);
     }
     return hr;
@@ -101,7 +112,7 @@ HRESULT STDCALL sb_D3D11CreateDeviceAndSwapChain(
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver,
                     sc_desc, out_sc, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev) {
+    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && !dx11_hook_disabled()) {
         sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, out_sc ? *out_sc : NULL);
     }
     return hr;
