@@ -385,7 +385,7 @@ class ArenaOwnerService:
             state = pickle.loads(result.state)
             if 'training_error' not in state:
                 entity = dict(state['sense_members'])[command.account_id]
-                job.arena.add_sense_player(account, scene, entity_id=entity)
+                job.arena.sense_rules.add_player(account, scene, entity_id=entity)
                 job.arena.drain_events()
         if command.op != 'motion_light':
             self._observe(job, result)

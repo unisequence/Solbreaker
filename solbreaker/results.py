@@ -16,8 +16,8 @@ from .sense_leakage.match import MODE as SENSE_MODE
 
 
 def snapshot(arena, account_id, credits=None):
-    if getattr(arena, 'sense_match', None) and hasattr(arena, 'sense_result_view'):
-        arena = arena.sense_result_view(account_id)
+    if getattr(arena, 'sense_match', None) and hasattr(arena, 'sense_rules'):
+        arena = arena.sense_rules.result_view(account_id)
     if not arena.started or not arena.finished_at:
         raise ValueError('Results require a finished battle')
     player = arena.players[account_id]

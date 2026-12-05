@@ -70,7 +70,7 @@ class SenseSessionTests(TestCase):
 
         arena = SimpleNamespace(result_id='lobby', unique_id=123, training_bots={200: object()},
                                 sandbox_enabled=False, players={7: SimpleNamespace(loaded=True)},
-                                sense_vote_positions=Mock(return_value=((7, point(0)), (-200, point(2)))))
+                                sense_rules=SimpleNamespace(vote_positions=Mock(return_value=((7, point(0)), (-200, point(2))))))
         self.client.arena_id = arena.result_id
         self.session.arena = arena
         self.session.ballot = (1, 2, 6)
@@ -78,7 +78,7 @@ class SenseSessionTests(TestCase):
         with patch('solbreaker.sandbox.lobby_vote_message', return_value=b'vote') as message:
             self.service._announce_votes(self.session, 1.)
             self.assertEqual(message.call_args.args[2:], ((1, 0, 1), 89))
-            arena.sense_vote_positions.return_value = ((7, point(1)),)
+            arena.sense_rules.vote_positions.return_value = ((7, point(1)),)
             arena.training_bots.clear()
             self.service._announce_votes(self.session, 1.)
             self.assertEqual(message.call_args.args[2:], ((0, 1, 0), 89))

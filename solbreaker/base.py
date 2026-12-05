@@ -1863,7 +1863,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if getattr(arena, 'owner_backed', False):
             await self.owner_service.sense_join(arena, account, member.definition, scene)
         else:
-            arena.add_sense_player(account, scene)
+            arena.sense_rules.add_player(account, scene)
             self.flush_arena(arena)
         if not current():
             if getattr(arena, 'owner_backed', False):
@@ -2737,7 +2737,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             if kind == 135 and not body and client.battle_spawned:
                                 player = arena.players[client.account_id]
                                 player.loaded = True
-                                arena.sense_ready_draw(player)
+                                arena.sense_rules.ready_draw(player)
                                 for batch in reconnect_batches(arena, player):
                                     self.send(addr, client, batch)
                                 client.reconnect_replay = False

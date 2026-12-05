@@ -25,6 +25,17 @@ class SenseModeRules(BaseModeRules):
         if arena.sense_abilities:
             arena.sense_abilities.spawn(vehicle, arena=arena)
 
+    def on_step(self, arena, dt: float, now: float) -> None:
+        if arena.sense_equipment is not None:
+            arena.sense_equipment.tick(arena, now)
+        if getattr(arena, '_fish_beatdowns', None):
+            from . import fish as sense_fish
+            sense_fish.advance_beatdowns(arena, now)
+        if arena.sense_media is not None and not arena.finished_at:
+            arena.sense_media.tick(arena, now)
+            if arena.sense_media_demo is not None and arena.started:
+                arena.sense_media_demo.tick(arena, now)
+
     def has_provision(self, vehicle, spec) -> bool:
         arena = self.arena
         return arena.sense_match is not None and big_boss.carries(vehicle.consumables[3:], spec)
@@ -142,7 +153,7 @@ class SenseModeRules(BaseModeRules):
         elif definition:
             vehicle.max_health = vehicle.health = definition.health
             vehicle.gun = GunAim(definition.aiming)
-        self.on_spawn(arena, vehicle, now=arena.simulation_time)
+        arena._spawn_mode_rules(vehicle, now=arena.simulation_time)
         if arena.recon is not None:
             arena.recon.remove_vehicle(entity)
         if arena.sense_match and account.get('sense_autopilot'):

@@ -172,10 +172,10 @@ class SenseMatchTests(TestCase):
         joining = arena.players[3]
         joining.sense_intro_pending = True
         arena.simulation_time = 7.
-        arena.sense_ready_draw(joining)
+        arena.sense_rules.ready_draw(joining)
         self.assertIn(b'TFS1DRAW', b''.join(battle.reconnect_message_parts(arena, joining)))
         arena.simulation_time = 10.
-        arena.sense_ready_draw(joining)
+        arena.sense_rules.ready_draw(joining)
         self.assertNotIn(b'TFS1DRAW', b''.join(battle.reconnect_message_parts(arena, joining)))
         # Native geometry is a fixture above. Drive the real timeout path.
         arena.world = None
@@ -299,7 +299,7 @@ class SenseMatchTests(TestCase):
         arena.world.training_placement.side_effect = lambda eid, x, z, yaw, stationary=False: Pose((x, 0., z), yaw)
         first_pad = arena.sense_match.respawns(vehicle, arena.vehicles)[0]
         arena.world.sense_spawn_clear.side_effect = lambda pose: (pose.position[0], pose.position[2]) != first_pad[:2]
-        picked = arena._sense_placement(vehicle)
+        picked = arena.sense_rules.placement(vehicle)
         self.assertIsNotNone(picked)
         self.assertNotEqual((picked.position[0], picked.position[2]), first_pad[:2])
 
@@ -357,3 +357,46 @@ class SenseMatchTests(TestCase):
         expected = b'\x14' + struct.pack('<III6f', phased.entity_id, arena.space_id, 0,
                                          *parked.position, parked.roll, parked.pitch, parked.yaw)
         self.assertIn(expected, wire)
+
+    def test_mode_rules_hooks_called_for_spawn_step_and_damage(self):
+        from solbreaker.mode_rules import ModeRules
+
+        class FakeRules:
+            def __init__(self):
+                self.spawns = []
+                self.steps = []
+                self.damages = []
+
+            def on_spawn(self, arena, vehicle, *, now):
+                self.spawns.append((vehicle.entity_id, now))
+
+            def on_step(self, arena, dt, now):
+                self.steps.append((dt, now))
+
+            def on_damage(self, arena, target, amount, source, now, *, shell_hit=True):
+                self.damages.append((target.entity_id, amount, source, now, shell_hit))
+
+        arena = self.arena(2)
+        fake = FakeRules()
+        self.assertIsInstance(fake, ModeRules)
+        arena.mode_rules = [fake]
+        arena.started = True
+        arena.last_tick = 10.
+        arena.simulation_time = 10.
+
+        # on_spawn via add_player
+        new_id = arena.sense_rules.add_player(dict(id=99, nickname='HookTest'), None)
+        self.assertEqual([eid for eid, _ in fake.spawns], [new_id])
+
+        # on_step via Arena.step -> _fixed_step
+        arena.step(10. + arena.STEP)
+        self.assertEqual(len(fake.steps), 1)
+        self.assertAlmostEqual(fake.steps[0][0], arena.STEP)
+
+        # on_damage via _damage_health
+        vehicles = list(arena.vehicles.values())
+        shooter, target = vehicles[0], vehicles[1]
+        target.health = target.max_health = 500
+        dealt = arena._damage_health(target, 120, shooter.entity_id, 11., shell_hit=True)
+        self.assertEqual(dealt, 120)
+        self.assertEqual(fake.damages, [(target.entity_id, 120, shooter.entity_id, 11., True)])

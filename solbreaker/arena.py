@@ -632,9 +632,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 resource.close()
             self._owned_bot_scenes.clear()
             raise
-        if self.sense_abilities is not None:
-            for vehicle in self._mode_vehicles():
-                self.sense_abilities.spawn(vehicle, arena=self)
+        for vehicle in self._mode_vehicles():
+            self._spawn_mode_rules(vehicle, now=self.simulation_time)
         if self.mad_games_mode:
             for vehicle in self._mode_vehicles():
                 self._install_mad_games_ability(vehicle)
@@ -719,7 +718,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                                                   if (level := environment.water_height(x,z)) is None
                                                   or self.terrain.height(x,z) >= level)
                 for vehicle in self.vehicles.values():
-                    pose = self._sense_placement(vehicle)
+                    pose = self.sense_rules.placement(vehicle)
                     if pose is None:
                         raise TrainingSpawnUnavailable('No clear sense spawn for this hull on this map')
                     self.world.relocate_training_body(vehicle.entity_id, pose)
@@ -2001,7 +2000,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if player.loaded:
             return
         player.loaded = True
-        self.sense_ready_draw(player)
+        self.sense_rules.ready_draw(player)
         gun = self.vehicles[player.vehicle_id].gun
         self.emit('ready',actor=player.vehicle_id,yaw_rate=gun.yaw_rate,pitch_rate=gun.pitch_rate)
         self._start_if_ready(now)
@@ -2395,8 +2394,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.emit('ram_turret_restored', entity)
         self._retire_ram_turret(entity)
         self.vehicles[entity] = restored
-        if self.sense_abilities is not None:
-            self.sense_abilities.spawn(restored, arena=self)
+        self._spawn_mode_rules(restored, now=self.simulation_time)
         if self.bot_director is not None:
             self.bot_director.orders.respawn(entity)
         if self.hell_effects is not None and entity not in self.practice_slots:
@@ -3508,7 +3506,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         # Pump refills complete up to each split first; the running refill then
         # rescales by the reload rate only, never by the intershot factor.
         boss = self._is_boss(vehicle)
-        amplifier = self._sense_provision(vehicle, big_boss.TECH_AMPLIFIER)
+        amplifier = self.sense_rules.has_provision(vehicle, big_boss.TECH_AMPLIFIER)
         role_rate = big_boss.RELOAD_RATE if boss or amplifier else 1.
         catalyst = self._sense_boss_rank(vehicle, big_boss.CATALYST_BOOST)
         if catalyst is not None:
@@ -4292,6 +4290,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                      and shooter.entity_id != target.entity_id else {}),
                   **({'reflector_hit':True} if reflector_hit else {}),
                   **({'hit_effect':hit_effect} if hit_effect is not None else {}))
+        self._damage_mode_rules(target, damage, source, at, shell_hit=shell_hit)
         if enemy and not kinetic and mad_games.has_passive(shooter, mad_games.REGENERATOR):
             self._mad_heal(shooter, shooter, damage * mad_games.LIFESTEAL)
         if enemy and self.big_boss is not None and shooter.entity_id in self.big_boss.roles:
@@ -4729,7 +4728,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _drive_speed_factor(self, vehicle):
         factor = self._crew_role_factor(vehicle, 'driver')
-        if self._is_boss(vehicle) or self._sense_provision(vehicle, big_boss.TECH_AMPLIFIER):
+        if self._is_boss(vehicle) or self.sense_rules.has_provision(vehicle, big_boss.TECH_AMPLIFIER):
             factor *= big_boss.TOP_SPEED
         factor *= self._boss_mobility(vehicle)
         if self.gravity_mode:
@@ -5196,33 +5195,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if self.world:
             self.world.set_turret(vehicle.gun.yaw,vehicle.entity_id,vehicle.gun.pitch)
 
-    def _sense_provision(self, vehicle, spec):
-        return self.sense_rules.has_provision(vehicle, spec)
-
-    def sense_bot_slot(self):
-        return self.sense_rules.bot_slot()
-
-    def add_sense_player(self, account, scene, *, entity_id=None):
-        return self.sense_rules.add_player(account, scene, entity_id=entity_id)
-
-    def _sense_placement(self, vehicle):
-        return self.sense_rules.placement(vehicle)
-
-    def sense_vote_positions(self):
-        return self.sense_rules.vote_positions()
-
-    def sense_result_view(self, account_id):
-        return self.sense_rules.result_view(account_id)
-
-    def sense_ready_draw(self, player):
-        return self.sense_rules.ready_draw(player)
-
-    def _set_sense_spotted(self, vehicle, viewers, now):
-        return self.sense_rules.set_spotted(vehicle, viewers, now)
+    def _spawn_mode_rules(self, vehicle, *, now):
+        for rules in self.mode_rules:
+            rules.on_spawn(self, vehicle, now=now)
 
     def _step_mode_rules(self, dt, now):
         for rules in self.mode_rules:
             rules.on_step(self, dt, now)
+
+    def _damage_mode_rules(self, target, amount, source, now, *, shell_hit=True):
+        for rules in self.mode_rules:
+            rules.on_damage(self, target, amount, source, now, shell_hit=shell_hit)
 
     def step(self, now, *, deadline=None):
         if getattr(self, '_input_only', False):
@@ -5322,15 +5305,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self._retire_ram_turret(parent)
         phased = self.time_stop.entity if getattr(self, 'time_stop', None) is not None else None
         self._advance_supremacy(now)
-        if self.sense_equipment is not None:
-            self.sense_equipment.tick(self, now)
-        if getattr(self, '_fish_beatdowns', None):
-            from .sense_leakage import fish as sense_fish
-            sense_fish.advance_beatdowns(self, now)
-        if self.sense_media is not None and not self.finished_at:
-            self.sense_media.tick(self, now)
-            if self.sense_media_demo is not None and self.started:
-                self.sense_media_demo.tick(self, now)
+        self._step_mode_rules(dt, now)
         if (self.mad_games_mode or self.sense_match) and not self.finished_at and self.step_count % 6 == 0:
             self._update_mad_games(now)
         for vehicle in self.vehicles.values():

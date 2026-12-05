@@ -58,7 +58,7 @@ class SenseArenaTests(TestCase):
     def test_vote_positions_loaded_and_physical_bots(self):
         arena = self.arena(bots=10)
         actor = arena.vehicle_for(1)
-        self.assertEqual(len(arena.sense_vote_positions()), 12)
+        self.assertEqual(len(arena.sense_rules.vote_positions()), 12)
         self.assertTrue(arena.endless)
         self.assertFalse(arena.sense_match)
         self.assertFalse(arena.sense_abilities)
@@ -66,13 +66,13 @@ class SenseArenaTests(TestCase):
         self.assertFalse(arena._fire_vehicle(actor, 11.))
         for frame in range(1, 1000):
             arena._fixed_step(10.+frame/60.)
-        votes = dict(arena.sense_vote_positions())
+        votes = dict(arena.sense_rules.vote_positions())
         for entity in arena.training_bots:
             x, _, z = votes[-entity]
             self.assertTrue(any((x-u)**2 + (z-v)**2 <= VOTE_RADIUS**2 for u,v in VOTE_CENTERS))
         arena.players[2].loaded = False
-        self.assertNotIn(2, dict(arena.sense_vote_positions()))
-        self.assertEqual(pickle.loads(snapshot(arena))['sense_votes'], arena.sense_vote_positions())
+        self.assertNotIn(2, dict(arena.sense_rules.vote_positions()))
+        self.assertEqual(pickle.loads(snapshot(arena))['sense_votes'], arena.sense_rules.vote_positions())
         arena.finish(now=90.)
         self.assertFalse(arena.results())
 
@@ -80,14 +80,14 @@ class SenseArenaTests(TestCase):
         arena = self.arena(MODE, bots=9, minutes=5)
         self.assertEqual(arena.battle_seconds, 300)
         third = dict(id=3, nickname='Three')
-        free = arena.sense_bot_slot()
+        free = arena.sense_rules.bot_slot()
         self.assertNotIn(free, arena.vehicles)
-        self.assertEqual(arena.add_sense_player(third, None), free)
-        bot = arena.sense_bot_slot()
+        self.assertEqual(arena.sense_rules.add_player(third, None), free)
+        bot = arena.sense_rules.bot_slot()
         old = arena.vehicles[bot]
         old.kills, old.damage = 10, 5000
         # The controller can reserve a particular replaceable seat.
-        self.assertEqual(arena.add_sense_player(dict(id=4,nickname='Four'), None, entity_id=bot), bot)
+        self.assertEqual(arena.sense_rules.add_player(dict(id=4,nickname='Four'), None, entity_id=bot), bot)
         new = arena.vehicle_for(4)
         self.assertEqual((new.kills, new.damage, new.generation), (0,0,old.generation+1))
         self.assertNotEqual(new.team, old.team)
@@ -96,7 +96,7 @@ class SenseArenaTests(TestCase):
         old_human = arena.vehicle_for(1)
         old_human.damage = 123
         arena.leave(1, 12., reason='leave')
-        self.assertEqual(arena.add_sense_player(dict(id=5,nickname='Five'), None),old_human.entity_id)
+        self.assertEqual(arena.sense_rules.add_player(dict(id=5,nickname='Five'), None),old_human.entity_id)
         arena.finish(now=310.)
         results = {r.account_id:r for r in arena.results()}
         self.assertEqual(results[1].damage,123)
@@ -156,8 +156,8 @@ class SenseArenaTests(TestCase):
         arena.leave(1,11.,reason='leave')
         original = arena.vehicle_for(1)
         incoming = dict(id=1,nickname='Uno')
-        self.assertEqual(arena.add_sense_player(incoming,None),original.entity_id)
+        self.assertEqual(arena.sense_rules.add_player(incoming,None),original.entity_id)
         self.assertGreater(arena.vehicle_for(1).generation,original.generation)
-        self.assertNotIn(1,dict(arena.sense_vote_positions()))
+        self.assertNotIn(1,dict(arena.sense_rules.vote_positions()))
         arena.ready(1,12.)
-        self.assertIn(1,dict(arena.sense_vote_positions()))
+        self.assertIn(1,dict(arena.sense_rules.vote_positions()))

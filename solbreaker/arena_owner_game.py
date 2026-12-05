@@ -57,7 +57,7 @@ def snapshot(arena: Arena, events=(), *, account_id=None, training_error=None) -
         'simulation': runtime_status(arena.world),
     }
     if arena.sense_lobby:
-        state['sense_votes'] = arena.sense_vote_positions()
+        state['sense_votes'] = arena.sense_rules.vote_positions()
     if arena.sense_lobby or arena.sense_match:
         state['sense_members'] = tuple([(aid, player.vehicle_id) for aid, player in arena.players.items()])
         if arena.sense_match:
@@ -166,7 +166,7 @@ class GameArenaHandler:
         if command.op == 'sense_join':
             arena = self.arena
             if (not (arena.sense_match or arena.sense_lobby) or (player := arena.players.get(command.account_id)) is not None and player.attached
-                    or arena.sense_bot_slot() is None):
+                    or arena.sense_rules.bot_slot() is None):
                 raise CommandRejected('No vacant sense seat')
             return
         if command.op not in ('step', 'motions') and command.account_id not in self._joined:
@@ -227,7 +227,7 @@ class GameArenaHandler:
                 # Sample the live timers here, after the loading interval.
                 player = self.arena.players[command.account_id]
                 player.loaded = True
-                self.arena.sense_ready_draw(player)
+                self.arena.sense_rules.ready_draw(player)
                 outgoing = tuple(AddressedPayload(command.account_id, batch)
                                  for batch in reconnect_batches(self.arena, player))
                 self._reconnecting.remove(command.account_id)
@@ -350,7 +350,7 @@ class GameArenaHandler:
         previous = arena.players.get(command.account_id)
         entity = previous.vehicle_id if previous is not None else recipe.entity_id
         if entity is None:
-            entity = arena.sense_bot_slot()
+            entity = arena.sense_rules.bot_slot()
         old = arena.vehicles.get(entity)
         if entity is None or old is not None and old.account_id is not None and arena.players[old.account_id].attached:
             return 'Sense seat is already occupied'
@@ -363,7 +363,7 @@ class GameArenaHandler:
         try:
             GameArenaFactory._configure(scene, recipe.scene_settings)
             scene.prepare(arena.terrain)
-            arena.add_sense_player(recipe.account, scene, entity_id=entity)
+            arena.sense_rules.add_player(recipe.account, scene, entity_id=entity)
         except (ValueError, OSError) as exc:
             scene.close()
             return str(exc)

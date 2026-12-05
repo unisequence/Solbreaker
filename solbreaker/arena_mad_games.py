@@ -125,7 +125,7 @@ class _ArenaMadGamesMixin:
             viewers = ({other.team: now + mad_games.SPOT_RETENTION for other in self.vehicles.values()
                         if other.team != vehicle.team and other.alive and self._player_attached(other)}
                        if spotted and not vehicle.mad_cloaked else {})
-            self._set_sense_spotted(vehicle, viewers, now)
+            self.sense_rules.set_spotted(vehicle, viewers, now)
             return
         was_hidden = vehicle.mad_cloaked or vehicle.mad_unspotted
         vehicle.mad_unspotted = not (spotted or self._is_boss(vehicle))
@@ -250,7 +250,7 @@ class _ArenaMadGamesMixin:
                             viewers[team] = now + retention
                         elif previous.get(team, 0.) > now:
                             viewers[team] = previous[team]
-                self._set_sense_spotted(vehicle, viewers, now)
+                self.sense_rules.set_spotted(vehicle, viewers, now)
                 continue
             if vehicle.mad_cloaked:
                 vehicle.mad_spotted_until = 0.

@@ -312,7 +312,7 @@ class SenseSessions:
         from ..sandbox import lobby_vote_message
         arena = session.arena
         seconds = max(0, math.ceil(session.vote_deadline - now))
-        for voter, point in arena.sense_vote_positions():
+        for voter, point in arena.sense_rules.vote_positions():
             for index, (x, z) in enumerate(VOTE_CENTERS):
                 if (point[0] - x)**2 + (point[2] - z)**2 <= VOTE_RADIUS**2:
                     if session.votes.get(voter) != index:
