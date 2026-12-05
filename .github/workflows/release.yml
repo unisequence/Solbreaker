@@ -152,6 +152,8 @@ jobs:
           }
           & ./runtime/python/python.exe -c 'from solbreaker import _contact_queries; assert _contact_queries.API_VERSION == 2'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./runtime/python/python.exe tools/smoke_client_dll.py solbreaker/native/client_dll/d3d11.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./runtime/python/python.exe -m unittest tests.test_native_windows tests.test_native_physics tests.test_collision_queries tests.test_contact_queries tests.test_owner_input_batch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dedicated = Join-Path $env:RUNNER_TEMP dedicated

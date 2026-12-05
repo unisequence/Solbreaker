@@ -21,7 +21,7 @@ FILES = ('README.md', 'README.ru.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURI
          'launch-gui.cmd', 'launch-gui.vbs', 'launch-tui.sh', 'THIRD_PARTY_NOTICES.md',
          'release-files.txt', 'launch-tui.cmd')
 FOLDERS = ('solbreaker', 'tools', 'tests', 'examples', 'licenses', 'docs', 'requirements', '.github')
-OPTIONAL = ('LICENSE', 'LICENSE.md', 'LICENSE.txt')
+OPTIONAL = ('AGENTS.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt')
 CRATES = ('sim_core', 'impact_core', 'armor_query', 'physics_core')
 SOURCE_CRATES = CRATES
 WINDOWS_LIBRARIES = {crate: 'tfs_'+crate+'.dll' for crate in CRATES}
