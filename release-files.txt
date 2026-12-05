@@ -405,6 +405,7 @@ solbreaker/native/client_dll/shaders/composite.hlsl
 solbreaker/native/client_dll/shaders/post_vs.hlsl
 solbreaker/native/client_dll/shaders/ssao.hlsl
 solbreaker/native/client_dll/stock_unpatch.bin
+solbreaker/native/client_dll/symbols.h
 solbreaker/native/client_dll/win32_min.h
 solbreaker/native/contact_queries.c
 solbreaker/native/impact_core/Cargo.lock
@@ -476,6 +477,7 @@ solbreaker/rooms.py
 solbreaker/roster.py
 solbreaker/runtime_config.py
 solbreaker/sandbox.py
+solbreaker/sandbox_bindings.py
 solbreaker/scene_quality.py
 solbreaker/sense_leakage/__init__.py
 solbreaker/sense_leakage/abilities.py

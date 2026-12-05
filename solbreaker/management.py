@@ -118,6 +118,7 @@ class Settings:
     sandbox: bool = False
     map_lighting: str = 'original'
     dx11_shaders: bool = False
+    keyboard_preset: str = 'numpad'
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -295,6 +296,8 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
             args += ['--replay', str(replay)]
         args.append('--auto-login' if settings.remember_login else '--no-auto-login')
         args += ['--lighting', settings.map_lighting]
+        if settings.keyboard_preset == 'laptop':
+            args += ['--key-preset', 'laptop']
         if settings.dx11_shaders:
             args.append('--dx11-shaders')
         if server_url:

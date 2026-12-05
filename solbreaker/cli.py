@@ -102,6 +102,8 @@ def main(argv=None):
     launch.add_argument('--replay', type=Path, help='Open a .wotbreplay file')
     from .client_atmosphere import PRESETS
     launch.add_argument('--lighting', choices=PRESETS, help='Local lighting on supported maps')
+    launch.add_argument('--key-preset', choices=('numpad', 'laptop'), default='numpad',
+                        help='Default sandbox keybinding preset')
     launch.add_argument('--dx11-shaders', action='store_true', help='Enable opt-in DX11 post-processing shader pack')
     backup = commands.add_parser('backup-state', help='Back up offline accounts, progress and server keys')
     backup.add_argument('--state', type=Path, default=Path('data'))
@@ -145,7 +147,7 @@ def main(argv=None):
             result = launch_client(args.lab, auto_login=args.auto_login,
                                    profile=args.connection, url=args.url, lighting=args.lighting,
                                    replay=args.replay, refresh_lan=args.refresh_lan,
-                                   dx11_shaders=args.dx11_shaders)
+                                   dx11_shaders=args.dx11_shaders, key_preset=args.key_preset)
             if result not in (0, 1):
                 parser.exit(1, f'Client exited with code {result}\n')
             return

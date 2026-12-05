@@ -1162,10 +1162,10 @@ class Window(QMainWindow):
         column.addWidget(label(tr('Сначала подготовь сервер. Для смены названия останови его, сохрани имя и запусти снова. Игроки увидят его после переподключения.'), 'muted'))
         self.server_label = label('', 'subheading')
         column.addWidget(self.server_label)
+        from .sandbox_bindings import sandbox_tooltip
         self.sandbox = QCheckBox(tr('Свободный бой во всех режимах'))
-        self.sandbox.setToolTip(tr('Num 1 — форсаж, Num 2 — полёт, Num 3 — камера ПТУР. '
-                                   'В полёте используй WASD, пробел для подъёма и Ctrl для снижения. '
-                                   'В одиночном бою и владельцу комнаты доступен редактор мишеней.'))
+        self.sandbox.setToolTip(sandbox_tooltip(
+            self.manager.settings.keyboard_preset, lang=self.manager.settings.gui_language))
         self.sandbox.setChecked(self.manager.settings.sandbox)
         column.addWidget(self.sandbox)
         column.addWidget(label(tr('Кнопка «Играть» сама запускает свой сервер. Здесь можно управлять им вручную.'), 'muted'))
@@ -1225,6 +1225,13 @@ class Window(QMainWindow):
         lighting.setToolTip(tr('Освещение при следующем запуске игры. Доступно на Рудниках, на Протоке и на Виноградниках.'))
         self.fields['map_lighting'] = lighting
         form.addRow(tr('Освещение карт'), lighting)
+        key_preset = QComboBox()
+        for preset, title in (('numpad', 'Обычная (Numpad)'), ('laptop', 'Ноутбук (без Numpad)')):
+            key_preset.addItem(tr(title), preset)
+        key_preset.setCurrentIndex(key_preset.findData(self.manager.settings.keyboard_preset))
+        key_preset.setToolTip(tr('Набор клавиш песочницы по умолчанию при сбросе управления.'))
+        self.fields['keyboard_preset'] = key_preset
+        form.addRow(tr('Клавиши песочницы'), key_preset)
         self.fields['host'] = QLineEdit(self.manager.settings.host)
         form.addRow(tr('Локальный IPv4'), self.fields['host'])
         for key, title, maximum in (('http_port', tr('HTTP-порт'), 65535), ('login_port', tr('UDP-порт входа'), 65533)):

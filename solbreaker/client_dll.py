@@ -64,6 +64,7 @@ C_HEADERS = (
     'core_patches.h',
     'recon_bridge.h',
     'battle_settings_bridge.h',
+    'symbols.h',
 )
 SANDBOX_SOURCE = NATIVE_DIR.parent / 'sandbox_client.c'
 RECON_SOURCES = (

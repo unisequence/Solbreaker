@@ -2,6 +2,7 @@
  * link-time virtual addresses. The only mutable global is a pointer in the
  * unused tail of the recon state page; the state itself is allocated RW/NX. */
 #include <stdint.h>
+#include "client_dll/symbols.h"
 
 #ifdef SOLBREAKER_DLL
 extern uint32_t g_sb_game_delta;
@@ -443,6 +444,12 @@ static int write_setting(uint32_t delta, const char *path, const char *temp,
     return 0;
 }
 
+/* Storage design:
+ * - save_bindings() persists Solbreaker custom actions (FIRST_SANDBOX_ACTION..+14)
+ *   in a versioned SavedBindings file (BINDINGS_MAGIC).
+ * - save_keyboard() persists stock game actions (0..FIRST_SANDBOX_ACTION-1) so
+ *   switching accounts does not wipe the user's stock keyboard layout.
+ */
 static int save_bindings(uint32_t delta, void *layout) {
     SavedBindings data = {.magic = BINDINGS_MAGIC};
     for (unsigned index = 0; index < sizeof(visible_bindings); index++) {
@@ -459,8 +466,8 @@ static void restore_keyboard(uint32_t delta, void *layout) {
     KeyBinding saved[FIRST_SANDBOX_ACTION];
     if (!read_setting(delta, keyboard_path, saved, sizeof(saved))) return;
     typedef void (THISCALL *CopyString)(NativeString *, const NativeString *);
-    CopyString copy_string = (CopyString)(0x006a5120u + delta);
-    NativeBind bind = (NativeBind)(0x0123c830u + delta);
+    CopyString copy_string = (CopyString)(SB_SYM_STRING_COPY + delta);
+    NativeBind bind = (NativeBind)(SB_SYM_BIND_ACTION + delta);
     for (uint32_t action = 0; action < FIRST_SANDBOX_ACTION; action++) {
         const KeyBinding *key = &saved[action];
         if ((key->device == 0x200 && key->key < 6)
@@ -478,7 +485,7 @@ __attribute__((section(".late_sandbox"), noinline))
 void **sandbox_load_keyboard(void **output, void *source, const NativeString *name) {
     typedef void **(*Create)(void **, void *, const NativeString *);
     uint32_t delta = sandbox_delta();
-    void **result = ((Create)(0x011de9f0u + delta))(output, source, name);
+    void **result = ((Create)(SB_SYM_LOAD_KEYBOARD + delta))(output, source, name);
     if (*output) restore_keyboard(delta, *output);
     return result;
 }
@@ -496,7 +503,7 @@ __attribute__((section(".late_sandbox"), noinline))
 void THISCALL sandbox_save_keyboard(void *layout) {
     typedef void (THISCALL *Save)(void *);
     uint32_t delta = sandbox_delta();
-    ((Save)(0x0120ebe0u + delta))(layout);
+    ((Save)(SB_SYM_SAVE_KEYBOARD + delta))(layout);
     /* Closing or rebuilding the settings page also invokes Save. Only an
      * explicit rebind/reset should replace an existing local layout. */
     KeyBinding saved[FIRST_SANDBOX_ACTION];
@@ -504,8 +511,36 @@ void THISCALL sandbox_save_keyboard(void *layout) {
         save_keyboard(delta, layout);
 }
 
+/* Default DAVA keycodes per sandbox slot (matching solbreaker/sandbox_bindings.py). */
+static const uint8_t DEFAULT_KEYS_NUMPAD[SANDBOX_ACTION_COUNT] = {
+    0x4Au, 0x4Bu, 0x4Cu, 0x4Du, 0x4Eu, 0x4Eu, 0x4Fu, 0x50u,
+    0x51u, 0x52u, 0x49u, 0x53u, 0x54u, 34u,   35u,
+};
+static const uint8_t DEFAULT_KEYS_LAPTOP[SANDBOX_ACTION_COUNT] = {
+    0x3Bu, 0x3Cu, 0x3Du, 0x3Eu, 0x3Fu, 0x3Fu, 0x40u, 0x41u,
+    0x42u, 0x42u, 0x43u, 0x44u, 0x45u, 34u,   35u,
+};
+
+static int use_laptop_preset(uint32_t delta) {
+    typedef void *(STDCALL *GetMod)(const char *);
+    typedef void *(STDCALL *GetProc)(void *, const char *);
+    typedef uint32_t (STDCALL *GetEnv)(const char *, char *, uint32_t);
+    (void)delta;
+    GetMod get_mod = *(GetMod *)(0x036ef0fcu + delta);
+    GetProc get_proc = *(GetProc *)(0x036ef0f8u + delta);
+    if (!get_mod || !get_proc) return 0;
+    void *k32 = get_mod("kernel32.dll");
+    if (!k32) return 0;
+    GetEnv fn = (GetEnv)get_proc(k32, "GetEnvironmentVariableA");
+    if (!fn) return 0;
+    char buf[16];
+    uint32_t n = fn("SOLBREAKER_KEY_PRESET", buf, (uint32_t)sizeof(buf));
+    return n == 6 && buf[0] == 'l' && buf[1] == 'a' && buf[2] == 'p'
+        && buf[3] == 't' && buf[4] == 'o' && buf[5] == 'p';
+}
+
 static void seed_bindings(uint32_t delta, void *layout, int restore) {
-    NativeBind bind = (NativeBind)(0x0123c830u + delta);
+    NativeBind bind = (NativeBind)(SB_SYM_BIND_ACTION + delta);
     KeyBinding primary = get_binding(delta, layout, ABILITY_ONE_ACTION);
     if (!primary.device || (primary.device == 0x400 && primary.key == 41 && !primary.modifiers)) {
         KeyBinding previous[FIRST_SANDBOX_ACTION];
@@ -516,14 +551,7 @@ static void seed_bindings(uint32_t delta, void *layout, int restore) {
     }
     SavedBindings saved;
     int have_saved = restore && read_bindings(delta, &saved);
-    const KeyBinding unbound = {0,0,0,1};
-    static const uint8_t retired_bindings[] = {0, 3, 5, 7, 8, 9, 12};
-    for (unsigned index = 0; index < sizeof(retired_bindings); ++index) {
-        uint32_t binding = retired_bindings[index];
-        uint32_t action = FIRST_SANDBOX_ACTION + binding;
-        if (get_binding(delta, layout, action).device)
-            bind(layout, action, binding_names[binding], &unbound);
-    }
+    const uint8_t *defaults = use_laptop_preset(delta) ? DEFAULT_KEYS_LAPTOP : DEFAULT_KEYS_NUMPAD;
 
     for (uint32_t index = 0; index < sizeof(visible_bindings); index++) {
         uint32_t binding = visible_bindings[index];
@@ -532,10 +560,7 @@ static void seed_bindings(uint32_t delta, void *layout, int restore) {
         int saved_key = have_saved && saved.keys[binding].key && saved.keys[binding].key < 0x7f
             && saved.keys[binding].modifiers < 16;
         if (!saved_key && current.device) continue;
-        /* Native keyboard device, Numpad 1 through 9 then 0. */
-        KeyBinding key = {0x400, binding == 10 ? 0x49 : 0x4a + binding - (binding > 4), 0, 9};
-        if (binding == 11) key.key = 0x53;
-        if (binding >= 13) key.key = 34 + binding - 13;
+        KeyBinding key = {0x400, defaults[binding], 0, 9};
         if (saved_key) {
             key.key = saved.keys[binding].key;
             key.modifiers = saved.keys[binding].modifiers;
@@ -554,7 +579,7 @@ void THISCALL sandbox_migrate_controls(void *options) {
     /* The stock post-login migration resets the local controls at version 0.
        On an existing private profile the layout already belongs to the user. */
     if (!read_setting(delta, keyboard_path, saved, sizeof(saved)))
-        ((Reset)(0x01232a20u + delta))(options);
+        ((Reset)(SB_SYM_CONTROLS_MIGRATE + delta))(options);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -566,7 +591,7 @@ void THISCALL sandbox_controls_version(void *controls, uint32_t version) {
        already restored user layout before the next account snapshot. The
        explicit Reset button has its own sandbox_reset_bindings hook. */
     if (!version) return;
-    ((SetVersion)(0x0123dd70u + delta))(controls, version);
+    ((SetVersion)(SB_SYM_CONTROLS_SET_VERSION + delta))(controls, version);
     void *layout = version ? keyboard_layout(delta) : 0;
     if (layout) {
         restore_keyboard(delta, layout);
@@ -577,7 +602,7 @@ void THISCALL sandbox_controls_version(void *controls, uint32_t version) {
 void THISCALL sandbox_reset_bindings(void *layout) {
     typedef void (THISCALL *Reset)(void *);
     uint32_t delta = sandbox_delta();
-    ((Reset)(0x01232ab0u + delta))(layout);
+    ((Reset)(SB_SYM_CONTROLS_RESET + delta))(layout);
     if (layout == keyboard_layout(delta)) {
         seed_bindings(delta, layout, 0);
         save_bindings(delta, layout);
@@ -587,9 +612,9 @@ void THISCALL sandbox_reset_bindings(void *layout) {
 
 int THISCALL sandbox_set_binding(void *layout, uint32_t action, NativeString name, const KeyBinding *key) {
     uint32_t delta = sandbox_delta();
-    NativeBind bind = (NativeBind)(0x0123c830u + delta);
+    NativeBind bind = (NativeBind)(SB_SYM_BIND_ACTION + delta);
     uint32_t index = action - FIRST_SANDBOX_ACTION;
-    if (index >= SANDBOX_ACTION_COUNT || index == 4) {
+    if (index >= SANDBOX_ACTION_COUNT) {
         int result = bind(layout, action, name, key);
         if (!result && action < FIRST_SANDBOX_ACTION) save_keyboard(delta, layout);
         return result;
@@ -842,14 +867,14 @@ static int send_control_op(uint32_t delta, Sandbox *s, uint8_t op, uint16_t held
     uint8_t status = 0xff;
     uint32_t *mailbox = (uint32_t *)(s->owner + 0x7c);
     uint32_t channel = FIELD(s->owner, 0x30);
-    if (!channel || FIELD(channel, 0) != 0x039de150u + delta
-            || FIELD(FIELD(channel, 0), 0x40) != 0x028097b0u + delta)
+    if (!channel || FIELD(channel, 0) != SB_SYM_CHANNEL_VTABLE + delta
+            || FIELD(FIELD(channel, 0), 0x40) != SB_SYM_CHANNEL_SEND + delta)
         return 0;
-    uint32_t *stream = ((Begin)(0x0280dc00u + delta))(mailbox, 31, 1, &status);
-    if (status || !stream || FIELD(stream, 0) != 0x039e2fb8u + delta
-            || FIELD(FIELD(stream, 0), 4) != 0x0282e650u + delta)
+    uint32_t *stream = ((Begin)(SB_SYM_MAILBOX_BEGIN + delta))(mailbox, 31, 1, &status);
+    if (status || !stream || FIELD(stream, 0) != SB_SYM_STREAM_VTABLE + delta
+            || FIELD(FIELD(stream, 0), 4) != SB_SYM_STREAM_RESERVE + delta)
         return 0;
-    uint8_t *body = ((Reserve)(0x0282e650u + delta))(stream, 38);
+    uint8_t *body = ((Reserve)(SB_SYM_STREAM_RESERVE + delta))(stream, 38);
     if (!body) return 0;
     FIELD(body, 0) = 0x2d534654u;  /* TFS- */
     FIELD(body, 4) = 0x32584253u;  /* SBX2 */

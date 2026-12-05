@@ -1,0 +1,25 @@
+/* Named 11.21.0.1235_7376187 game function and vtable addresses (ImageBase 0x400000). */
+#ifndef SOLBREAKER_SYMBOLS_H
+#define SOLBREAKER_SYMBOLS_H
+
+/* Core string & input / keyboard layout functions */
+#define SB_SYM_STRING_COPY           0x006A5120u
+#define SB_SYM_LOAD_KEYBOARD         0x011DE9F0u
+#define SB_SYM_SAVE_KEYBOARD         0x0120EBE0u
+#define SB_SYM_CONTROLS_MIGRATE      0x01232A20u
+#define SB_SYM_CONTROLS_RESET        0x01232AB0u
+#define SB_SYM_BIND_ACTION           0x0123C830u
+#define SB_SYM_CONTROLS_SET_VERSION  0x0123DD70u
+
+/* Graphics / UI helpers */
+#define SB_SYM_UI_FIND_CONTROL       0x00921D50u
+#define SB_SYM_UI_SET_TEXT           0x00AB01F0u
+
+/* Avatar base mailbox / Mercury stream */
+#define SB_SYM_MAILBOX_BEGIN         0x0280DC00u
+#define SB_SYM_STREAM_RESERVE        0x0282E650u
+#define SB_SYM_CHANNEL_VTABLE        0x039DE150u
+#define SB_SYM_CHANNEL_SEND          0x028097B0u
+#define SB_SYM_STREAM_VTABLE         0x039E2FB8u
+
+#endif /* SOLBREAKER_SYMBOLS_H */
