@@ -719,7 +719,7 @@ class MadGamesTests(TestCase):
         arena.simulation_time = 2.
         with patch('solbreaker.mad_games.vehicle_abilities', return_value=('hunters_mark',)):
             mad_games.install_ability(source, 'heavyTank')
-        control = sandbox.Control(sandbox.token(arena), 1, sandbox.GRAVITY_JUMP, 0, 0., 0., 0.)
+        control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_GRAVITY_JUMP, 0, 0, 0., 0., 0.)
         with patch.object(arena, 'aim_hit', return_value=(enemy.entity_id, enemy.pose.position)):
             arena.sandbox_control(1, control)
         self.assertIn(enemy.entity_id, arena.mad_irradiated)

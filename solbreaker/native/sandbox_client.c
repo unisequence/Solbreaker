@@ -75,6 +75,36 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define MAP_BORDER_NOTICES (MAP_BORDER_OPEN | MAP_BORDER_CLOSED | MAP_BORDER_OUTSIDE)
 #define PRACTICE_ACTIONS (NEXT_TARGET | TOGGLE_TARGET_FIRE | CLEAR_TARGETS | REMOVE_TARGET)
 #define ONE_SHOT_ACTIONS (SPAWN_TARGET | GRAVITY_JUMP | TELEPORT | PRACTICE_ACTIONS | RESTORE_HP)
+
+/* Protocol v2 wire layout (TFS-SBX2\0): disjoint held-state bits and u8 opcodes. */
+#define SBX2_HELD_BOOST        (1u << 0)
+#define SBX2_HELD_FLIGHT       (1u << 1)
+#define SBX2_HELD_ASCEND       (1u << 2)
+#define SBX2_HELD_DESCEND      (1u << 3)
+#define SBX2_HELD_MISSILE_VIEW (1u << 4)
+#define SBX2_HELD_FAST_RELOAD  (1u << 5)
+#define SBX2_HELD_GOD_MODE     (1u << 6)
+
+#define SBX2_OP_STATE              0u
+#define SBX2_OP_SPAWN_TARGET       1u
+#define SBX2_OP_GRAVITY_JUMP       2u
+#define SBX2_OP_TELEPORT           3u
+#define SBX2_OP_NEXT_TARGET        4u
+#define SBX2_OP_TOGGLE_TARGET_FIRE 5u
+#define SBX2_OP_CLEAR_TARGETS      6u
+#define SBX2_OP_RESTORE_HP         7u
+#define SBX2_OP_BOSS_PICK_ROLE     8u
+#define SBX2_OP_BOSS_RESPAWN       9u
+#define SBX2_OP_CHANGE_TANK        10u
+#define SBX2_OP_TIME_STOP          11u
+#define SBX2_OP_REMOVE_TARGET      12u
+#define SBX2_OP_PICK_TARGET        13u
+#define SBX2_OP_USE_ABILITY        14u
+#define SBX2_OP_ITEM_TRIGGER       15u
+#define SBX2_OP_TARGET_AI          16u
+#define SBX2_OP_TOGGLE_MAP_BORDER  17u
+#define SBX2_OP_TANK_STATS         18u
+#define SBX2_OP_PRACTICE_MENU      19u
 /* The pinned keyboard registry uses 0 through 0x32 for stock actions. */
 #define FIRST_SANDBOX_ACTION 0x33u
 #define SANDBOX_ACTION_COUNT 15u
@@ -806,7 +836,7 @@ static Vector normalized(Vector value) {
 }
 
 __attribute__((section(".boss_ui"), noinline))
-static int send_control_value(uint32_t delta, Sandbox *s, uint32_t flags, Vector direction, uint32_t value) {
+static int send_control_op(uint32_t delta, Sandbox *s, uint8_t op, uint16_t held, Vector direction, uint32_t arg) {
     typedef uint32_t *(THISCALL *Begin)(uint32_t *, uint32_t, uint32_t, uint8_t *);
     typedef uint8_t *(THISCALL *Reserve)(uint32_t *, uint32_t);
     uint8_t status = 0xff;
@@ -822,16 +852,67 @@ static int send_control_value(uint32_t delta, Sandbox *s, uint32_t flags, Vector
     uint8_t *body = ((Reserve)(0x0282e650u + delta))(stream, 38);
     if (!body) return 0;
     FIELD(body, 0) = 0x2d534654u;  /* TFS- */
-    FIELD(body, 4) = 0x2d42414cu;  /* LAB- */
-    body[8] = 'S';
-    FIELD(body, 9) = flags == CHANGE_TANK ? s->swap_token :
-        flags & (BOSS_PICK_ROLE | BOSS_RESPAWN) ? s->role_token : s->token;
+    FIELD(body, 4) = 0x32584253u;  /* SBX2 */
+    body[8] = 0;
+    FIELD(body, 9) = op == SBX2_OP_CHANGE_TANK ? s->swap_token :
+        (op == SBX2_OP_BOSS_PICK_ROLE || op == SBX2_OP_BOSS_RESPAWN) ? s->role_token : s->token;
     FIELD(body, 13) = ++s->sequence;
-    FIELD(body, 17) = flags;
-    FIELD(body, 21) = value;
+    body[17] = op;
+    body[18] = 0;
+    *(uint16_t *)(body + 19) = held;
+    FIELD(body, 21) = arg;
     *(Vector *)(body + 25) = direction;
     body[37] = 1;
     return 1;
+}
+
+static uint16_t pack_held_v2(uint32_t flags) {
+    uint16_t held = 0;
+    if (flags & BOOST)        held |= SBX2_HELD_BOOST;
+    if (flags & FLIGHT)       held |= SBX2_HELD_FLIGHT;
+    if (flags & ASCEND)       held |= SBX2_HELD_ASCEND;
+    if (flags & DESCEND)      held |= SBX2_HELD_DESCEND;
+    if (flags & MISSILE_VIEW) held |= SBX2_HELD_MISSILE_VIEW;
+    if (flags & FAST_RELOAD)  held |= SBX2_HELD_FAST_RELOAD;
+    if (flags & GOD_MODE)     held |= SBX2_HELD_GOD_MODE;
+    return held;
+}
+
+static uint8_t flag_to_op_v2(uint32_t flags, uint32_t *consumed_bit) {
+    if (consumed_bit) *consumed_bit = 0;
+    if (flags == TIME_STOP)         return SBX2_OP_TIME_STOP;
+    if (flags == CHANGE_TANK)       return SBX2_OP_CHANGE_TANK;
+    if (flags == BOSS_PICK_ROLE)    return SBX2_OP_BOSS_PICK_ROLE;
+    if (flags == BOSS_RESPAWN)      return SBX2_OP_BOSS_RESPAWN;
+    if (flags == PICK_TARGET)       return SBX2_OP_PICK_TARGET;
+    if (flags == USE_ABILITY)       return SBX2_OP_USE_ABILITY;
+    if (flags == TARGET_AI)         return SBX2_OP_TARGET_AI;
+    if (flags == TOGGLE_MAP_BORDER) return SBX2_OP_TOGGLE_MAP_BORDER;
+    if (flags == TANK_STATS)        return SBX2_OP_TANK_STATS;
+    if (flags == PRACTICE_MENU)     return SBX2_OP_PRACTICE_MENU;
+    static const struct { uint32_t bit; uint8_t op; } oneshots[] = {
+        { SPAWN_TARGET,       SBX2_OP_SPAWN_TARGET },
+        { GRAVITY_JUMP,       SBX2_OP_GRAVITY_JUMP },
+        { TELEPORT,           SBX2_OP_TELEPORT },
+        { NEXT_TARGET,        SBX2_OP_NEXT_TARGET },
+        { TOGGLE_TARGET_FIRE, SBX2_OP_TOGGLE_TARGET_FIRE },
+        { CLEAR_TARGETS,      SBX2_OP_CLEAR_TARGETS },
+        { RESTORE_HP,         SBX2_OP_RESTORE_HP },
+        { REMOVE_TARGET,      SBX2_OP_REMOVE_TARGET },
+    };
+    for (unsigned i = 0; i < sizeof(oneshots) / sizeof(oneshots[0]); i++) {
+        if (flags & oneshots[i].bit) {
+            if (consumed_bit) *consumed_bit = oneshots[i].bit;
+            return oneshots[i].op;
+        }
+    }
+    return SBX2_OP_STATE;
+}
+
+static int send_control_value(uint32_t delta, Sandbox *s, uint32_t flags, Vector direction, uint32_t value) {
+    uint8_t op = flag_to_op_v2(flags, 0);
+    uint16_t held = (op == SBX2_OP_STATE || (flags & ONE_SHOT_ACTIONS)) ? pack_held_v2(flags) : 0;
+    return send_control_op(delta, s, op, held, direction, value);
 }
 
 static int send_control(uint32_t delta, Sandbox *s, uint32_t flags, Vector direction) {
@@ -1824,9 +1905,12 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     uint32_t interval = (flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) ? 55 : 170;
     if ((flags || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
         s->last_report = now ? now : 1;
-        if (send_control(delta, s, flags, direction)) {
+        uint32_t consumed = 0;
+        uint8_t op = flag_to_op_v2(flags, &consumed);
+        uint16_t held = pack_held_v2(flags);
+        if (send_control_op(delta, s, op, held, direction, flags & MISSILE_VIEW ? s->shot : 0)) {
             s->sent_flags = flags & ~ONE_SHOT_ACTIONS;
-            s->pending_actions = 0;
+            s->pending_actions &= ~consumed;
         }
     }
     send_range_abilities(delta, s, changes, now);

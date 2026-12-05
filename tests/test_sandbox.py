@@ -30,8 +30,8 @@ from solbreaker.recon_wire import decode as decode_recon
 from solbreaker.training_config import RoomBattleSettings, TrainingConfig
 
 
-def report(token, sequence=1, flags=0, shot=0, direction=(0., 0., 0.)):
-    return sandbox.PREFIX+sandbox.INPUT.pack(token, sequence, flags, shot, *direction)+b'\1'
+def report(token, sequence=1, flags=0, shot=0, direction=(0., 0., 0.), *, op=0):
+    return sandbox.PREFIX+sandbox.INPUT.pack(token, sequence, op, 0, flags, shot, *direction)+b'\1'
 
 
 class SandboxTests(TestCase):
@@ -42,16 +42,16 @@ class SandboxTests(TestCase):
         arena.ready(1, 1.)
         vehicle = arena.vehicle_for(1)
         for sequence, (kind, percent) in enumerate(((0, 50), (1, 50), (1, 100)), 1):
-            payload = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.TANK_STATS,
-                                         kind*256+percent, 0.,0.,0.)
+            payload = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.OP_TANK_STATS,
+                                         0, 0, kind*256+percent, 0.,0.,0.)
             arena.sandbox_control(1, sandbox.Control.decode(payload))
         self.assertAlmostEqual(sandbox.boost_factor(vehicle, sandbox.BOOST_POWER), 1.7)
         self.assertAlmostEqual(sandbox.reload_limit(vehicle), .5)
-        arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 4, 0, 0, 0.,0.,0.))
+        arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 4, sandbox.OP_STATE, 0, 0, 0.,0.,0.))
         self.assertAlmostEqual(sandbox.reload_limit(vehicle), .5)
         for kind in range(2):
             arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 5+kind,
-                sandbox.TANK_STATS, kind*256, 0.,0.,0.))
+                sandbox.OP_TANK_STATS, 0, kind*256, 0.,0.,0.))
         self.assertEqual(sandbox.boost_factor(vehicle, sandbox.BOOST_POWER), 1.)
         self.assertIsNone(sandbox.reload_limit(vehicle))
 
@@ -68,7 +68,7 @@ class SandboxTests(TestCase):
                  sandbox.STAT_HULL, sandbox.STAT_DAMAGE, sandbox.STAT_HEALTH)
 
         def update_stat(stat, percent, sequence):
-            payload = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.TANK_STATS,
+            payload = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.OP_TANK_STATS, 0, 0,
                                          stat*256+percent, 0., 0., 0.)
             arena.sandbox_control(1, sandbox.Control.decode(payload))
 
@@ -99,7 +99,7 @@ class SandboxTests(TestCase):
         vehicle = arena.vehicle_for(1)
 
         def brake_setting(percent, sequence):
-            report = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.TANK_STATS,
+            report = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.OP_TANK_STATS, 0, 0,
                                         sandbox.STAT_BRAKE*256+percent, 0., 0., 0.)
             arena.sandbox_control(1, sandbox.Control.decode(report))
 
@@ -292,7 +292,7 @@ class SandboxTests(TestCase):
         arena.world = Mock(assets=SimpleNamespace(bounds=(0., 0., 100., 100.)))
 
         def menu(action, entity, sequence):
-            wire = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.PRACTICE_MENU,
+            wire = sandbox.INPUT.pack(sandbox.token(arena), sequence, sandbox.OP_PRACTICE_MENU, 0, 0,
                                       action, 0., 0., 0.)
             with patch.object(arena, '_ability_ray'), patch.object(
                     arena, 'aim_hit', return_value=(entity, target.pose.position)):
@@ -334,7 +334,7 @@ class SandboxTests(TestCase):
         self.assertTrue(sandbox.target_ai_available(arena, 2))
         arena.ready(1, 1.)
         arena.ready(2, 1.)
-        control = sandbox.Control(sandbox.token(arena), 1, sandbox.SPAWN_TARGET,
+        control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_SPAWN_TARGET, 0,
                                   0, 0., 0., 0.)
         with patch.object(arena, '_spawn_practice_target') as spawn:
             arena.sandbox_control(1, control)
@@ -394,7 +394,7 @@ class SandboxTests(TestCase):
         world = Mock(assets=SimpleNamespace(bounds=(0., 0., 100., 100.)))
         arena.world = world
         control = sandbox.Control.decode(sandbox.INPUT.pack(
-            sandbox.token(arena), 1, sandbox.REMOVE_TARGET, 0, 0., 0., 0.))
+            sandbox.token(arena), 1, sandbox.OP_REMOVE_TARGET, 0, 0, 0, 0., 0., 0.))
 
         with patch.object(arena, 'aim_hit', return_value=(player.entity_id, player.pose.position)):
             arena.sandbox_control(1, control)
@@ -460,7 +460,7 @@ class SandboxTests(TestCase):
         world.replace_training_body.side_effect = place
         with patch.object(arena, 'aim_hit', return_value=(slot, target.pose.position)):
             arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 1,
-                                  sandbox.REMOVE_TARGET, 0, 0., 0., 0.))
+                                  sandbox.OP_REMOVE_TARGET, 0, 0, 0., 0., 0.))
         arena.practice_target = new_model
         with patch.object(arena, 'aim_hit', return_value=(None, pose.position)), \
              patch.object(arena, '_make_practice_scene', return_value=new_scene), \
@@ -495,7 +495,7 @@ class SandboxTests(TestCase):
             arena.vehicles[entity].health = 100
 
         def select(value):
-            request = sandbox.INPUT.pack(sandbox.token(arena), 1, sandbox.TARGET_AI, value, 0., 0., 0.)
+            request = sandbox.INPUT.pack(sandbox.token(arena), 1, sandbox.OP_TARGET_AI, 0, 0, value, 0., 0., 0.)
             arena.sandbox_control(1, sandbox.Control.decode(request))
 
         with patch.object(arena, 'aim_hit', return_value=(first, player.pose.position)):
@@ -546,7 +546,7 @@ class SandboxTests(TestCase):
         heavy = Module('heavy_gun', 'Heavy gun')
         choices = Modules((track,), (basic, large), ((standard,), (standard, heavy)), (engine,))
         selection = (0x0110 << 16) | 0x0101
-        report = sandbox.Control.decode(sandbox.INPUT.pack(1, 1, sandbox.PICK_TARGET, selection, 0., 0., 0.))
+        report = sandbox.Control.decode(sandbox.INPUT.pack(1, 1, sandbox.OP_PICK_TARGET, 0, 0, selection, 0., 0., 0.))
         self.assertEqual(report.shot & 0xffff, 0x0101)
         configuration = choices.configuration(report.shot >> 16)
         self.assertEqual((configuration.turret, configuration.gun), ('large_turret', 'heavy_gun'))
@@ -569,7 +569,7 @@ class SandboxTests(TestCase):
         vehicle.gun.set_angles(math.pi/2, 0.)
         pose = Pose((20., 1., 30.), vehicle.pose.yaw, 0., 0.)
         world.training_placement.side_effect = (None, pose)
-        control = sandbox.Control(sandbox.token(arena), 1, sandbox.TELEPORT, 0, 0., 0., 0.)
+        control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_TELEPORT, 0, 0, 0., 0., 0.)
         with patch.object(arena, 'aim_hit', return_value=(None, (20., 0., 30.))) as aim_hit:
             arena.practice = False
             arena.sandbox_enabled = False
@@ -602,7 +602,7 @@ class SandboxTests(TestCase):
         vehicle.definition = SimpleNamespace(mass=25000.)
         world = Mock(motion={vehicle.entity_id: SimpleNamespace(grounded=True)})
         arena.world = world
-        control = sandbox.Control(sandbox.token(arena), 1, sandbox.GRAVITY_JUMP, 0, 0., 0., 0.)
+        control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_GRAVITY_JUMP, 0, 0, 0., 0., 0.)
         arena.sandbox_control(1, control)
         world.add_flight_velocity.assert_not_called()
         vehicle.consumables = (ConsumableState(GRAVITY_JUMP_SPEC),)
@@ -647,7 +647,7 @@ class SandboxTests(TestCase):
         arena.drain_events()
         vehicle = arena.vehicle_for(1)
         vehicle.health = 1
-        body = report(sandbox.token(arena), flags=sandbox.RESTORE_HP)
+        body = report(sandbox.token(arena), op=sandbox.OP_RESTORE_HP)
         control = sandbox.Control.decode(body[len(sandbox.PREFIX):-1])
         arena.sandbox_control(1, control)
         self.assertEqual(vehicle.health, 1)
@@ -708,8 +708,9 @@ class SandboxTests(TestCase):
         pose = Pose((30., 1., 35.), 0.)
         world.training_placement.return_value = pose
 
-        def action(flags):
-            arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 1, flags, 0, 0., 0., 0.))
+        def action(*ops):
+            for op in ops:
+                arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 1, op, 0, 0, 0., 0., 0.))
 
         def restore(ident, placement):
             vehicle = arena.vehicles[ident]
@@ -718,7 +719,7 @@ class SandboxTests(TestCase):
 
         with patch.object(arena, 'aim_hit', return_value=(None, pose.position)), \
              patch.object(arena, '_restore_vehicle', side_effect=restore):
-            action(sandbox.NEXT_TARGET | sandbox.TOGGLE_TARGET_FIRE | sandbox.SPAWN_TARGET)
+            action(sandbox.OP_NEXT_TARGET, sandbox.OP_TOGGLE_TARGET_FIRE, sandbox.OP_SPAWN_TARGET)
             self.assertEqual(arena.practice_selection, 1)
             self.assertEqual(set(arena.practice_gunners), {alternate})
             self.assertTrue(arena.vehicles[alternate].alive)
@@ -727,14 +728,14 @@ class SandboxTests(TestCase):
             self.assertFalse(arena.vehicles[alternate].mad_unspotted)
             self.assertTrue(next(e for e in arena.drain_events() if e.kind == 'practice_spawn').data['first'])
 
-            action(sandbox.CLEAR_TARGETS)
+            action(sandbox.OP_CLEAR_TARGETS)
             self.assertFalse(arena.vehicles[alternate].alive)
             self.assertFalse(arena.practice_gunners)
             self.assertNotEqual(arena.vehicles[alternate].pose, pose)
             self.assertIn('practice_clear', [e.kind for e in arena.drain_events()])
             self.assertEqual(arena.vehicle_for(1), player)
 
-            action(sandbox.TOGGLE_TARGET_FIRE | sandbox.SPAWN_TARGET)
+            action(sandbox.OP_TOGGLE_TARGET_FIRE, sandbox.OP_SPAWN_TARGET)
             self.assertTrue(arena.vehicles[alternate].alive)
             self.assertFalse(arena.practice_gunners)
             self.assertFalse(next(e for e in arena.drain_events() if e.kind == 'practice_spawn').data['first'])
@@ -812,14 +813,14 @@ class SandboxTests(TestCase):
                     missile=None, max_distance=100.)))
                 arena._fire_vehicle(vehicle, 1.)
                 self.assertEqual((vehicle.clip, vehicle.ammo, vehicle.reload_at), (0, 1, 7.))
-                control = sandbox.Control(sandbox.token(arena), 1, sandbox.FAST_RELOAD, 0, 0., 0., 0.)
+                control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_STATE, sandbox.FAST_RELOAD, 0, 0., 0., 0.)
                 arena.sandbox_control(1, control)
                 self.assertEqual(vehicle.reload_at, 1.5 if enabled else 7.)
                 if enabled:
                     arena._fixed_step(1.5)
                     arena._fire_vehicle(vehicle, 1.5)
                     self.assertEqual((vehicle.clip, vehicle.ammo, vehicle.reload_at), (0, 1, 2.))
-                    arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 2, 0, 0, 0., 0., 0.))
+                    arena.sandbox_control(1, sandbox.Control(sandbox.token(arena), 2, sandbox.OP_STATE, 0, 0, 0., 0., 0.))
                     self.assertEqual(vehicle.reload_total, 6.)
 
     def test_fast_autoreloader_keeps_the_first_refill_when_switching_rounds(self):
@@ -837,7 +838,7 @@ class SandboxTests(TestCase):
         vehicle.ammo_by_shell[other_shell] = 6
         vehicle.clip = 0
         arena._pump_segment(vehicle, 1.)
-        control = sandbox.Control(sandbox.token(arena), 1, sandbox.FAST_RELOAD, 0, 0., 0., 0.)
+        control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_STATE, sandbox.FAST_RELOAD, 0, 0., 0., 0.)
         arena.sandbox_control(1, control)
         self.assertEqual(vehicle.pump_at, 1.5)
         arena.drain_events()
@@ -863,9 +864,8 @@ class SandboxTests(TestCase):
                 arena.ready(1, 1.)
                 arena.ready(2, 1.)
                 shooter, target = (arena.vehicle_for(i) for i in (1, 2))
-                control = sandbox.Control(sandbox.token(arena), 1, sandbox.GOD_MODE, 0, 0., 0., 0.)
-                arena.sandbox_control(2, sandbox.Control.decode(
-                    sandbox.INPUT.pack(control.token, 1, control.flags, 0, 0., 0., 0.)))
+                control = sandbox.Control(sandbox.token(arena), 1, sandbox.OP_STATE, sandbox.GOD_MODE, 0, 0., 0., 0.)
+                arena.sandbox_control(2, sandbox.Control.decode(control.encode()))
                 health = target.health
                 event = SimpleNamespace(shooter=shooter.entity_id, target=target.entity_id,
                                         shot=1, at=1., point=(0., 0., 0.), target_state=None)
@@ -918,7 +918,7 @@ class SandboxTests(TestCase):
         vehicle.consumables = (equipment, *vehicle.consumables[1:])
         self.assertTrue(equipment.activate(1.))
         token = sandbox.token(arena)
-        arena.sandbox_control(1, sandbox.Control(token, 1, sandbox.FAST_RELOAD, 0, 0., 0., 0.))
+        arena.sandbox_control(1, sandbox.Control(token, 1, sandbox.OP_STATE, sandbox.FAST_RELOAD, 0, 0., 0., 0.))
         self.assertEqual((equipment.ready_at, charge.ready_at), (1.5, 1.5))
         self.assertTrue(any(event.kind == 'consumable_state' and event.data['ident'] == charge.spec.ident
                             and event.data['total'] == 1 for event in arena.events))
@@ -928,10 +928,10 @@ class SandboxTests(TestCase):
         self.assertFalse(equipment.activate(1.5))
         self.assertEqual(equipment.state_at(4.).state, READY)
         arena.simulation_time = 1.75
-        arena.sandbox_control(1, sandbox.Control(token, 2, 0, 0, 0., 0., 0.))
+        arena.sandbox_control(1, sandbox.Control(token, 2, sandbox.OP_STATE, 0, 0, 0., 0., 0.))
         self.assertEqual(charge.ready_at, 21.75)
         arena.simulation_time = 1.8
-        arena.sandbox_control(1, sandbox.Control(token, 3, sandbox.FAST_RELOAD, 0, 0., 0., 0.))
+        arena.sandbox_control(1, sandbox.Control(token, 3, sandbox.OP_STATE, sandbox.FAST_RELOAD, 0, 0., 0., 0.))
         arena._consumables(vehicle, 4.)
         expiry = next(event for event in reversed(arena.events)
                       if event.kind == 'consumable_state' and event.data['ident'] == 14)
@@ -1056,12 +1056,12 @@ class SandboxTests(TestCase):
         arena.world.movement_bounds.return_value = (-100.,-100.,100.,100.)
         arena._sandbox_flights[entity] = sandbox.Flight(20.)
         arena._sandbox_inputs[1] = (1., sandbox.Control(
-            sandbox.token(arena), 1, sandbox.FLIGHT | sandbox.ASCEND, 0, 0., 0., 0.))
+            sandbox.token(arena), 1, sandbox.OP_STATE, sandbox.FLIGHT | sandbox.ASCEND, 0, 0., 0., 0.))
         self.assertEqual(arena._sandbox_frame(3., 1/60), ({entity}, {entity}))
         self.assertEqual(arena._sandbox_flights[entity].height, 20.)
         arena.world.set_flight_velocity.reset_mock()
         arena._sandbox_inputs[1] = (3.01, sandbox.Control(
-            sandbox.token(arena), 2, 0, 0, 0., 0., 0.))
+            sandbox.token(arena), 2, sandbox.OP_STATE, 0, 0, 0., 0., 0.))
         self.assertEqual(arena._sandbox_frame(3.01, 1/60), (set(), set()))
         self.assertEqual(arena._sandbox_frame(3.03, 1/60), (set(), set()))
         arena.world.set_flight_velocity.assert_called_once_with(
@@ -1342,7 +1342,7 @@ class SandboxTests(TestCase):
         for account in accounts:
             arena.ready(account['id'], 1.)
         for account in accounts:
-            arena.sandbox_control(account['id'], sandbox.Control(token, 1, sandbox.BOSS_PICK_ROLE, 1, 0, 0, 0))
+            arena.sandbox_control(account['id'], sandbox.Control(token, 1, sandbox.OP_BOSS_PICK_ROLE, 0, 1, 0, 0, 0))
         self.assertEqual(arena.big_boss.bosses, set(arena.vehicles))
         self.assertEqual(sum(e.kind == 'boss_picker' and e.data['state'] == 2
                              for e in arena.events), len(accounts))
@@ -1352,20 +1352,20 @@ class SandboxTests(TestCase):
         arena._start_if_ready(11.)
         player = arena.players[1]
         tank = arena.vehicle_for(1)
-        arena.sandbox_control(1, sandbox.Control(token, 2, sandbox.BOSS_PICK_ROLE, 2, 0, 0, 0))
+        arena.sandbox_control(1, sandbox.Control(token, 2, sandbox.OP_BOSS_PICK_ROLE, 0, 2, 0, 0, 0))
         self.assertEqual(arena.big_boss.selected[tank.entity_id], big_boss.BOSS)
 
         before = tuple(arena.big_boss.tickets)
         arena.world = Mock()
         try:
-            arena.sandbox_control(1, sandbox.Control(token, 3, sandbox.BOSS_RESPAWN, 0, 0, 0, 0))
+            arena.sandbox_control(1, sandbox.Control(token, 3, sandbox.OP_BOSS_RESPAWN, 0, 0, 0, 0, 0))
         finally:
             arena.world = None
         self.assertFalse(tank.alive)
         self.assertEqual(tuple(arena.big_boss.tickets), before)
         self.assertEqual(arena.big_boss.lives[tank.entity_id], big_boss.LIVES)
         # Role index two plus the fifth explicit level block.
-        packet = report(token, 4, sandbox.BOSS_PICK_ROLE, 27)
+        packet = report(token, 4, 0, 27, op=sandbox.OP_BOSS_PICK_ROLE)
         arena.sandbox_control(1, sandbox.Control.decode(packet[len(sandbox.PREFIX):-1]))
         self.assertEqual(arena.boss_pending_roles, {player.vehicle_id: (big_boss.GRAVITON, 4)})
         arena._pin_boss_role(tank, *arena.boss_pending_roles.pop(player.vehicle_id))
@@ -1722,3 +1722,56 @@ class SandboxTests(TestCase):
             arena._advance_boss_roles(float(now))
         self.assertEqual(target.health, 550)
         self.assertFalse(arena.big_boss.vehicle_effects(target.entity_id))
+
+    def test_protocol_v2_round_trip_all_ops(self):
+        cases = (
+            sandbox.Control(10, 1, sandbox.OP_STATE, sandbox.BOOST | sandbox.FLIGHT, 0, 0., 0., 0.),
+            sandbox.Control(10, 2, sandbox.OP_STATE, sandbox.MISSILE_VIEW, 7, 1., 0., 0.),
+            sandbox.Control(10, 3, sandbox.OP_SPAWN_TARGET, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 4, sandbox.OP_GRAVITY_JUMP, sandbox.BOOST, 0, 0., 0., 0.),
+            sandbox.Control(10, 5, sandbox.OP_TELEPORT, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 6, sandbox.OP_NEXT_TARGET, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 7, sandbox.OP_TOGGLE_TARGET_FIRE, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 8, sandbox.OP_CLEAR_TARGETS, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 9, sandbox.OP_RESTORE_HP, sandbox.GOD_MODE, 0, 0., 0., 0.),
+            sandbox.Control(10, 10, sandbox.OP_BOSS_PICK_ROLE, 0, 1, 0., 0., 0.),
+            sandbox.Control(10, 11, sandbox.OP_BOSS_RESPAWN, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 12, sandbox.OP_CHANGE_TANK, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 13, sandbox.OP_TIME_STOP, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 14, sandbox.OP_REMOVE_TARGET, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 15, sandbox.OP_PICK_TARGET, 0, 42, 0., 0., 0.),
+            sandbox.Control(10, 16, sandbox.OP_USE_ABILITY, 0, 1, 0., 0., 0.),
+            sandbox.Control(10, 17, sandbox.OP_ITEM_TRIGGER, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 18, sandbox.OP_TARGET_AI, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 19, sandbox.OP_TOGGLE_MAP_BORDER, 0, 0, 0., 0., 0.),
+            sandbox.Control(10, 20, sandbox.OP_TANK_STATS, 0, (1 << 8) | 50, 0., 0., 0.),
+            sandbox.Control(10, 21, sandbox.OP_PRACTICE_MENU, 0, sandbox.MENU_HEAL, 0., 0., 0.),
+        )
+        covered_ops = set()
+        for expected in cases:
+            decoded = sandbox.Control.decode(expected.encode())
+            self.assertEqual(decoded, expected)
+            covered_ops.add(expected.op)
+        self.assertEqual(covered_ops, set(sandbox.OP_ALL))
+        # Legacy v1 prefix is explicitly rejected by receive().
+        self.assertFalse(sandbox.receive(Mock(), ('127.0.0.1', 1), Mock(), None, b'TFS-LAB-S' + bytes(29), 1.))
+
+    def test_protocol_v2_target_ai_off_does_not_fire_equipped_sense_item(self):
+        from solbreaker.sense_leakage import match as sense_match
+        accounts = [dict(id=1, nickname='Pilot', team=1)]
+        arena = Arena(accounts, b'', SimpleNamespace(height=lambda x, z: 0.),
+                      now=1., solo=False, room_mode=sense_match.MODE, sandbox_enabled=True)
+        self.addCleanup(arena.close)
+        arena.started = True
+        arena.players[1].attached = arena.players[1].loaded = True
+        arena.world = Mock()
+        vehicle = arena.vehicle_for(1)
+        with (patch.object(arena.sense_equipment, 'equipped', return_value=object()),
+              patch.object(arena.sense_equipment, 'fire') as fire_item,
+              patch.object(arena, '_set_enemy_ai') as set_ai,
+              patch.object(arena, 'scenario_editor_allowed', return_value=True)):
+            ctrl = sandbox.Control.decode(sandbox.Control(
+                sandbox.token(arena), 1, sandbox.OP_TARGET_AI, 0, 0, 0., 0., 0.).encode())
+            arena.sandbox_control(1, ctrl)
+            set_ai.assert_called_once_with(vehicle, 0)
+            fire_item.assert_not_called()

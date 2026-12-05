@@ -1,4 +1,16 @@
-"""Battle-scoped sandbox controls and damped flight targets."""
+"""Battle-scoped sandbox controls and damped flight targets (protocol v2).
+
+Wire format v2 (client -> server, 38 bytes on Avatar base method 31):
+    bytes  0..8 : PREFIX = b'TFS-SBX2\\0' (9 bytes; rejects v1 TFS-LAB-S)
+    bytes  9..36: INPUT = struct.Struct('<IIBBHIfff') (28 bytes)
+                  (token: u32, sequence: u32, op: u8, reserved: u8=0,
+                   held: u16, arg: u32, x: f32, y: f32, z: f32)
+    byte  37    : 0x01 sentinel
+
+Held state (`held: u16`) and discrete one-shot commands (`op: u8`) occupy
+disjoint fields, so command opcodes can never collide with held-state bits or
+with each other (e.g. OP_ITEM_TRIGGER vs OP_TARGET_AI).
+"""
 from dataclasses import dataclass
 import math
 import struct
@@ -8,38 +20,53 @@ from .mercury import variable8
 from .sense_leakage.abilities import ACTIVE_COUNT, PASSIVE_COUNT
 from .training_config import PROVING_GROUND_KEY
 
-PREFIX = b'TFS-LAB-S'
-INPUT = struct.Struct('<IIIIfff')  # battle token, sequence, flags, shot, direction
-BOOST, FLIGHT, ASCEND, DESCEND, MISSILE_VIEW, SPAWN_TARGET = (1, 2, 4, 8, 16, 32)
-GRAVITY_JUMP = 64
-FAST_RELOAD = 128
-TELEPORT = 256
-NEXT_TARGET, TOGGLE_TARGET_FIRE, CLEAR_TARGETS = 512, 1024, 2048
-RESTORE_HP = 4096
-BOSS_PICK_ROLE = 8192
-BOSS_RESPAWN = 16384
-GOD_MODE = 32768
-CHANGE_TANK = 65536
-TIME_STOP = 1 << 17
-REMOVE_TARGET = 1 << 18
-PICK_TARGET = 1 << 19
-USE_ABILITY = 1 << 21  # input only, separate from capability announcements
+PREFIX = b'TFS-SBX2\0'
+INPUT = struct.Struct('<IIBBHIfff')  # token, sequence, op, reserved, held, arg, x, y, z
+
+# Continuous held-state bitmask (`held: u16`).
+BOOST = 1 << 0
+FLIGHT = 1 << 1
+ASCEND = 1 << 2
+DESCEND = 1 << 3
+MISSILE_VIEW = 1 << 4
+FAST_RELOAD = 1 << 5
+GOD_MODE = 1 << 6
+HELD_MASK = BOOST | FLIGHT | ASCEND | DESCEND | MISSILE_VIEW | FAST_RELOAD | GOD_MODE
+
+# Discrete one-shot command opcodes (`op: u8`).
+(
+    OP_STATE,
+    OP_SPAWN_TARGET,
+    OP_GRAVITY_JUMP,
+    OP_TELEPORT,
+    OP_NEXT_TARGET,
+    OP_TOGGLE_TARGET_FIRE,
+    OP_CLEAR_TARGETS,
+    OP_RESTORE_HP,
+    OP_BOSS_PICK_ROLE,
+    OP_BOSS_RESPAWN,
+    OP_CHANGE_TANK,
+    OP_TIME_STOP,
+    OP_REMOVE_TARGET,
+    OP_PICK_TARGET,
+    OP_USE_ABILITY,
+    OP_ITEM_TRIGGER,
+    OP_TARGET_AI,
+    OP_TOGGLE_MAP_BORDER,
+    OP_TANK_STATS,
+    OP_PRACTICE_MENU,
+) = range(20)
+OP_ALL = tuple(range(20))
+
 ABILITY_SLOT_MASK = 3
 ABILITY_CAMERA_FLAG = 4
 _ABILITY_OCT_MASK = 0x3fff
-ITEM_TRIGGER = 1 << 22  # Authenticated primary-fire replacement for equipped items.
-TARGET_AI = 1 << 22
-TOGGLE_MAP_BORDER = 1 << 25
-TANK_STATS = 1 << 29
 (STAT_BOOST, STAT_RELOAD, STAT_AIM, STAT_ACCURACY, STAT_TURRET, STAT_HULL, STAT_DAMAGE, STAT_HEALTH,
  STAT_BRAKE, STAT_REVERSE, STAT_GRIP) = range(11)
 TANK_STAT_NAMES = ('Boost', 'Reload', 'Aim', 'Accuracy', 'Turret', 'Hull', 'Damage', 'Health',
                    'Brake', 'Reverse', 'Grip')
-PRACTICE_MENU = 1 << 30
-PRACTICE_FEEDBACK = 1 << 31
 MENU_SPAWN, MENU_HEAL, MENU_DESTROY, MENU_REMOVE, MENU_CLEAR, MENU_RETURN_FIRE = range(6)
 MENU_MISS, MENU_HEALED, MENU_DESTROYED, MENU_REMOVED, MENU_FULL_HEALTH = range(5)
-PRACTICE_ACTIONS = NEXT_TARGET | TOGGLE_TARGET_FIRE | CLEAR_TARGETS | REMOVE_TARGET
 BRANCH_SHOT_BASE = 1 << 30
 # These are client entity IDs, in a separate namespace from arena-body IDs.
 PRACTICE_ENTITY_BASE = 1 << 29
@@ -49,28 +76,52 @@ PRACTICE_TANKS = (
     ('germany', 'PzIV', 'Pz. IV'),
 )
 FAST_RELOAD_SECONDS = .5
+
+# Server -> client capability & notice bits carried in TFS1SBOX advertisements.
 SANDBOX_KEYS = 0x0f
 GRAVITY_KEY = 0x10
 FAST_RELOAD_KEY = 0x20
-TARGET_PLACED = 0x40
 TELEPORT_KEY = 0x80
-TELEPORTED = 0x100
 PRACTICE_KEYS = 0x200
-PRACTICE_NOTICE = 0x400
 SMOOTH_GROUND_MARKER = 0x1000
 RESTORE_HP_KEY = 0x4000
-HP_RESTORED = 0x8000
 GOD_MODE_KEY = 0x10000
 TIME_STOP_KEY = 1 << 17
 REMOVE_TARGET_KEY = 1 << 18
 PICK_TARGET_KEY = 1 << 19
-TARGET_SELECTED = 1 << 20
-TARGET_UNAVAILABLE = 1 << 21
-TARGET_AI_CHANGED = 1 << 23
-TARGET_AI_MISSING = 1 << 24
-MAP_BORDER_OPEN = 1 << 26
-MAP_BORDER_CLOSED = 1 << 27
-MAP_BORDER_OUTSIDE = 1 << 28
+CAP_TARGET_AI = 1 << 22
+CAP_TOGGLE_MAP_BORDER = 1 << 25
+CAP_TANK_STATS = 1 << 29
+CAP_PRACTICE_MENU = 1 << 30
+
+# Separate NOTICE_* namespace for one-shot server -> client feedback flags.
+NOTICE_TARGET_PLACED = 0x40
+NOTICE_TELEPORTED = 0x100
+NOTICE_PRACTICE = 0x400
+NOTICE_HP_RESTORED = 0x8000
+NOTICE_TARGET_SELECTED = 1 << 20
+NOTICE_TARGET_UNAVAILABLE = 1 << 21
+NOTICE_TARGET_AI_CHANGED = 1 << 23
+NOTICE_TARGET_AI_MISSING = 1 << 24
+NOTICE_MAP_BORDER_OPEN = 1 << 26
+NOTICE_MAP_BORDER_CLOSED = 1 << 27
+NOTICE_MAP_BORDER_OUTSIDE = 1 << 28
+NOTICE_PRACTICE_FEEDBACK = 1 << 31
+
+# Aliases for existing callers referencing server notice constants.
+TARGET_PLACED = NOTICE_TARGET_PLACED
+TELEPORTED = NOTICE_TELEPORTED
+PRACTICE_NOTICE = NOTICE_PRACTICE
+HP_RESTORED = NOTICE_HP_RESTORED
+TARGET_SELECTED = NOTICE_TARGET_SELECTED
+TARGET_UNAVAILABLE = NOTICE_TARGET_UNAVAILABLE
+TARGET_AI_CHANGED = NOTICE_TARGET_AI_CHANGED
+TARGET_AI_MISSING = NOTICE_TARGET_AI_MISSING
+MAP_BORDER_OPEN = NOTICE_MAP_BORDER_OPEN
+MAP_BORDER_CLOSED = NOTICE_MAP_BORDER_CLOSED
+MAP_BORDER_OUTSIDE = NOTICE_MAP_BORDER_OUTSIDE
+PRACTICE_FEEDBACK = NOTICE_PRACTICE_FEEDBACK
+
 AI_LEVELS = (None, 'easy', 'normal', 'hard')
 AI_APPLY_ALL = 4
 TARGET_FIRE_OFF, TARGET_FIRE_ON, TARGETS_CLEARED, TARGET_SLOTS_FULL = range(4, 8)
@@ -147,13 +198,13 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     capabilities = (SANDBOX_KEYS | FAST_RELOAD_KEY if arena.sandbox_enabled else 0) | (
         GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability else 0)
     if arena.sandbox_enabled:
-        capabilities |= TELEPORT_KEY | RESTORE_HP_KEY | GOD_MODE_KEY | TOGGLE_MAP_BORDER | TANK_STATS
+        capabilities |= TELEPORT_KEY | RESTORE_HP_KEY | GOD_MODE_KEY | CAP_TOGGLE_MAP_BORDER | CAP_TANK_STATS
     editor = (arena.scenario_editor_allowed(account_id)
               if hasattr(arena, 'scenario_editor_allowed') else getattr(arena, 'practice', False))
     if editor:
         capabilities |= PRACTICE_KEYS | REMOVE_TARGET_KEY
         if arena.sandbox_enabled:
-            capabilities |= PRACTICE_MENU
+            capabilities |= CAP_PRACTICE_MENU
         if getattr(arena, 'practice_game', None) is not None:
             capabilities |= PICK_TARGET_KEY
     else:
@@ -161,7 +212,7 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     if getattr(arena, 'time_stop_enabled', False):
         capabilities |= TIME_STOP_KEY
     if target_ai_available(arena, account_id):
-        capabilities |= TARGET_AI
+        capabilities |= CAP_TARGET_AI
     capabilities |= notice | smooth
     second = b'\1' + struct.pack('<I', capabilities) if capabilities else b'\0'
     return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second)
@@ -369,23 +420,25 @@ def receive(endpoint, addr, client, arena, body, now):
     except ValueError:
         return True
     sense = getattr(arena, 'battle_mode', None) == 'sense_leakage'
-    if sense and not getattr(arena, 'sense_sandbox', False) and control.flags not in (0, USE_ABILITY, ITEM_TRIGGER):
+    if sense and not getattr(arena, 'sense_sandbox', False) and control.op not in (OP_STATE, OP_USE_ABILITY, OP_ITEM_TRIGGER):
         return True
-    if control.flags == CHANGE_TANK:
+    if sense and not getattr(arena, 'sense_sandbox', False) and control.op == OP_STATE and control.held:
+        return True
+    if control.op == OP_CHANGE_TANK:
         if control.token == token(arena):
             endpoint.training_hangar(addr, client, arena)
         return True
-    if control.flags == TIME_STOP and not getattr(arena, 'time_stop_enabled', False):
+    if control.op == OP_TIME_STOP and not getattr(arena, 'time_stop_enabled', False):
         return True
     if not (sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability):
         return True
     previous = client.sandbox_input
     current = token(arena)
     if (previous is not None and previous[0] == current and now-previous[2] < .025
-            and control.flags != TIME_STOP):
+            and control.op != OP_TIME_STOP):
         return True
     if control.token == 0:
-        if not control.flags and not control.shot and client.reliable_window_used < 200:
+        if control.op == OP_STATE and not control.held and not control.arg and client.reliable_window_used < 200:
             client.sandbox_input = (current, None, now, 0)
             endpoint.send(addr, client, advertisement(arena, account_id=client.account_id, ability=ability)
                           + preset_advertisement(arena, client.account_id))
@@ -393,19 +446,20 @@ def receive(endpoint, addr, client, arena, body, now):
     if control.token != current:
         return True
     if previous is None or previous[0] != current:
-        if control.flags not in (BOSS_PICK_ROLE, BOSS_RESPAWN) and not (sense and control.flags in (USE_ABILITY, ITEM_TRIGGER)):
+        if control.op not in (OP_BOSS_PICK_ROLE, OP_BOSS_RESPAWN) and not (sense and control.op in (OP_USE_ABILITY, OP_ITEM_TRIGGER)):
             return True
         previous = (current, None, 0, 0)
     if previous[1] is not None:
         distance = (control.sequence-previous[1]) & 0xffffffff
         if not 0 < distance < (1 << 31):
             return True
-    flags = previous[3] if control.flags in (PICK_TARGET, TARGET_AI, TOGGLE_MAP_BORDER,
-                                            TANK_STATS, PRACTICE_MENU, USE_ABILITY, ITEM_TRIGGER) else control.flags
-    client.sandbox_input = (current, control.sequence, now, flags)
-    if (flags ^ previous[3]) & (BOOST | FLIGHT | MISSILE_VIEW | FAST_RELOAD | GOD_MODE):
+    _STATELESS_OPS = (OP_PICK_TARGET, OP_TARGET_AI, OP_TOGGLE_MAP_BORDER,
+                      OP_TANK_STATS, OP_PRACTICE_MENU, OP_USE_ABILITY, OP_ITEM_TRIGGER)
+    held = previous[3] if control.op in _STATELESS_OPS else control.held
+    client.sandbox_input = (current, control.sequence, now, held)
+    if (held ^ previous[3]) & (BOOST | FLIGHT | MISSILE_VIEW | FAST_RELOAD | GOD_MODE):
         endpoint.server.event('sandbox_controls', account_id=client.account_id,
-                              arena_id=arena.result_id, flags=flags)
+                              arena_id=arena.result_id, flags=held)
     if getattr(arena, 'owner_backed', False):
         endpoint.owner_service.sandbox(addr, client, raw)
     else:
@@ -415,51 +469,83 @@ def receive(endpoint, addr, client, arena, body, now):
     return True
 
 
+_ZERO_ARG_OPS = frozenset((
+    OP_CHANGE_TANK, OP_TIME_STOP, OP_TOGGLE_MAP_BORDER, OP_ITEM_TRIGGER,
+    OP_BOSS_RESPAWN,
+))
+_FRAME_OPS = frozenset((
+    OP_STATE, OP_SPAWN_TARGET, OP_GRAVITY_JUMP, OP_TELEPORT,
+    OP_NEXT_TARGET, OP_TOGGLE_TARGET_FIRE, OP_CLEAR_TARGETS,
+    OP_RESTORE_HP, OP_REMOVE_TARGET,
+))
+
+
 @dataclass(frozen=True)
 class Control:
     token: int
     sequence: int
-    flags: int
-    shot: int
+    op: int
+    held: int
+    arg: int
     x: float
     y: float
     z: float
+
+    @property
+    def shot(self):
+        return self.arg
+
+    def encode(self):
+        return INPUT.pack(self.token, self.sequence, self.op, 0, self.held, self.arg, self.x, self.y, self.z)
 
     @classmethod
     def decode(cls, data):
         if len(data) != INPUT.size:
             raise ValueError('Invalid sandbox control size')
-        control = cls(*INPUT.unpack(data))
-        length = math.hypot(control.x, control.y, control.z)
-        if control.flags in (CHANGE_TANK, TIME_STOP, TOGGLE_MAP_BORDER, ITEM_TRIGGER) and not length and not control.shot:
+        tok, seq, op, reserved, held, arg, x, y, z = INPUT.unpack(data)
+        if reserved != 0 or op not in OP_ALL or held & ~HELD_MASK:
+            raise ValueError('Invalid sandbox control header')
+        control = cls(tok, seq, op, held, arg, x, y, z)
+        length = math.hypot(x, y, z)
+        if op in _ZERO_ARG_OPS:
+            if held or arg or length:
+                raise ValueError('Invalid sandbox command payload')
             return control
-        if control.flags == PICK_TARGET and not length and control.shot & 0xffff:
+        if op == OP_BOSS_PICK_ROLE:
+            if held or length:
+                raise ValueError('Invalid Big Boss request')
+            decode_boss_pick(arg)
             return control
-        if control.flags == TANK_STATS and not length and (control.shot >> 8) < len(TANK_STAT_NAMES) and (control.shot & 255) <= 100:
+        if op == OP_PICK_TARGET:
+            if held or length or not (arg & 0xffff):
+                raise ValueError('Invalid target selection')
             return control
-        if control.flags == USE_ABILITY:
-            slot = control.shot & ABILITY_SLOT_MASK
+        if op == OP_TANK_STATS:
+            if held or length or (arg >> 8) >= len(TANK_STAT_NAMES) or (arg & 255) > 100:
+                raise ValueError('Invalid tank stat request')
+            return control
+        if op == OP_USE_ABILITY:
+            if held:
+                raise ValueError('Invalid ability request')
+            slot = arg & ABILITY_SLOT_MASK
             if slot < 3:
-                if not length and control.shot == slot:
+                if not length and arg == slot:
                     return control
-                if (control.shot & ABILITY_CAMERA_FLAG and not (control.shot >> 31)
+                if (arg & ABILITY_CAMERA_FLAG and not (arg >> 31)
                         and math.isfinite(length) and length <= 10000.):
                     return control
-        if control.flags == PRACTICE_MENU and not length and control.shot <= MENU_RETURN_FIRE:
+            raise ValueError('Invalid ability request')
+        if op == OP_PRACTICE_MENU:
+            if held or length or arg > MENU_RETURN_FIRE:
+                raise ValueError('Invalid practice menu request')
             return control
-        if control.flags == TARGET_AI and not length and control.shot < 2 * AI_APPLY_ALL:
+        if op == OP_TARGET_AI:
+            if held or length or arg >= 2 * AI_APPLY_ALL:
+                raise ValueError('Invalid target AI request')
             return control
-        if control.flags & (BOSS_PICK_ROLE | BOSS_RESPAWN):
-            if length:
-                raise ValueError('Invalid Big Boss request')
-            if control.flags == BOSS_PICK_ROLE:
-                decode_boss_pick(control.shot)
-            elif control.flags != BOSS_RESPAWN or control.shot:
-                raise ValueError('Invalid Big Boss request')
-            return control
-        if (control.flags & ~(511 | PRACTICE_ACTIONS | RESTORE_HP | GOD_MODE)
-                or not math.isfinite(length) or length > 10000.
-                or control.flags & MISSILE_VIEW and (not control.shot or length < .01)):
+        # Frame ops (OP_STATE + one-shot frame triggers may accompany held state).
+        if (not math.isfinite(length) or length > 10000.
+                or held & MISSILE_VIEW and (not arg or length < .01)):
             raise ValueError('Invalid sandbox control')
         return control
 
@@ -468,13 +554,13 @@ class Control:
         return self.x/length, self.y/length, self.z/length
 
     def ability_slot(self):
-        return self.shot & ABILITY_SLOT_MASK
+        return self.arg & ABILITY_SLOT_MASK
 
     def ability_camera_ray(self):
-        if not (self.flags == USE_ABILITY and self.shot & ABILITY_CAMERA_FLAG):
+        if not (self.op == OP_USE_ABILITY and self.arg & ABILITY_CAMERA_FLAG):
             return None
-        u = (self.shot >> 3) & _ABILITY_OCT_MASK
-        v = (self.shot >> 17) & _ABILITY_OCT_MASK
+        u = (self.arg >> 3) & _ABILITY_OCT_MASK
+        v = (self.arg >> 17) & _ABILITY_OCT_MASK
         ox = (u / _ABILITY_OCT_MASK) * 2. - 1.
         oz = (v / _ABILITY_OCT_MASK) * 2. - 1.
         dy = 1. - abs(ox) - abs(oz)

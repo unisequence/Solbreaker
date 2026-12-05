@@ -10,7 +10,7 @@ from solbreaker.arena_owner_service import ArenaOwnerService
 from solbreaker.base import BaseEndpoint, ClientSession
 from solbreaker.battle import arena_update, event_messages, pb_blob, pb_int, vehicle_info, vehicle_spawn_parts
 from solbreaker.training_config import RoomBattleSettings
-from solbreaker.sandbox import CHANGE_TANK, Control, INPUT, training_roster_refresh
+from solbreaker.sandbox import OP_CHANGE_TANK, Control, INPUT, training_roster_refresh
 
 
 class TrainingReentryTests(TestCase):
@@ -53,10 +53,10 @@ class TrainingReentryTests(TestCase):
         self.endpoint.training_hangar(1, self.client, self.arena)
         self.arena.reserve_training_seat.assert_not_called()
         self.assertEqual(self.client.phase, 'battle')
-        data = INPUT.pack(1, 2, CHANGE_TANK, 0, 0., 0., 0.)
-        self.assertEqual(Control.decode(data).flags, CHANGE_TANK)
+        data = INPUT.pack(1, 2, OP_CHANGE_TANK, 0, 0, 0, 0., 0., 0.)
+        self.assertEqual(Control.decode(data).op, OP_CHANGE_TANK)
         with self.assertRaises(ValueError):
-            Control.decode(INPUT.pack(1, 2, CHANGE_TANK, 0, 0., 0., 1.))
+            Control.decode(INPUT.pack(1, 2, OP_CHANGE_TANK, 0, 0, 0, 0., 0., 1.))
 
     def test_single_life_rooms_with_drive_workers_can_reserve_a_seat(self):
         self.arena.unlimited_lives = False

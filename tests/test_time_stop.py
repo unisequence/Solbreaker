@@ -33,7 +33,7 @@ from solbreaker.entities import BattleEvent
 from solbreaker.motion import vehicle_snapshot
 from solbreaker.modules import GunSpec, GunState, TrackSpec, TrackState
 from solbreaker.recon import ReconState
-from solbreaker.sandbox import TIME_STOP, Control, token
+from solbreaker.sandbox import OP_TIME_STOP, Control, token
 from solbreaker.time_stop import (
     EffectLedger, Entity, Impulse, Level, MergeVisual, Rules, Snapshot, TimelineSimulation,
     merge_frame, safe_return,
@@ -1957,7 +1957,7 @@ class TimeStopTests(TestCase):
         retired = Projectile(18, self.enemy.entity_id, missile, (7., 8., 9.),
                              (10., 11., 12.), arena.simulation_time)
         arena.projectiles.update({17: active, 18: retired})
-        control = Control(token(arena), 1, TIME_STOP, 0, 0., 0., 0.)
+        control = Control(token(arena), 1, OP_TIME_STOP, 0, 0, 0., 0., 0.)
         arena.sandbox_control(1, control)
         self.assertEqual(timeline.account, 1)
         self.assertNotEqual(self.owner.pose, initial)

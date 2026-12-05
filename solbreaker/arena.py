@@ -2097,45 +2097,166 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return accepted
         return False
 
+    def _sbx_practice_menu(self, account_id, control):
+        if self.scenario_editor_allowed(account_id) and self.world is not None:
+            self._practice_menu_action(self.vehicle_for(account_id), control.arg)
+
+    def _sbx_pick_target(self, account_id, control):
+        if (self.scenario_editor_allowed(account_id) and self.practice_game is not None
+                and self.world is not None):
+            self._pick_practice_target(self.vehicle_for(account_id), control.arg)
+
+    def _sbx_target_ai(self, account_id, control):
+        if sandbox.target_ai_available(self, account_id) and self.world is not None:
+            self._set_enemy_ai(self.vehicle_for(account_id), control.arg)
+
+    def _sbx_tank_stats(self, account_id, control):
+        vehicle = self.vehicle_for(account_id)
+        if self.sandbox_enabled and vehicle.alive:
+            self._set_sandbox_stat(vehicle, *divmod(control.arg, 256))
+
+    def _sbx_use_ability(self, account_id, control):
+        vehicle = self.vehicle_for(account_id)
+        slot = control.ability_slot()
+        aim_ray = control.ability_camera_ray()
+        extra_kwargs = {'aim_ray': aim_ray} if aim_ray is not None else {}
+        if (slot == 0 and self.big_boss is not None
+                and self.big_boss.roles.get(vehicle.entity_id) == big_boss.SUPPLIER):
+            spec = big_boss.ROLE_ACTIVE[big_boss.SUPPLIER][self.big_boss.levels[vehicle.entity_id]]
+            self.use_consumable(account_id, spec.ident, now=self.simulation_time, **extra_kwargs)
+        elif 0 <= slot < len(self.range_abilities):
+            self.use_consumable(account_id, self.range_abilities[slot].ident,
+                                now=self.simulation_time, **extra_kwargs)
+
+    def _sbx_toggle_map_border(self, account_id, control):
+        if self.sandbox_enabled and self.world is not None:
+            self._toggle_map_border(self.vehicle_for(account_id))
+
+    def _sbx_restore_hp(self, account_id, control):
+        if self.sandbox_enabled:
+            vehicle = self.vehicle_for(account_id)
+            if vehicle.health < vehicle.max_health:
+                vehicle.health = vehicle.max_health
+                self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
+
+    def _sbx_gravity_jump(self, account_id, control):
+        if self.big_boss_mode:
+            vehicle = self.vehicle_for(account_id)
+            if self._is_boss(vehicle):
+                self._boss_blast(vehicle)
+            else:
+                state = next((s for s in vehicle.consumables if s and s.spec in big_boss.ACTIVE_SPECS), None)
+                if state is not None:
+                    self._activate_boss_role_ability(vehicle, state, self.simulation_time)
+        elif self.gravity_mode:
+            self._gravity_jump(self.vehicle_for(account_id))
+        elif self.mad_games_mode:
+            vehicle = self.vehicle_for(account_id)
+            if (state := mad_games.irradiator_state(vehicle)) is not None:
+                self._activate_mad_irradiator(vehicle, state, self.simulation_time, None)
+
+    def _sbx_next_target(self, account_id, control):
+        if self.scenario_editor_allowed(account_id) and self.practice_types:
+            vehicle = self.vehicle_for(account_id)
+            controls = self._practice_controls(vehicle)
+            choices = tuple(self.practice_types)
+            controls.practice_target = None
+            controls.practice_selection = choices[(choices.index(controls.practice_selection) + 1) % len(choices)]
+            self.emit('practice_notice', vehicle.entity_id, notice=controls.practice_selection)
+
+    def _sbx_toggle_target_fire(self, account_id, control):
+        if self.scenario_editor_allowed(account_id):
+            self._toggle_practice_return_fire(self.vehicle_for(account_id))
+
+    def _sbx_clear_targets(self, account_id, control):
+        if self.scenario_editor_allowed(account_id):
+            self._clear_practice_targets(self.vehicle_for(account_id))
+
+    def _sbx_remove_target(self, account_id, control):
+        if self.scenario_editor_allowed(account_id) and self.world is not None:
+            vehicle = self.vehicle_for(account_id)
+            controls = self._practice_controls(vehicle)
+            entity, _ = self.aim_hit(vehicle)
+            if entity in self._owned_targets(vehicle):
+                self._remove_practice_targets({entity})
+                controls.practice_reuse_slot = entity
+
+    def _sbx_spawn_target(self, account_id, control):
+        if self.scenario_editor_allowed(account_id):
+            self._spawn_practice_target(self.vehicle_for(account_id))
+
+    def _sbx_teleport(self, account_id, control):
+        if self.sandbox_enabled:
+            self._teleport_vehicle(self.vehicle_for(account_id))
+
+    _SANDBOX_OP_HANDLERS = {
+        sandbox.OP_PRACTICE_MENU: _sbx_practice_menu,
+        sandbox.OP_PICK_TARGET: _sbx_pick_target,
+        sandbox.OP_TARGET_AI: _sbx_target_ai,
+        sandbox.OP_TANK_STATS: _sbx_tank_stats,
+        sandbox.OP_USE_ABILITY: _sbx_use_ability,
+        sandbox.OP_TOGGLE_MAP_BORDER: _sbx_toggle_map_border,
+        sandbox.OP_RESTORE_HP: _sbx_restore_hp,
+        sandbox.OP_GRAVITY_JUMP: _sbx_gravity_jump,
+        sandbox.OP_NEXT_TARGET: _sbx_next_target,
+        sandbox.OP_TOGGLE_TARGET_FIRE: _sbx_toggle_target_fire,
+        sandbox.OP_CLEAR_TARGETS: _sbx_clear_targets,
+        sandbox.OP_REMOVE_TARGET: _sbx_remove_target,
+        sandbox.OP_SPAWN_TARGET: _sbx_spawn_target,
+        sandbox.OP_TELEPORT: _sbx_teleport,
+    }
+
+    def _apply_sandbox_held(self, account_id, control):
+        if not self.sandbox_enabled:
+            return
+        vehicle = self.vehicle_for(account_id)
+        self._sandbox_inputs[account_id] = (self.simulation_time, control)
+        if vehicle.sandbox_reload_override is None:
+            self._set_fast_reload(vehicle, bool(control.held & sandbox.FAST_RELOAD))
+        was_god = vehicle.sandbox_god_mode
+        vehicle.sandbox_god_mode = bool(control.held & sandbox.GOD_MODE)
+        if vehicle.sandbox_god_mode and not was_god:
+            self._stop_fire(vehicle, self.simulation_time, 'extinguished')
+            self._repair_tracks(vehicle, self.simulation_time)
+            self._heal_crew(vehicle, self.simulation_time)
+            if vehicle.health < vehicle.max_health:
+                vehicle.health = vehicle.max_health
+                self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
+
     def sandbox_control(self, account_id, control):
         if self.sense_lobby:
             return
         player = self.players.get(account_id)
         timeline = getattr(self, 'time_stop', None)
         if self.sense_abilities is not None:
-            if control.flags in (sandbox.USE_ABILITY, sandbox.ITEM_TRIGGER):
+            if control.op in (sandbox.OP_USE_ABILITY, sandbox.OP_ITEM_TRIGGER):
                 if (player and player.attached and player.loaded and account_id not in self.autopilot_accounts
                         and self.started and not self.finished_at and control.token == sandbox.token(self)):
                     vehicle = self.vehicle_for(account_id)
-                    if control.flags == sandbox.ITEM_TRIGGER:
-                        if control.shot == 0 and self.sense_equipment.equipped(vehicle) is not None:
+                    if control.op == sandbox.OP_ITEM_TRIGGER:
+                        if self.sense_equipment.equipped(vehicle) is not None:
                             self.sense_equipment.fire(self, vehicle, self.simulation_time)
-                            return
-                        if not self.sense_sandbox:
-                            return
-                    else:
-                        self.sense_abilities.activate(self, vehicle, control.ability_slot(),
-                                                      self.simulation_time, aim_ray=control.ability_camera_ray())
                         return
-                elif not self.sense_sandbox or control.flags == sandbox.USE_ABILITY:
-                    return
-            elif not self.sense_sandbox:
+                    self.sense_abilities.activate(self, vehicle, control.ability_slot(),
+                                                  self.simulation_time, aim_ray=control.ability_camera_ray())
                 return
-        if control.flags == sandbox.TIME_STOP:
+            if not self.sense_sandbox:
+                return
+        if control.op == sandbox.OP_TIME_STOP:
             if timeline and control.token == sandbox.token(self) and player is not None:
                 timeline.toggle(account_id)
             return
         if timeline and account_id == timeline.account:
             if control.token == sandbox.token(self):
                 timeline.missile_control(control)
-                if control.flags & sandbox.GRAVITY_JUMP:
+                if control.op == sandbox.OP_GRAVITY_JUMP:
                     timeline.request_ability()
             return
-        if control.flags in (sandbox.BOSS_PICK_ROLE, sandbox.BOSS_RESPAWN):
+        if control.op in (sandbox.OP_BOSS_PICK_ROLE, sandbox.OP_BOSS_RESPAWN):
             if (self.boss_role_picker and player and player.attached and player.loaded
                     and control.token == sandbox.token(self) and not self.finished_at):
-                if control.flags == sandbox.BOSS_PICK_ROLE:
-                    self._pick_boss_role(player, control.shot)
+                if control.op == sandbox.OP_BOSS_PICK_ROLE:
+                    self._pick_boss_role(player, control.arg)
                 elif self.started and self.world is not None:
                     vehicle = self.vehicles[player.vehicle_id]
                     if vehicle.alive:
@@ -2147,94 +2268,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 or not player or not player.attached or not player.loaded
                 or not self.started or self.finished_at or not self.vehicle_for(account_id).alive):
             return
-        if control.flags == sandbox.PRACTICE_MENU:
-            if self.scenario_editor_allowed(account_id) and self.world is not None:
-                self._practice_menu_action(self.vehicle_for(account_id), control.shot)
-            return
-        if control.flags == sandbox.PICK_TARGET:
-            if (self.scenario_editor_allowed(account_id) and self.practice_game is not None
-                    and self.world is not None):
-                self._pick_practice_target(self.vehicle_for(account_id), control.shot)
-            return
-        if control.flags == sandbox.TARGET_AI:
-            if sandbox.target_ai_available(self, account_id) and self.world is not None:
-                self._set_enemy_ai(self.vehicle_for(account_id), control.shot)
-            return
-        if control.flags == sandbox.TANK_STATS:
-            vehicle = self.vehicle_for(account_id)
-            if self.sandbox_enabled and vehicle.alive:
-                self._set_sandbox_stat(vehicle, *divmod(control.shot, 256))
-            return
-        if control.flags == sandbox.USE_ABILITY:
-            vehicle = self.vehicle_for(account_id)
-            slot = control.ability_slot()
-            aim_ray = control.ability_camera_ray()
-            extra_kwargs = {'aim_ray': aim_ray} if aim_ray is not None else {}
-            if (slot == 0 and self.big_boss is not None
-                    and self.big_boss.roles.get(vehicle.entity_id) == big_boss.SUPPLIER):
-                spec = big_boss.ROLE_ACTIVE[big_boss.SUPPLIER][self.big_boss.levels[vehicle.entity_id]]
-                self.use_consumable(account_id, spec.ident, now=self.simulation_time, **extra_kwargs)
-            elif 0 <= slot < len(self.range_abilities):
-                self.use_consumable(account_id, self.range_abilities[slot].ident,
-                                    now=self.simulation_time, **extra_kwargs)
-            return
-        if control.flags == sandbox.TOGGLE_MAP_BORDER:
-            if self.sandbox_enabled and self.world is not None:
-                self._toggle_map_border(self.vehicle_for(account_id))
-            return
-        if self.sandbox_enabled:
-            vehicle = self.vehicle_for(account_id)
-            self._sandbox_inputs[account_id] = (self.simulation_time, control)
-            if vehicle.sandbox_reload_override is None:
-                self._set_fast_reload(vehicle, bool(control.flags & sandbox.FAST_RELOAD))
-            was_god = vehicle.sandbox_god_mode
-            vehicle.sandbox_god_mode = bool(control.flags & sandbox.GOD_MODE)
-            if vehicle.sandbox_god_mode and not was_god:
-                self._stop_fire(vehicle, self.simulation_time, 'extinguished')
-                self._repair_tracks(vehicle, self.simulation_time)
-                self._heal_crew(vehicle, self.simulation_time)
-                if vehicle.health < vehicle.max_health:
-                    vehicle.health = vehicle.max_health
-                    self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
-            if control.flags & sandbox.RESTORE_HP and vehicle.health < vehicle.max_health:
-                vehicle.health = vehicle.max_health
-                self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
-        if control.flags & sandbox.GRAVITY_JUMP:
-            if self.big_boss_mode:
-                vehicle = self.vehicle_for(account_id)
-                if self._is_boss(vehicle):
-                    self._boss_blast(vehicle)
-                else:
-                    state = next((s for s in vehicle.consumables if s and s.spec in big_boss.ACTIVE_SPECS), None)
-                    if state is not None:
-                        self._activate_boss_role_ability(vehicle, state, self.simulation_time)
-            elif self.gravity_mode:
-                self._gravity_jump(self.vehicle_for(account_id))
-            elif self.mad_games_mode:
-                vehicle = self.vehicle_for(account_id)
-                if (state := mad_games.irradiator_state(vehicle)) is not None:
-                    self._activate_mad_irradiator(vehicle, state, self.simulation_time, None)
-        if self.scenario_editor_allowed(account_id):
-            vehicle = self.vehicle_for(account_id)
-            controls = self._practice_controls(vehicle)
-            if control.flags & sandbox.NEXT_TARGET and self.practice_types:
-                choices = tuple(self.practice_types)
-                controls.practice_target = None
-                controls.practice_selection = choices[(choices.index(controls.practice_selection)+1) % len(choices)]
-                self.emit('practice_notice', vehicle.entity_id, notice=controls.practice_selection)
-            if control.flags & sandbox.TOGGLE_TARGET_FIRE:
-                self._toggle_practice_return_fire(vehicle)
-            if control.flags & sandbox.CLEAR_TARGETS:
-                self._clear_practice_targets(vehicle)
-            elif control.flags & sandbox.REMOVE_TARGET and self.world is not None:
-                entity, _ = self.aim_hit(vehicle)
-                if entity in self._owned_targets(vehicle):
-                    self._remove_practice_targets({entity})
-                    controls.practice_reuse_slot = entity
-            elif control.flags & sandbox.SPAWN_TARGET:
-                self._spawn_practice_target(vehicle)
-        if self.sandbox_enabled and control.flags & sandbox.TELEPORT:
-            self._teleport_vehicle(self.vehicle_for(account_id))
+        if control.op in sandbox._FRAME_OPS:
+            self._apply_sandbox_held(account_id, control)
+        handler = self._SANDBOX_OP_HANDLERS.get(control.op)
+        if handler is not None:
+            handler(self, account_id, control)
 
     def _toggle_map_border(self, vehicle):
         world = self.world
@@ -2602,7 +2640,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if vehicle.account_id is None:
                 continue
             control = self._active_sandbox_control(vehicle, now)
-            flags = control.flags if control else 0
+            flags = control.held if control else 0
             strength = vehicle.sandbox_boost_strength
             vehicle.sandbox_boost = bool(flags & sandbox.BOOST) if strength is None else bool(strength)
             entity = vehicle.entity_id
@@ -2617,7 +2655,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 # while thrust, climb and steering still require fresh input.
                 last = self._sandbox_inputs.get(vehicle.account_id)
                 if last is not None:
-                    flags |= last[1].flags & sandbox.FLIGHT
+                    flags |= last[1].held & sandbox.FLIGHT
             if flags & sandbox.FLIGHT:
                 if flight is None:
                     flight = self._sandbox_flights[entity] = sandbox.Flight(
@@ -3181,7 +3219,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         camera = None
         if self.sandbox_enabled:
             control = self._active_sandbox_control(shooter, self.simulation_time)
-            if control and control.flags & sandbox.MISSILE_VIEW and control.shot == projectile.shot:
+            if control and control.held & sandbox.MISSILE_VIEW and control.shot == projectile.shot:
                 camera = control.direction()
         return missile_guidance_target(projectile, shooter.gun, shooter.pose.position,
                                        lambda: self.shot_ray(shooter), locked=bool(shooter.autoaim_target),

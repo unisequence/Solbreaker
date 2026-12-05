@@ -299,7 +299,7 @@ class BattleTimeStop:
 
     def missile_control(self, control):
         self.missile_camera = None
-        if control.flags & MISSILE_VIEW and control.shot >= BRANCH_SHOT_BASE:
+        if control.held & MISSILE_VIEW and control.shot >= BRANCH_SHOT_BASE:
             self.missile_camera = (control.shot-BRANCH_SHOT_BASE, control.direction(),
                                    self.arena.simulation_time+INPUT_LEASE)
 

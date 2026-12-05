@@ -56,12 +56,12 @@ class ProvingGroundTests(TestCase):
         with patch.object(arena, 'use_consumable') as use:
             for slot, ability in enumerate(rules.ABILITIES):
                 control = sandbox.Control.decode(sandbox.INPUT.pack(
-                    sandbox.token(arena), slot + 1, sandbox.USE_ABILITY, slot, 0., 0., 0.))
+                    sandbox.token(arena), slot + 1, sandbox.OP_USE_ABILITY, 0, 0, slot, 0., 0., 0.))
                 arena.sandbox_control(1, control)
                 use.assert_called_with(1, ability.ident, now=1.)
         with self.assertRaises(ValueError):
             sandbox.Control.decode(sandbox.INPUT.pack(
-                sandbox.token(arena), 4, sandbox.USE_ABILITY, 3, 0., 0., 0.))
+                sandbox.token(arena), 4, sandbox.OP_USE_ABILITY, 0, 0, 3, 0., 0., 0.))
 
         jump = vehicle.consumables[3]
         self.assertTrue(jump.activate(1.))

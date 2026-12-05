@@ -13,7 +13,7 @@ static int sense_item_trigger(uint32_t avatar) {
     uint32_t now = clock_ms(delta);
     if (!s->sense_item_last_trigger || now - s->sense_item_last_trigger >= 160) {
         s->sense_item_last_trigger = now;
-        send_control_value(delta, s, 1u << 22, (Vector){0, 0, 0}, 0);
+        send_control_op(delta, s, SBX2_OP_ITEM_TRIGGER, 0, (Vector){0, 0, 0}, 0);
     }
     return 1;
 }

@@ -146,7 +146,7 @@ class HellgamesTests(TestCase):
                      target.pose.position[1] + 1.2 - camera_origin[1],
                      target.pose.position[2] - camera_origin[2])
         shot, origin = sandbox.pack_ability_camera(0, camera_origin, to_target)
-        raw = sandbox.INPUT.pack(sandbox.token(a), 1, sandbox.USE_ABILITY, shot, *origin)
+        raw = sandbox.INPUT.pack(sandbox.token(a), 1, sandbox.OP_USE_ABILITY, 0, 0, shot, *origin)
         decoded = sandbox.Control.decode(raw)
         self.assertEqual(decoded.ability_slot(), 0)
         ray = decoded.ability_camera_ray()
@@ -167,7 +167,7 @@ class HellgamesTests(TestCase):
 
         # Unobstructed reticle assist within 2 deg hits when exact ray grazes past mesh; wall blocks it.
         shot1, origin1 = sandbox.pack_ability_camera(1, camera_origin, to_target)
-        ctrl1 = sandbox.Control.decode(sandbox.INPUT.pack(sandbox.token(a), 2, sandbox.USE_ABILITY, shot1, *origin1))
+        ctrl1 = sandbox.Control.decode(sandbox.INPUT.pack(sandbox.token(a), 2, sandbox.OP_USE_ABILITY, 0, 0, shot1, *origin1))
         wall_world = SimpleNamespace(static_segment=lambda s, e: (1, .5, (0., 3., 20.)))
         clear_world = SimpleNamespace(static_segment=lambda s, e: (None, 1., e))
         with patch.object(a, 'aim_hit', return_value=(None, (0., 0., 200.))):
@@ -186,7 +186,7 @@ class HellgamesTests(TestCase):
 
         # Graviton uses camera view ray when triggered via USE_ABILITY.
         shot2, origin2 = sandbox.pack_ability_camera(2, camera_origin, to_target)
-        ctrl2 = sandbox.Control.decode(sandbox.INPUT.pack(sandbox.token(a), 3, sandbox.USE_ABILITY, shot2, *origin2))
+        ctrl2 = sandbox.Control.decode(sandbox.INPUT.pack(sandbox.token(a), 3, sandbox.OP_USE_ABILITY, 0, 0, shot2, *origin2))
         ground_world = SimpleNamespace(static_segment=lambda s, e: (1, .2, (0., 0., 60.)))
         with patch.object(a, 'world', ground_world), patch.object(
                 a, 'shell_for', return_value=SimpleNamespace(max_distance=500.)):
