@@ -1,7 +1,7 @@
 # Solbreaker
 
 <!-- release-download:start -->
-[Скачать 0.5.2](https://github.com/unisequence/Solbreaker/releases/tag/v0.5.2)
+[Скачать 0.5.3](https://github.com/unisequence/Solbreaker/releases/tag/v0.5.3)
 <!-- release-download:end -->
 
 [Все релизы](https://github.com/unisequence/Solbreaker/releases) ·
