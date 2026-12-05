@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.4
+
+- Fixed a client crash (`0xC0000005`) when opening **Battle Settings** from the
+  Bot Battle / Proving Ground mode picker under `d3d11.dll`: `bs_settings_get`
+  in `battle_settings_bridge.c` called `0x00D55DC0` as `__cdecl(void)` instead
+  of `__thiscall(form_ctrl)` and used the legacy `SolbreakerBotV2!` query
+  string instead of `SolbreakerBotV4!`.
+
+### Русский
+
+- Исправлен вылет клиента (`0xC0000005`) при открытии **«Настройки боя»** из
+  выбора режима (Бой с ботами / Полигон) под `d3d11.dll`: в
+  `battle_settings_bridge.c` функция `bs_settings_get` вызывала `0x00D55DC0`
+  как `__cdecl(void)` вместо `__thiscall(form_ctrl)` и отправляла старый запрос
+  `SolbreakerBotV2!` вместо `SolbreakerBotV4!`.
+
 ## 0.5.3
 
 - Fixed a `FailedToCreateSwapchain` / `0xC0000005` crash on native Windows
