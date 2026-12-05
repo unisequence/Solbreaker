@@ -113,15 +113,15 @@ static void bs_set_bool(void *view, const char *name, uint8_t value) {
     ((AnyDtorFn)(uintptr_t)(0x006A4720u + d))(any_buf + 4);
 }
 
-static void bs_settings_get(void) {
+static void bs_settings_get(void *form_ctrl) {
     uint32_t d = g_sb_game_delta;
-    typedef void *(__cdecl *GetMgrFn)(void);
+    typedef void *(THISCALL *GetMgrFn)(void *);
     typedef void *(THISCALL *GetSvcFn)(void *);
     typedef void (THISCALL *SendReqFn)(void *, int32_t, int32_t, int32_t, const void *, const void *, int32_t, int32_t, int32_t);
-    void *mgr = ((GetMgrFn)(uintptr_t)(0x00D55DC0u + d))();
+    void *mgr = ((GetMgrFn)(uintptr_t)(0x00D55DC0u + d))(form_ctrl);
     void *svc = ((GetSvcFn)FIELD(FIELD(mgr, 0), 0x30))(mgr);
     uint8_t title[24], empty[24];
-    bs_str_init(title, "SolbreakerBotV2!");
+    bs_str_init(title, "SolbreakerBotV4!");
     bs_str_init(empty, "");
     ((SendReqFn)(uintptr_t)(0x01716670u + d))(svc, -1, 0, 0x3FF, title, empty, 0, 1, 0);
     bs_str_destroy(title);
@@ -337,7 +337,7 @@ static void THISCALL sb_settings_open(uint8_t *picker) {
     bs_retain(form_ctrl);
     typedef void (THISCALL *PushCtrlFn)(void *, void *);
     ((PushCtrlFn)FIELD(FIELD(picker, 0), 0x44))(picker, form_ctrl);
-    bs_settings_get();
+    bs_settings_get(form_ctrl);
 
 done:
     bs_release(form_ctrl);
