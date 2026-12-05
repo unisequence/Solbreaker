@@ -582,6 +582,14 @@ class ArenaOwnerService:
                 addr, client, Command('sandbox', time.monotonic(), client.account_id, body))
         return None
 
+    def chat_command(self, addr, client, channel, text):
+        job = self.jobs.get(client.arena_id)
+        if job is not None and job.transport is not None and not job.closing:
+            payload = struct.pack('<I', channel) + text.encode('utf-8')
+            return job.transport.submit_client(
+                addr, client, Command('chat_command', time.monotonic(), client.account_id, payload))
+        return None
+
     def disconnect(self, arena, account_id):
         job = self.jobs.get(arena.result_id)
         if job is None or job.transport is None or job.closing:

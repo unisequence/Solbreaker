@@ -104,6 +104,11 @@ class BattleChat:
                 return
             if len(message) > MAX_TEXT_BYTES or not arguments.strip() or '\0' in arguments:
                 return
+            from . import chat_commands
+            if chat_commands.is_command_or_secret(arguments):
+                client.battle_chat_after = time.monotonic() + .5
+                self._handle_command(client, arena, channel, arguments)
+                return
             opcode = TEXT_ACTION
             if channel == COMMON_CHANNEL:
                 team = None
@@ -134,6 +139,27 @@ class BattleChat:
         payload = b'\x13' + variable8(59 + 46, struct.pack('<IQ',
             vehicle_wire_id(arena, sender.vehicle_id), client.account_id) + packed_blob(marker))
         self._enqueue(client, sender.team, payload)
+
+    def _client_addr(self, client):
+        for addr, item in self.endpoint.clients.items():
+            if item is client:
+                return addr
+        return None
+
+    def _handle_command(self, client, arena, channel, text):
+        from . import chat_commands
+        addr = self._client_addr(client)
+        if getattr(arena, 'owner_backed', False):
+            if addr is not None:
+                self.endpoint.owner_service.chat_command(addr, client, channel, text)
+            return
+        reply = chat_commands.execute(arena, client.account_id, text)
+        if reply and addr is not None:
+            payload = chat_action(TEXT_ACTION, PUSH, 0, channel, 'Solbreaker', reply)
+            try:
+                self.endpoint.send(addr, client, payload)
+            except OSError as exc:
+                self.endpoint._report_fault('battle_chat', exc, account_id=client.account_id)
 
     def _enqueue(self, client, team, payload):
         client.battle_chat_after = time.monotonic() + .5

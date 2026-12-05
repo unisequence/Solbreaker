@@ -293,6 +293,19 @@ class GameArenaHandler:
         elif command.op == 'sandbox':
             from .sandbox import Control
             self.arena.sandbox_control(command.account_id, Control.decode(command.payload))
+        elif command.op == 'chat_command':
+            from .battle_chat import PUSH, TEXT_ACTION, chat_action
+            from .chat_commands import execute as execute_chat_command
+            channel = struct.unpack_from('<I', command.payload, 0)[0]
+            text = command.payload[4:].decode('utf-8')
+            reply = execute_chat_command(self.arena, command.account_id, text)
+            if reply:
+                chat_reply = AddressedPayload(
+                    command.account_id,
+                    chat_action(TEXT_ACTION, PUSH, 0, channel, 'Solbreaker', reply),
+                )
+            else:
+                chat_reply = None
         elif command.op == 'time_stop_cancel':
             self.arena.cancel_time_stop(command.account_id)
             self.arena.vehicle_for(command.account_id).flags = 0
@@ -306,6 +319,8 @@ class GameArenaHandler:
             raise ValueError('unsupported arena operation')
         events = self.arena.drain_events()
         outgoing = []
+        if command.op == 'chat_command' and chat_reply is not None:
+            outgoing.append(chat_reply)
         if events:
             # One publication shares public bytes, while each viewer still
             # runs its own visibility and owner-only logic.

@@ -296,6 +296,7 @@ solbreaker/camouflage.py
 solbreaker/captures.py
 solbreaker/catalog.py
 solbreaker/certificate_authorities.py
+solbreaker/chat_commands.py
 solbreaker/cipher.py
 solbreaker/cli.py
 solbreaker/client_atmosphere.py
@@ -542,6 +543,7 @@ tests/test_battle_provisions.py
 tests/test_bot_combat.py
 tests/test_camouflage.py
 tests/test_captures.py
+tests/test_chat_commands.py
 tests/test_client_dll.py
 tests/test_client_repairs.py
 tests/test_client_x11_input.py

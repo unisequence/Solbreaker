@@ -20,9 +20,9 @@ from .owner_channel import FramedChannel, configured_ipc
 
 from .sandbox import INPUT as SANDBOX_INPUT
 
-Operation = Literal['ready', 'control', 'aim', 'fire', 'leave', 'disconnect', 'step', 'motion', 'motion_light', 'motions', 'spawn', 'reconnect', 'flush', 'aim_entity', 'aim_entity_local', 'autoaim', 'autoaim_point', 'aim_angles', 'consumable', 'select_shell', 'uprising_select', 'uprising_deselect', 'recon_aim', 'recon_clear', 'recon_snapshot', 'sandbox', 'training_park', 'training_swap', 'time_stop_cancel', 'sense_join']
+Operation = Literal['ready', 'control', 'aim', 'fire', 'leave', 'disconnect', 'step', 'motion', 'motion_light', 'motions', 'spawn', 'reconnect', 'flush', 'aim_entity', 'aim_entity_local', 'autoaim', 'autoaim_point', 'aim_angles', 'consumable', 'select_shell', 'uprising_select', 'uprising_deselect', 'recon_aim', 'recon_clear', 'recon_snapshot', 'sandbox', 'chat_command', 'training_park', 'training_swap', 'time_stop_cancel', 'sense_join']
 _LENGTHS = {'ready': 0, 'control': 2, 'aim': 12, 'fire': 0, 'leave': 0, 'disconnect': 0, 'step': 0, 'motion': 0, 'motion_light': 0, 'motions': None, 'spawn': 0, 'reconnect': 0, 'flush': 0, 'aim_entity': 16, 'aim_entity_local': 16, 'autoaim': 8, 'autoaim_point': 20, 'aim_angles': 8, 'consumable': None, 'select_shell': 5, 'recon_aim': 4, 'recon_clear': 0, 'recon_snapshot': 4}
-_LENGTHS.update(sandbox=SANDBOX_INPUT.size, training_park=0, training_swap=None,
+_LENGTHS.update(sandbox=SANDBOX_INPUT.size, chat_command=None, training_park=0, training_swap=None,
                 time_stop_cancel=0, sense_join=None, uprising_select=8, uprising_deselect=8)
 _MAX_MESSAGE = 1024 * 1024
 _TIMED = frozenset(('ready', 'control', 'fire', 'leave', 'disconnect', 'step',
@@ -88,6 +88,13 @@ class Command:
             _, end = read_blob(self.payload, 6)
             if end != len(self.payload):
                 raise ValueError('trailing consumable payload')
+        if self.op == 'chat_command':
+            if not 5 <= len(self.payload) <= 4 + 500:
+                raise ValueError('invalid chat_command payload')
+            try:
+                self.payload[4:].decode('utf-8')
+            except UnicodeDecodeError:
+                raise ValueError('invalid chat_command utf-8') from None
         if self.op in ('aim_entity','aim_entity_local') and not all(math.isfinite(v) for v in struct.unpack('<I3f', self.payload)[1:]):
             raise ValueError('nonfinite entity aim')
         if self.op == 'aim' and not all(math.isfinite(v) for v in struct.unpack('<3f', self.payload)):
