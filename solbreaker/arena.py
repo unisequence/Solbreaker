@@ -50,7 +50,7 @@ from .arena_boss import _ArenaBossMixin
 from .arena_mad_games import _ArenaMadGamesMixin
 from .arena_practice import _ArenaPracticeMixin
 from .arena_uprising import _ArenaUprisingMixin
-from .sense_leakage.arena_mixin import _ArenaSenseMixin
+from .sense_leakage.mode_rules import SenseModeRules
 
 # commander/driver/gunner1/2/loader1/2 Health; all wire states native-verified.
 # A crew member still needs its own geometry binding before it can be damaged.
@@ -68,7 +68,7 @@ def _step_budget(value):
 
 
 class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
-            _ArenaPracticeMixin, _ArenaSenseMixin):
+            _ArenaPracticeMixin):
     """Shared world; participants and vehicles outlive individual UDP sessions."""
     sense_match = None
     sense_lobby = False
@@ -373,6 +373,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._vehicles_configured = False
         self._incremental_loading = bool(incremental)
         self.building = False
+        self.sense_rules = SenseModeRules(self)
+        self.mode_rules = [self.sense_rules] if (self.sense_match or self.sense_lobby) else []
         self.shell = collision_scene.armor.shell if collision_scene else shell
         teams = [a.get('team',i%2+1) for i,a in enumerate(accounts)]
         if solo:
@@ -5193,6 +5195,34 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle.gun.tick(dt,pose.position,pose.yaw,pose.pitch,pose.roll,omega)
         if self.world:
             self.world.set_turret(vehicle.gun.yaw,vehicle.entity_id,vehicle.gun.pitch)
+
+    def _sense_provision(self, vehicle, spec):
+        return self.sense_rules.has_provision(vehicle, spec)
+
+    def sense_bot_slot(self):
+        return self.sense_rules.bot_slot()
+
+    def add_sense_player(self, account, scene, *, entity_id=None):
+        return self.sense_rules.add_player(account, scene, entity_id=entity_id)
+
+    def _sense_placement(self, vehicle):
+        return self.sense_rules.placement(vehicle)
+
+    def sense_vote_positions(self):
+        return self.sense_rules.vote_positions()
+
+    def sense_result_view(self, account_id):
+        return self.sense_rules.result_view(account_id)
+
+    def sense_ready_draw(self, player):
+        return self.sense_rules.ready_draw(player)
+
+    def _set_sense_spotted(self, vehicle, viewers, now):
+        return self.sense_rules.set_spotted(vehicle, viewers, now)
+
+    def _step_mode_rules(self, dt, now):
+        for rules in self.mode_rules:
+            rules.on_step(self, dt, now)
 
     def step(self, now, *, deadline=None):
         if getattr(self, '_input_only', False):
