@@ -81,8 +81,13 @@ def verify_dll(path: Path = client_dll.PREBUILT_DLL) -> None:
         raise ValueError(f'Missing D3D11 exports: {", ".join(missing)}')
     if sys.platform == 'win32':
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        DONT_RESOLVE_DLL_REFERENCES = 0x00000001
-        handle = kernel32.LoadLibraryExW(str(path.resolve()), None, DONT_RESOLVE_DLL_REFERENCES)
+        # 64-bit Python cannot load a 32-bit DLL as executable code (error 193),
+        # so map it as an image resource/datafile to verify Windows loader parsing.
+        LOAD_LIBRARY_AS_IMAGE_RESOURCE = 0x00000020
+        LOAD_LIBRARY_AS_DATAFILE = 0x00000002
+        handle = kernel32.LoadLibraryExW(
+            str(path.resolve()), None, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE
+        )
         if not handle:
             raise OSError(f'LoadLibraryExW failed with error {ctypes.get_last_error()}')
         kernel32.FreeLibrary(handle)
