@@ -525,9 +525,8 @@ static int use_laptop_preset(uint32_t delta) {
     typedef void *(STDCALL *GetMod)(const char *);
     typedef void *(STDCALL *GetProc)(void *, const char *);
     typedef uint32_t (STDCALL *GetEnv)(const char *, char *, uint32_t);
-    (void)delta;
-    GetMod get_mod = *(GetMod *)(0x036ef0fcu + delta);
-    GetProc get_proc = *(GetProc *)(0x036ef0f8u + delta);
+    GetMod get_mod = *(GetMod *)(SB_SYM_IAT_GET_MODULE_HANDLE + delta);
+    GetProc get_proc = *(GetProc *)(SB_SYM_IAT_GET_PROC_ADDRESS + delta);
     if (!get_mod || !get_proc) return 0;
     void *k32 = get_mod("kernel32.dll");
     if (!k32) return 0;
