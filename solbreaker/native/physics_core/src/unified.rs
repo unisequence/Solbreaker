@@ -871,7 +871,7 @@ impl UnifiedWorld {
         let Some((low, high)) = self.map_aabb else {
             return (terrain_y, terrain_n, false);
         };
-        let top_y = terrain_y.max(ref_y) + 0.75;
+        let top_y = terrain_y.max(ref_y) + self.support_reach.max(0.75);
         let bot_y = terrain_y - 0.4;
         if x < low[0] - 0.1
             || x > high[0] + 0.1
@@ -1078,9 +1078,16 @@ impl UnifiedWorld {
             }
         }
 
-        // 3. Anti-tunneling terrain floor guard
+        // 3. Anti-tunneling terrain floor guard (allows normal suspension & fall-impact
+        //    compression while preventing high-speed/upside-down CoM tunneling)
         let terrain_y = self.heightfield.height(origin.x, origin.z);
-        let min_origin_y = terrain_y - 0.55;
+        let up_y = r_mat[(1, 1)];
+        let min_origin_y = if up_y > 0.3 {
+            terrain_y - self.suspension_travel - 0.15
+        } else {
+            // Keep CoM at least 0.35 m above terrain when flipped/sideways
+            terrain_y + 0.35 - com_offset.y
+        };
         let mut changed = hit_border;
         if origin.y < min_origin_y {
             origin.y = min_origin_y;
