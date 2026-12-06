@@ -1559,6 +1559,8 @@ impl UnifiedWorld {
                 };
                 let mut wall_normal_accum = Vector3::zeros();
                 let mut had_rigid_ground_hit = false;
+                let mut scrape_normal_accum = Vector3::zeros();
+                let mut scrape_normal_imp = 0.0_f64;
 
                 let pairs: Vec<_> = self
                     .narrow_phase
@@ -1682,6 +1684,10 @@ impl UnifiedWorld {
                         }
                         if dist <= self.skin {
                             had_rigid_ground_hit = true;
+                            if !grounded && n_into_a.y > 0.45 {
+                                scrape_normal_accum += n_into_a;
+                                scrape_normal_imp += total_imp.max(0.0);
+                            }
                             let arm = pt_a - com_a;
                             let v_pt = v_a + w_a.cross(&arm);
                             let closing_speed = -v_pt.dot(&n_into_a);
@@ -1712,6 +1718,27 @@ impl UnifiedWorld {
                 if had_rigid_ground_hit && self.tanks[&eid].restore_air_damping {
                     self.tanks.get_mut(&eid).unwrap().restore_air_damping = false;
                     self.rigid_body_set[rb_handle].set_linear_damping(0.003);
+                }
+
+                // Steel-on-ground sliding and spin friction when flipped or scraping on hull/turret
+                if !grounded && scrape_normal_accum.norm_squared() > 1e-6 {
+                    let n = scrape_normal_accum.normalize();
+                    let mass = self.tanks[&eid].spec.mass.max(1.0);
+                    let mu = 0.58;
+                    let rb_mut = &mut self.rigid_body_set[rb_handle];
+                    let v = *rb_mut.linvel();
+                    let vn = v.dot(&n);
+                    let vt = v - n * vn;
+                    let vt_len = vt.norm();
+                    if vt_len > 1e-4 {
+                        let dv = (mu * self.gravity * self.integration_parameters.dt)
+                            .max(mu * scrape_normal_imp / mass)
+                            .min(vt_len);
+                        rb_mut.set_linvel(v - (vt / vt_len) * dv, true);
+                    }
+                    let w = *rb_mut.angvel();
+                    let spin_decay = (-4.5 * self.integration_parameters.dt).exp();
+                    rb_mut.set_angvel(w * spin_decay, true);
                 }
 
                 // Smooth oblique wall glance alignment (matches WoT Blitz wall slide feel!)
