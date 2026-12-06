@@ -249,8 +249,15 @@ class CollisionWorld(_CollisionDynamicsMixin):
         self.experimental_ground_impacts = (
             runtime.experimental_ground_impacts
             if experimental_ground_impacts is None else bool(experimental_ground_impacts))
-        self._native_physics_enabled = tank_collisions and (
-            collision_zone is None or isinstance(collision_zone, CircularZone))
+        self._unified_physics_enabled = (
+            type(self) is CollisionWorld
+            and runtime.physics_core == 'unified'
+            and (collision_zone is None or isinstance(collision_zone, CircularZone)))
+        self._native_physics_enabled = (
+            not self._unified_physics_enabled
+            and tank_collisions
+            and (collision_zone is None or isinstance(collision_zone, CircularZone)))
+        self._unified_physics = None
         self.cid = None
         self.closed = False
         self.closing = False
@@ -351,6 +358,40 @@ class CollisionWorld(_CollisionDynamicsMixin):
     def _build(self,assets,terrain,player_position,target_position,vehicles):
         started = time.monotonic()
         started_cpu = time.thread_time()
+        if self._unified_physics_enabled:
+            self.object_health = {k:o.health for k,o in assets.destructibles.items()}
+            self.destroyed = set()
+            self.destruction_events = []
+            self.bodies = {}
+            self.poses = {}
+            self.turret_links = {}
+            self.gun_angles = {}
+            self.motion = {}
+            self.dynamic_bodies = {}
+            self.pending_dynamics = {}
+            self.dynamic_shapes = {}
+            self.dynamic_mass_yaws = {}
+            self.dynamic_launch_angular_velocities = {}
+            self.short_flight_spins = {}
+            self._synced = {}
+            vehicles = vehicles or {200:Pose(player_position,0),201:Pose(target_position,0)}
+            if self.vehicle_assets and set(self.vehicle_assets) != set(vehicles):
+                raise ValueError('Vehicle assets must match the world entities')
+            self.primary_id = next(iter(vehicles))
+            self.target_id = next(iter(tuple(vehicles)[1:]), self.primary_id)
+            yield
+            from .unified_physics import UnifiedPhysics
+            self._unified_physics = UnifiedPhysics(self, vehicles)
+            elapsed_ms = (time.monotonic() - started) * 1000
+            elapsed_cpu_ms = (time.thread_time() - started_cpu) * 1000
+            self.build_timings['collision_ms'] = elapsed_ms
+            self.build_timings['collision_cpu_ms'] = elapsed_cpu_ms
+            self.build_timings['static_bodies'] = len(self.map_bodies) + len(self.terrain_bodies)
+            self.build_timings['physics_ms'] = 0.
+            self.build_timings['physics_cpu_ms'] = 0.
+            self.build_timings['vehicle_bodies'] = len(self.bodies)
+            yield
+            return
         self.cid = bullet.connect(bullet.DIRECT)
         bullet.setGravity(0, -self.GRAVITY, 0, physicsClientId=self.cid)
         yield
@@ -453,6 +494,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
 
     def _static_rays(self, starts, ends, *, _single=False):
         """Map/terrain/breakable rays. Vehicle armor keeps its exact model."""
+        if self._unified_physics is not None:
+            return self._unified_physics.cast_rays(starts, ends)
         if _single:
             return (bullet.rayTest(starts[0], ends[0], collisionFilterMask=_STATIC_GROUP,
                                    physicsClientId=self.cid)[0],)
@@ -484,6 +527,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return cached[1]
 
     def auto_recovery_remaining(self, entity, *, showing=False):
+        if self._unified_physics is not None:
+            return self._unified_physics.auto_recovery.get(entity)
         dynamic = self.dynamic_bodies.get(entity)
         if dynamic is None:
             return None
@@ -585,6 +630,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
 
     def _has_suspension(self, entity):
         links = self.track_links.get(entity,())
+        if self._unified_physics is not None:
+            return bool(links)
         return (bool(links) and
                 bullet.getNumJoints(self.bodies[entity],physicsClientId=self.cid) > max(links))
 
@@ -785,6 +832,16 @@ class CollisionWorld(_CollisionDynamicsMixin):
         """Remove or restore a stationary hull for contact queries."""
         if present == (entity not in self.suspended_entities):
             return
+        if self._unified_physics is not None:
+            self._unified_physics.set_presence(entity, present)
+            body = self.bodies[entity]
+            if present:
+                self.body_entities[body] = entity
+                self.suspended_entities.remove(entity)
+            else:
+                self.body_entities.pop(body, None)
+                self.suspended_entities.add(entity)
+            return
         if entity in self.dynamic_bodies or entity in self.pending_dynamics:
             raise ValueError('Changing vehicle presence requires a stationary sensor')
         if self._native_physics is not None:
@@ -826,6 +883,10 @@ class CollisionWorld(_CollisionDynamicsMixin):
             raise
 
     def _close_steps(self):
+        if self._unified_physics is not None:
+            self._unified_physics.close()
+            self._unified_physics = None
+            yield
         if self._native_physics is not None:
             self._native_physics.close()
             yield
@@ -908,6 +969,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
         self.closing = False
 
     def set_pose(self, body, pose):
+        if self._unified_physics is not None:
+            return
         bullet.resetBasePositionAndOrientation(body, pose.position,
                     quaternion(pose.yaw, pose.pitch, pose.roll), physicsClientId=self.cid)
 
@@ -916,6 +979,10 @@ class CollisionWorld(_CollisionDynamicsMixin):
         low_x, low_z, high_x, high_z = self.assets.bounds
         if not (low_x < x < high_x and low_z < z < high_z):
             return None
+        if self._unified_physics is not None:
+            ref_y = reference.position[1] if isinstance(reference, Pose) else reference
+            pose, clear = self._unified_physics.ground_pose(entity, x, z, yaw, ref_y, check_clear=True)
+            return pose if clear and self._inside(pose, entity) else None
         previous = self.poses[entity]
         pose = self.ground_pose(x, z, yaw, reference, entity=entity)
         try:
@@ -932,6 +999,13 @@ class CollisionWorld(_CollisionDynamicsMixin):
         low_x, low_z, high_x, high_z = self.assets.bounds
         positions = [(x, z) for x, z in positions if low_x < x < high_x and low_z < z < high_z]
         if not positions:
+            return None
+        if self._unified_physics is not None:
+            ref_y = reference.position[1] if isinstance(reference, Pose) else reference
+            for x, z in positions:
+                pose, clear = self._unified_physics.ground_pose(entity, x, z, yaw, ref_y, check_clear=True)
+                if clear and self._inside(pose, entity):
+                    return pose
             return None
         layout = self._support_layout(entity)
         # Keep the ray plan within the native sampler's 256-station limit.
@@ -959,6 +1033,15 @@ class CollisionWorld(_CollisionDynamicsMixin):
         """Validate the exact attitude and altitude against the live map."""
         if not self._inside(pose, entity):
             return False
+        if self._unified_physics is not None:
+            x, y, z = pose.position
+            floor = self._unified_physics.ground_pose(entity, x, z, pose.yaw, y)
+            gap = y - floor.position[1]
+            compression = self.SUSPENSION_TRAVEL if grounded else 0.
+            if gap < -compression - self.SKIN or (grounded and gap > self.SUPPORT_REACH):
+                return False
+            _, clear = self._unified_physics.ground_pose(entity, x, z, pose.yaw, y, check_clear=True)
+            return clear
         x, y, z = pose.position
         floor = self.held_pose(x, z, pose.yaw, pose.pitch, pose.roll, y, entity=entity)
         suspension = grounded and self._has_suspension(entity)
@@ -993,12 +1076,16 @@ class CollisionWorld(_CollisionDynamicsMixin):
         if self._wall_pivot_retries is not None:
             self._wall_pivot_retries.pop(entity, None)
         if state.grounded:
-            self._seed_support_memory(entity, road, state.velocity[1])
+            if self._unified_physics is None:
+                self._seed_support_memory(entity, road, state.velocity[1])
             if lean is not None:
                 self._lean_states[entity] = lean
         else:
             self._begin_fall(entity, pose)
-        self.set_pose(self.bodies[entity], pose)
+        if self._unified_physics is not None:
+            self._unified_physics.relocate(entity, pose, velocity=state.velocity, grounded=state.grounded)
+        else:
+            self.set_pose(self.bodies[entity], pose)
         self._synced[entity] = (pose, self.motion[entity])
 
     def _add_tracked_body(self, entity, pose):
@@ -1050,6 +1137,38 @@ class CollisionWorld(_CollisionDynamicsMixin):
             self.vehicle_assets.update(dict.fromkeys(self.bodies, self.assets))
         self.vehicle_assets[entity] = assets
         x, z, yaw = spawns[0]
+        if self._unified_physics is not None:
+            init_pose = Pose((x, self.terrain.height(x, z), z), yaw)
+            self.turret_links[entity] = 0 if assets.turret_node else None
+            self.track_links[entity] = frozenset(
+                i for i, (name, _) in enumerate((pair for pair in assets.tank_shapes if pair[0] != 'hull'))
+                if name.startswith('chassis_track_'))
+            self.gun_angles[entity] = (0., 0.)
+            self.poses[entity] = init_pose
+            self._road_poses[entity] = init_pose
+            self.motion[entity] = Motion()
+            self.ground_motion[entity] = GroundMotion()
+            self._unified_physics.replace_vehicle(self, entity, init_pose)
+            placed = None
+            for sx, sz, syaw in spawns:
+                candidate = self.training_placement(entity, sx, sz, syaw, stationary=True)
+                if candidate is not None and (not check_slope or (
+                        max(abs(candidate.pitch), abs(candidate.roll)) <= assets.max_slope
+                        and self.sense_spawn_clear(candidate))):
+                    self.relocate_training_body(entity, candidate)
+                    if self.primary_id == self.target_id:
+                        self.target_id = entity
+                    placed = candidate
+                    break
+            if placed is None:
+                self._unified_physics.set_presence(entity, False)
+                body = self.bodies.pop(entity, None)
+                self.body_entities.pop(body, None)
+                for table in (self.vehicle_assets, self.turret_links, self.track_links, self.poses, self.motion,
+                              self.ground_motion, self.gun_angles, self._road_poses, self._synced,
+                              self.ground_mass_properties):
+                    table.pop(entity, None)
+            return placed
         self._add_tracked_body(entity, Pose((x, self.terrain.height(x,z), z), yaw))
         placed = None
         try:
@@ -1085,6 +1204,35 @@ class CollisionWorld(_CollisionDynamicsMixin):
         pose = self.poses[entity]
         if not self.vehicle_assets:
             self.vehicle_assets.update(dict.fromkeys(self.bodies, self.assets))
+        if self._unified_physics is not None:
+            old_turret, old_tracks = self.turret_links[entity], self.track_links[entity]
+            self.vehicle_assets[entity] = assets
+            self.turret_links[entity] = 0 if assets.turret_node else None
+            self.track_links[entity] = frozenset(
+                index for index, name in enumerate(part for part, _ in assets.tank_shapes if part != 'hull')
+                if name.startswith('chassis_track_'))
+            self._unified_physics.replace_vehicle(self, entity, pose)
+            placed = None
+            for sx, sz, syaw in spawns:
+                candidate = self.training_placement(entity, sx, sz, syaw, stationary=True)
+                if candidate is not None and (not check_slope or (
+                        max(abs(candidate.pitch), abs(candidate.roll)) <= assets.max_slope
+                        and self.sense_spawn_clear(candidate))):
+                    placed = candidate
+                    break
+            if placed is None:
+                self.vehicle_assets[entity] = previous
+                self.turret_links[entity], self.track_links[entity] = old_turret, old_tracks
+                self._unified_physics.replace_vehicle(self, entity, pose)
+                self._unified_physics.relocate(entity, pose, velocity=self.motion[entity].velocity, grounded=self.motion[entity].grounded)
+                return None
+            self.gun_angles[entity] = (0., 0.)
+            self._drive_efforts.pop(entity, None)
+            self.relocate_training_body(entity, placed)
+            if all(current is not previous for current in self.vehicle_assets.values()):
+                self._mass_models.pop(id(previous), None)
+                self._terrain_probes.pop(id(previous), None)
+            return placed
         old_body, old_turret = self.bodies[entity], self.turret_links[entity]
         old_tracks = self.track_links[entity]
         self.vehicle_assets[entity] = assets
@@ -1149,7 +1297,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
     def set_turret(self, yaw, entity=None, pitch=0.):
         entity = self.primary_id if entity is None else entity
         # Without a turret link the angles still rotate the armor gun about the XML pivot.
-        if self.turret_links[entity] is not None:
+        if self._unified_physics is None and self.turret_links[entity] is not None:
             bullet.resetJointState(self.bodies[entity],self.turret_links[entity],yaw,physicsClientId=self.cid)
         self.gun_angles[entity] = (yaw,pitch)
 
@@ -1225,11 +1373,15 @@ class CollisionWorld(_CollisionDynamicsMixin):
         # authoritative for that case; casting through its triangle bodies
         # cannot contribute a map top. Reject only an entirely empty solid-map
         # broadphase, keeping the original rays and occlusion near any object.
-        nearby = (_nearby if _nearby is not None else
-                  bullet.getOverlappingObjects(low,high,physicsClientId=self.cid) or ())
-        if not any(body in self.map_bodies and body not in self.breakable_bodies
-                   for body, _ in nearby):
-            return terrain
+        if self._unified_physics is not None:
+            if not (self.map_bodies - self.breakable_bodies.keys()):
+                return terrain
+        else:
+            nearby = (_nearby if _nearby is not None else
+                      bullet.getOverlappingObjects(low,high,physicsClientId=self.cid) or ())
+            if not any(body in self.map_bodies and body not in self.breakable_bodies
+                       for body, _ in nearby):
+                return terrain
         x_values,z_values = xs.tolist(),zs.tolist()
         ray_starts = list(zip(x_values,tops.tolist(),z_values))
         ray_ends = list(zip(x_values,(terrain-.4).tolist(),z_values))
@@ -1637,6 +1789,10 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return pose.position[1] + layout.a*slope_x + layout.b*slope_z
 
     def ground_pose(self, x, z, yaw, reference=None, *, entity=None):
+        if self._unified_physics is not None:
+            eid = self.primary_id if entity is None else entity
+            ref_y = reference.position[1] if isinstance(reference, Pose) else reference
+            return self._unified_physics.ground_pose(eid, x, z, yaw, ref_y)
         return self._support_pose(x, z, yaw, reference, entity=entity)
 
     def held_pose(self, x, z, yaw, pitch, roll, reference=None, *, entity=None):
@@ -2084,7 +2240,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return (min(max(0., dx), max(min(0., dx), bx - x)),
                 min(max(0., dz), max(min(0., dz), bz - z)))
 
-    def destroy(self, key, direction, damage=None):
+    def destroy(self, key, direction, damage=None, *, _from_unified=False):
         if key in self.destroyed or key not in self.object_health:
             return False
         self.object_health[key] -= self.object_health[key] if damage is None else damage
@@ -2102,8 +2258,10 @@ class CollisionWorld(_CollisionDynamicsMixin):
                           - self.terrain.height(x,z),length)
         angle = math.pi/2-slope
         for body in self.object_bodies[key]:
-            self.map_bodies.remove(body)
-            del self.breakable_bodies[body]
+            self.map_bodies.discard(body)
+            self.breakable_bodies.pop(body, None)
+            if self._unified_physics is not None:
+                continue
             if self.collision_zone:
                 # The dedicated range can restore this mesh after fresh scene loads.
                 bullet.setCollisionFilterGroupMask(body, -1, 0, 0, physicsClientId=self.cid)
@@ -2112,6 +2270,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
             else:
                 bullet.removeBody(body,physicsClientId=self.cid)
         self.destroyed.add(key)
+        if self._unified_physics is not None and not _from_unified:
+            self._unified_physics.destroy_prop(key)
         if self._native_physics is not None:
             self._native_physics.query(operation='destroy', key=key)
         self.destruction_events.append((obj,yaw,angle))
@@ -2121,6 +2281,34 @@ class CollisionWorld(_CollisionDynamicsMixin):
         """Restore the range's parked Bullet props while every participant reloads."""
         if not self.collision_zone:
             return ()
+        if self._unified_physics is not None:
+            keys = []
+            for key, obj in self.assets.destructibles.items():
+                if self.object_health[key] >= obj.health:
+                    continue
+                low, high = obj.vertices.min(axis=0), obj.vertices.max(axis=0)
+                if not contains((low + high) * .5):
+                    continue
+                if any(
+                    low[0] - 3.5 <= p.position[0] <= high[0] + 3.5
+                    and low[2] - 3.5 <= p.position[2] <= high[2] + 3.5
+                    for e, p in self.poses.items()
+                    if e not in self.suspended_entities
+                ):
+                    return ()
+                keys.append(key)
+            for key in keys:
+                self.object_health[key] = self.assets.destructibles[key].health
+                if key not in self.destroyed:
+                    continue
+                for body in self.object_bodies[key]:
+                    self.map_bodies.add(body)
+                    self.breakable_bodies[body] = key
+                self._unified_physics.restore_prop(key)
+                self.destroyed.remove(key)
+            if keys:
+                self.destruction_events[:] = [event for event in self.destruction_events if event[0].key not in keys]
+            return tuple(keys)
         keys = []
         for key, obj in self.assets.destructibles.items():
             if self.object_health[key] >= obj.health:
@@ -2261,10 +2449,29 @@ class CollisionWorld(_CollisionDynamicsMixin):
         if dt is None:
             if planar_displacement is not None or planar_velocity is not None:
                 raise ValueError('Planar motion requires a fixed-step interval')
+            if self._unified_physics is not None:
+                step_dt = 1. / 60.
+                pose, moved = self._unified_physics.step_world(
+                    self, {entity: (distance, yaw_delta, None, None, None)}, step_dt
+                )[entity]
+                state = self.motion.setdefault(entity, Motion())
+                state.velocity, state.grounded = (0., 0., 0.), True
+                self._unified_physics.relocate(entity, pose, velocity=(0., 0., 0.), grounded=True)
+                self._synced[entity] = (pose, state)
+                return pose, moved
             pose,moved,_ = self._drive(entity, distance, yaw_delta,
                                       planar_displacement=self._border_drive(entity, distance, yaw_delta))
             state = self.motion.setdefault(entity,Motion())
             state.velocity,state.grounded = (0.,0.,0.),True
+        elif self._unified_physics is not None:
+            if not (math.isfinite(dt) and dt > 0):
+                raise ValueError('Invalid motion interval')
+            pose, moved = self._unified_physics.step_world(
+                self,
+                {entity: (distance, yaw_delta, planar_displacement, planar_velocity, track_yaw_rate)},
+                dt,
+            )[entity]
+            return pose, moved
         else:
             if not (math.isfinite(dt) and dt > 0):
                 raise ValueError('Invalid motion interval')
@@ -2738,13 +2945,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return pairs
 
     def resolve_ground_impacts(self, states):
-        """Apply one mass/inertia-based planar impulse per closing tank pair.
-
-        `states` maps entity IDs to `(world_xz_velocity, yaw_rate)` at this
-        tick. Swept movement commands take precedence, so a hull stopped at
-        contact retains its pre-impact velocity for the impulse calculation.
-        This layer never acts on map/material contacts or airborne Bullet bodies.
-        """
+        if self._unified_physics is not None:
+            return {}
         if not self.experimental_ground_impacts:
             return ()
         if set(self.ground_mass_properties) != set(self.bodies):
@@ -3765,13 +3967,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return (hit[0],float(hit[2]),tuple(hit[3])) if hit[0]>=0 else (None,1.,tuple(end))
 
     def _dynamic_rotation(self, entity):
-        """Return an active body's exact local-to-world Bullet rotation.
-
-        ``poses`` carries Euler angles for the pre-existing sensor and network
-        paths.  Those angles are deliberately continuous through a flip, but
-        an instantaneous armor ray needs the rigid body's own matrix: it must
-        never choose a different Euler representative at a singularity.
-        """
+        if self._unified_physics is not None:
+            return self._unified_physics.rotation_matrices.get(entity)
         dynamic = self.dynamic_bodies.get(entity)
         if dynamic is None:
             return None

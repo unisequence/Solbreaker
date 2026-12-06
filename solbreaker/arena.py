@@ -5203,7 +5203,44 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._observe_landing(vehicle, now)
         return moved
 
-    def _drive_vehicles(self, vehicles, dt, now):
+    def _drive_vehicles(self, vehicles, dt, now, *, piloted=()):
+        if self.world is not None and getattr(self.world, '_unified_physics', None) is not None:
+            self._last_drive_parallel = False
+            flows = []
+            requests = {}
+            results = {}
+            for v in vehicles:
+                flow = self._drive_steps(v, dt, now)
+                try:
+                    (distance, yaw_delta), options = next(flow)
+                except StopIteration as done:
+                    results[v.entity_id] = done.value
+                    continue
+                flows.append((v, flow))
+                requests[v.entity_id] = (
+                    distance,
+                    yaw_delta,
+                    options.get('planar_displacement'),
+                    options.get('planar_velocity'),
+                    options.get('track_yaw_rate'),
+                )
+            outcomes = self.world._unified_physics.step_world(
+                self.world, requests, dt, piloted=piloted
+            )
+            for v, flow in flows:
+                try:
+                    flow.send(outcomes[v.entity_id])
+                except StopIteration as done:
+                    results[v.entity_id] = done.value
+                    continue
+                raise RuntimeError('Drive yielded more than one movement request')
+            driven_ids = {v.entity_id for v, _ in flows}
+            for eid, vehicle in self.vehicles.items():
+                if eid not in driven_ids and eid in outcomes:
+                    vehicle.pose = self.world.poses[eid]
+                    vx, _, vz = self.world.motion[eid].velocity
+                    vehicle.speed = vx * math.sin(vehicle.pose.yaw) + vz * math.cos(vehicle.pose.yaw)
+            return results
         self._last_drive_parallel = False
         return {v.entity_id: self._drive(v, dt, now) for v in vehicles}
 
@@ -5418,8 +5455,23 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if attached or airborne or skidding or coasting or vehicle.entity_id in self._landing_skids:
                     # An abandoned hull must finish falling, too.
                     driving.append(vehicle)
-            drive_results = self._drive_vehicles(driving,dt,now)
-            if (self.world is not None
+            drive_results = self._drive_vehicles(driving,dt,now,piloted=piloted)
+            if self.world is not None and getattr(self.world, '_unified_physics', None) is not None:
+                if self.boss_effects is not None and self.boss_effects.blast_landings:
+                    self._recover_blast_landings()
+                for entity, recovery_start, recovery_end in self.world.dynamic_recoveries:
+                    self._landing_airborne_since.pop(entity, None)
+                    self._landing_skids.pop(entity, None)
+                    recovered_pose = self.world.poses[entity]
+                    self.emit('auto_recovered', entity, from_position=recovery_start,
+                              position=recovery_end, yaw=recovered_pose.yaw,
+                              pitch=recovered_pose.pitch, roll=recovered_pose.roll, at=now)
+                self.world.dynamic_recoveries.clear()
+                for entity, reset_pose in self.world.dynamic_orientation_resets:
+                    self.emit('orientation_rebased', entity, position=reset_pose.position,
+                              yaw=reset_pose.yaw, pitch=reset_pose.pitch, roll=reset_pose.roll, at=now)
+                self.world.dynamic_orientation_resets.clear()
+            elif (self.world is not None
                     and (getattr(self.world, 'dynamic_bodies', ())
                          or getattr(self.world, 'pending_dynamics', ()))):
                 # Experimental airborne bodies are deliberately integrated

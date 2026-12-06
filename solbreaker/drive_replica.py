@@ -166,7 +166,7 @@ def _definition(source):
 
 def build_spec(world, *, include_armor=False, compact=False):
     """Snapshot reusable geometry without serializing live native resources."""
-    if world.closed or world.closing or not world.build_ready:
+    if world.closed or world.closing or not world.build_ready or world.cid is None:
         raise ValueError('Drive replica requires a complete live collision world')
     assets_by_id, replicas = {}, {}
     terrain = copy.copy(world.terrain)

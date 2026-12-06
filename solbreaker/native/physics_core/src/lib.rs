@@ -4,6 +4,7 @@ mod ground;
 mod plugin;
 mod static_triangles;
 mod support;
+pub mod unified;
 
 use bullet_api::{Client, Contact};
 use serde_json::{json, Value};

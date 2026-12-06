@@ -814,12 +814,22 @@ class _CollisionDynamicsMixin:
         return True
 
     def flight_spin(self, entity):
+        if self._unified_physics is not None:
+            return self._unified_physics.angular_velocities.get(entity, (0., 0., 0.))
         dynamic = self.dynamic_bodies.get(entity)
         if dynamic is None:
             return (0., 0., 0.)
         return bullet.getBaseVelocity(dynamic.body, physicsClientId=self.cid)[1]
 
     def set_flight_velocity(self, entity, velocity, angular=(0., 0., 0.), *, sandbox_landing: bool | None = None):
+        if self._unified_physics is not None:
+            pose, state = self.poses[entity], self.motion[entity]
+            self._unified_physics.set_velocity(
+                entity, velocity, angular, grounded=False, sandbox_landing=sandbox_landing
+            )
+            state.velocity, state.grounded = tuple(float(v) for v in velocity), False
+            self._synced[entity] = (pose, state)
+            return True
         pose, state = self.poses[entity], self.motion[entity]
         if entity not in self.dynamic_bodies:
             # Bullet receives the requested velocity below before it can step.
@@ -848,6 +858,13 @@ class _CollisionDynamicsMixin:
         angular = self.flight_spin(entity)
         if angular_delta is not None:
             angular = tuple(current+extra for current, extra in zip(angular, angular_delta))
+        if self._unified_physics is not None:
+            self._unified_physics.set_velocity(
+                entity, velocity, angular, grounded=False, linear_damping=linear_damping
+            )
+            state.velocity, state.grounded = tuple(float(v) for v in velocity), False
+            self._synced[entity] = (self.poses[entity], state)
+            return True
         if not self.set_flight_velocity(entity, velocity, angular):
             return False
         if linear_damping is not None:
@@ -859,7 +876,11 @@ class _CollisionDynamicsMixin:
     def set_flight_spin(self, entity, angular):
         """Change the spin without changing the rigid body's linear momentum."""
         pose = self.poses[entity]
-        offset = matrix(pose.yaw, pose.pitch, pose.roll) @ self.dynamic_bodies[entity].center_of_mass
+        if self._unified_physics is not None:
+            com = self.ground_mass_properties[entity].center_of_mass
+        else:
+            com = self.dynamic_bodies[entity].center_of_mass
+        offset = matrix(pose.yaw, pose.pitch, pose.roll) @ com
         spin_delta = tuple(old - new for old, new in zip(self.flight_spin(entity), angular))
         origin_velocity = self._center_velocity(self.motion[entity].velocity, spin_delta, offset)
         return self.set_flight_velocity(entity, origin_velocity, angular)
@@ -868,7 +889,7 @@ class _CollisionDynamicsMixin:
         state = self.motion[entity]
         if state.grounded:
             return False
-        if entity in self.dynamic_bodies:
+        if self._unified_physics is not None or entity in self.dynamic_bodies:
             return self.add_flight_velocity(entity, delta, angular_delta=angular_delta)
         # Keep swept flight and its stored spin until the usual dynamic handoff.
         state.velocity = tuple(current + extra for current, extra in zip(state.velocity, delta))
@@ -975,13 +996,17 @@ class _CollisionDynamicsMixin:
             velocity = tuple(v*max_speed/length for v in velocity)
         ahead = Pose(tuple(p+v*dt for p, v in zip(pose.position, velocity)),
                      pose.yaw, pose.pitch, pose.roll)
-        try:
-            if (not self._inside(pose, entity) or not self._inside(ahead, entity)
-                    or self._contacts(pose, entity, suspension=state.grounded)
-                    or self._contacts(ahead, entity, suspension=slides)):
+        if self._unified_physics is not None:
+            if not self._inside(pose, entity) or not self._inside(ahead, entity):
                 return False
-        finally:
-            self.set_pose(self.bodies[entity], pose)
+        else:
+            try:
+                if (not self._inside(pose, entity) or not self._inside(ahead, entity)
+                        or self._contacts(pose, entity, suspension=state.grounded)
+                        or self._contacts(ahead, entity, suspension=slides)):
+                    return False
+            finally:
+                self.set_pose(self.bodies[entity], pose)
         if slides:
             return self.add_ground_velocity(entity, velocity[0]-current[0], velocity[2]-current[2])
         angular = self.flight_spin(entity)
@@ -1010,15 +1035,11 @@ class _CollisionDynamicsMixin:
             self.destroy(key, direction)
 
     def dynamic_commit(self, dt, *, piloted=()):
-        """Advance live bodies and then start newly released hulls.
-
-        Arena calls this exactly once after it has queued every vehicle's
-        controls. Bodies that were already dynamic receive the full fixed
-        interval. Newly released hulls are activated only after that step, so
-        a swept kinematic portion of this tick cannot be integrated twice.
-        """
         if not (math.isfinite(dt) and dt > 0):
             raise ValueError('Invalid dynamic motion interval')
+        if self._unified_physics is not None:
+            outcomes = self._unified_physics.step_world(self, {}, dt, piloted=piloted)
+            return any(moved for _, moved in outcomes.values())
         moved = False
         previous_contacts = {}
         if self.dynamic_bodies:

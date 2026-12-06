@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 libloading = "0.8"
 serde_json = "1"
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+rapier3d-f64 = { version = "0.22", default-features = false, features = ["dim3", "f64"] }
 tfs_sim_core = { path = "../sim_core" }
 
 [profile.release]
