@@ -120,8 +120,6 @@ def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
     baseline = dict(snapshot)
     deltas = []
     if defer_extras:
-        if 'unlocks' in baseline:
-            deltas.append({'unlocks': baseline.pop('unlocks')})
         stats = baseline.get('stats')
         if isinstance(stats, dict):
             kept_stats = dict(stats)
@@ -134,7 +132,7 @@ def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
         return baseline, tuple(deltas)
     inventory = dict(source)
     baseline['inventory'] = inventory
-    extra_fields = ('settings', 'shellsLayout', 'camos', 'eqs', 'prov')
+    extra_fields = ('settings', 'shellsLayout', 'eqs', 'prov')
     for kind, fields in source.items():
         if not isinstance(fields, dict):
             continue

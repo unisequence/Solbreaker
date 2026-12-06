@@ -393,7 +393,7 @@ impl UnifiedWorld {
                     };
                     let d_omega_y = (target_yaw_rate - omega_up) * traction_scale;
                     let i_yy = inertia_diag.y;
-                    let max_d_omega = 64.0 * traction_scale * h;
+                    let max_d_omega = 18.0 * traction_scale * h;
                     track_torque_impulse += up * (i_yy * d_omega_y.clamp(-max_d_omega, max_d_omega));
 
                     // Inertial pitch (squat/dive) & roll lean torque matched to Blitz feel.
@@ -722,6 +722,18 @@ impl UnifiedWorld {
                                 rb_mut.set_angvel(w, true);
                             }
                         }
+                    }
+                }
+
+                // Cap grounded yaw spin rate so close-quarters tank-to-tank contact resolution
+                // cannot whip a hull around at unrealistic speed when turning in place.
+                if grounded {
+                    let req_yaw = cmd_map.get(&eid).map_or(0.0, |c| c.yaw_rate_cmd);
+                    let yaw_cap = (req_yaw.abs() * 1.35 + 0.55).max(2.1);
+                    let rb_mut = &mut self.rigid_body_set[rb_handle];
+                    let w = *rb_mut.angvel();
+                    if w.y.abs() > yaw_cap {
+                        rb_mut.set_angvel(Vector3::new(w.x, w.y.clamp(-yaw_cap, yaw_cap), w.z), true);
                     }
                 }
 
