@@ -1394,10 +1394,17 @@ impl UnifiedWorld {
 
                     // Project desired XZ velocity onto the 3D road tangent plane
                     let vy_des = -(road_n.x * vx_des + road_n.z * vz_des) / road_n.y.max(0.25);
-                    let mut v_des = Vector3::new(vx_des, vy_des, vz_des);
+                    let v_des = Vector3::new(vx_des, vy_des, vz_des);
 
-                    // Reject uphill climbing on faces steeper than `max_slope`
-                    let mut steep_reject = false;
+                    // Current tangential velocity of CoM on the road plane (free of pitch/roll pendulum swing!)
+                    let v_curr_tan = v_com - road_n * v_com.dot(&road_n);
+                    let has_drive = (cmd.flags & CMD_HAS_DRIVE) != 0;
+
+                    // On cliffs steeper than `cliff_angle` (>38 deg), tracks lose uphill traction
+                    // instead of hitting an artificial brake wall: standstill/slow crawls slide back
+                    // under real `g * sin(slope)`, while high-speed run-ups carry up on momentum.
+                    let mut steep_downhill: Option<Vector3<f64>> = None;
+                    let mut steep_spinout = false;
                     if !walkable {
                         let horiz_n = Vector3::new(road_n.x, 0.0, road_n.z);
                         let hn_len = horiz_n.norm();
@@ -1405,20 +1412,16 @@ impl UnifiedWorld {
                             let downhill_dir = (horiz_n / hn_len
                                 - road_n * ((horiz_n / hn_len).dot(&road_n)))
                             .normalize();
-                            let uphill_speed = -v_des.dot(&downhill_dir);
-                            if uphill_speed > 0.0 {
-                                v_des += downhill_dir * uphill_speed;
+                            steep_downhill = Some(downhill_dir);
+                            if v_des.dot(&downhill_dir) < -0.05
+                                || v_curr_tan.dot(&downhill_dir) < -0.05
+                            {
+                                steep_spinout = true;
                                 self.tanks.get_mut(&eid).unwrap().last_contact_kind = 3;
-                            }
-                            if -v_com.dot(&downhill_dir) > 0.0 {
-                                steep_reject = true;
                             }
                         }
                     }
 
-                    // Current tangential velocity of CoM on the road plane (free of pitch/roll pendulum swing!)
-                    let v_curr_tan = v_com - road_n * v_com.dot(&road_n);
-                    let has_drive = (cmd.flags & CMD_HAS_DRIVE) != 0;
                     let dv = v_des - v_curr_tan;
 
                     // Decompose velocity correction into longitudinal (along hull fwd on road) and lateral
@@ -1433,8 +1436,8 @@ impl UnifiedWorld {
                     let instant_brake = (cmd.flags & CMD_INSTANT_BRAKE) != 0;
                     let max_dv_long = if instant_brake {
                         100.0
-                    } else if steep_reject {
-                        28.0 * traction_scale * h
+                    } else if steep_spinout {
+                        0.0
                     } else if has_drive {
                         (cmd.max_long_accel.max(6.0)) * traction_scale * h
                     } else {
@@ -1443,13 +1446,21 @@ impl UnifiedWorld {
                     let max_dv_lat = if instant_brake {
                         100.0
                     } else {
-                        (cmd.grip_accel.max(17.658) * 1.65) * traction_scale * h
+                        let lat_mult = if walkable { 1.65 } else { 0.75 };
+                        (cmd.grip_accel.max(17.658) * lat_mult) * traction_scale * h
                     };
 
                     let applied_long = dv_long.clamp(-max_dv_long, max_dv_long);
                     let applied_lat = dv_lat.clamp(-max_dv_lat, max_dv_lat);
 
                     let mut dv_applied = fwd_road * applied_long + right_road * applied_lat;
+
+                    if let Some(downhill_dir) = steep_downhill {
+                        let up_push = -dv_applied.dot(&downhill_dir);
+                        if up_push > 0.0 {
+                            dv_applied += downhill_dir * up_push;
+                        }
+                    }
 
                     // Cancel Rapier's tangential slope gravity on walkable slopes (`Arena` already accounted
                     // for `g * sin(pitch) * cos(pitch)` in `v_des`, and parked tanks hold on hills!)
