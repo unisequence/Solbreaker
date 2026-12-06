@@ -1377,7 +1377,10 @@ impl UnifiedWorld {
 
                 if now_grounded {
                     let traction_scale = (contact_weight / 0.60).clamp(0.35, 1.0);
-                    let walkable = road_n.y >= max_slope.cos();
+                    // `assets.max_slope` (~25 deg on heavy tanks) is Blitz's grip-reduction angle
+                    // already applied in `Arena`; hard cliff rejection only kicks in on true >38 deg cliffs.
+                    let cliff_angle = max_slope.max(38.0_f64.to_radians());
+                    let walkable = road_n.y >= cliff_angle.cos();
 
                     // Gravity component tangent to the road plane:
                     let g_normal = road_n * gravity_vec.dot(&road_n);
@@ -1415,16 +1418,7 @@ impl UnifiedWorld {
 
                     // Current tangential velocity of CoM on the road plane (free of pitch/roll pendulum swing!)
                     let v_curr_tan = v_com - road_n * v_com.dot(&road_n);
-                    // Conserve 3D speed ceiling when entering an uphill grade so ramp toes never inject kinetic energy
                     let has_drive = (cmd.flags & CMD_HAS_DRIVE) != 0;
-                    if has_drive && v_des.y > 0.05 {
-                        let cmd_horiz = cmd.vx_cmd.hypot(cmd.vz_cmd);
-                        let v_des_norm = v_des.norm();
-                        let allow = v_com.norm().max(cmd_horiz);
-                        if v_des_norm > allow && v_des_norm > 1e-6 {
-                            v_des *= allow / v_des_norm;
-                        }
-                    }
                     let dv = v_des - v_curr_tan;
 
                     // Decompose velocity correction into longitudinal (along hull fwd on road) and lateral
