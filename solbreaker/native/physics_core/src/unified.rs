@@ -1318,16 +1318,24 @@ impl UnifiedWorld {
 
                 // Update road reference pose
                 if contact_weight > 0.15 {
-                    let slope_x = -road_n.x / road_n.y.max(0.1);
-                    let slope_z = -road_n.z / road_n.y.max(0.1);
-                    let r_pitch = (-slope_z).atan();
-                    let r_roll = (slope_x / (1.0 + slope_z * slope_z).sqrt()).atan();
+                    let yaw_cur = self.tanks[&eid].pose.yaw;
+                    let fwd_raw = Vector3::new(yaw_cur.sin(), 0.0, yaw_cur.cos());
+                    let fwd_proj = fwd_raw - road_n * fwd_raw.dot(&road_n);
+                    let (r_pitch, r_roll) = if fwd_proj.norm_squared() > 1e-8 {
+                        let fwd_r = fwd_proj.normalize();
+                        let right_r = road_n.cross(&fwd_r).normalize();
+                        let rot_r = Matrix3::from_columns(&[right_r, road_n, fwd_r]);
+                        let p_r = pose_from_matrix(Vector3::zeros(), &rot_r, None);
+                        (p_r.pitch, p_r.roll)
+                    } else {
+                        (0.0, 0.0)
+                    };
                     let road_y = road_y_accum / contact_weight;
                     self.tanks.get_mut(&eid).unwrap().road = Pose {
                         x: origin.x,
                         y: road_y,
                         z: origin.z,
-                        yaw: self.tanks[&eid].pose.yaw,
+                        yaw: yaw_cur,
                         pitch: r_pitch,
                         roll: r_roll,
                     };
@@ -1992,10 +2000,17 @@ impl UnifiedWorld {
         } else {
             Vector3::new(0.0, 1.0, 0.0)
         };
-        let slope_x = -n.x / n.y.max(0.1);
-        let slope_z = -n.z / n.y.max(0.1);
-        let pitch = (-slope_z).atan();
-        let roll = (slope_x / (1.0 + slope_z * slope_z).sqrt()).atan();
+        let fwd_raw = Vector3::new(sy, 0.0, cy);
+        let fwd_proj = fwd_raw - n * fwd_raw.dot(&n);
+        let (pitch, roll) = if fwd_proj.norm_squared() > 1e-8 {
+            let fwd = fwd_proj.normalize();
+            let right = n.cross(&fwd).normalize();
+            let rot = Matrix3::from_columns(&[right, n, fwd]);
+            let p = pose_from_matrix(Vector3::zeros(), &rot, None);
+            (p.pitch, p.roll)
+        } else {
+            (0.0, 0.0)
+        };
         let y = if w_sum > 0.0 {
             (y_sum / w_sum).max(max_floor)
         } else {
