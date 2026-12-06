@@ -302,7 +302,7 @@ class GameArenaHandler:
             if reply:
                 chat_reply = AddressedPayload(
                     command.account_id,
-                    chat_action(TEXT_ACTION, PUSH, 0, channel, 'Solbreaker', reply),
+                    chat_action(TEXT_ACTION, PUSH, command.account_id, channel, 'Solbreaker', reply),
                 )
             else:
                 chat_reply = None

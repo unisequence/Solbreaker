@@ -155,7 +155,7 @@ class BattleChat:
             return
         reply = chat_commands.execute(arena, client.account_id, text)
         if reply and addr is not None:
-            payload = chat_action(TEXT_ACTION, PUSH, 0, channel, 'Solbreaker', reply)
+            payload = chat_action(TEXT_ACTION, PUSH, client.account_id, channel, 'Solbreaker', reply)
             try:
                 self.endpoint.send(addr, client, payload)
             except OSError as exc:
