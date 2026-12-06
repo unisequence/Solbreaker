@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.5.5
+
+- Removed the legacy on-disk executable patcher (`client_sandbox.py`,
+  `client_sandbox_history.py`, `.S` adapters, and old upgrade chains). Clients
+  now always run from unmodified stock `wotblitz.exe` 11.21 plus `d3d11.dll`.
+  Existing 0.4.x patched labs automatically revert their executable in-place via
+  `stock_unpatch.bin` (with SHA-256 verification), or can fetch only stock
+  `wotblitz.exe` (~74 MB) via `restore-stock-exe` using DepotDownloader QR.
+- Made the DX11 post-processing shader pack (ACES, Bloom, SSAO) opt-in and
+  disabled by default (`SOLBREAKER_DX11_SHADERS=1` / checkbox in launcher
+  Settings), keeping critical `d3d11.dll` hooks isolated from DX11/DXGI.
+- Upgraded the sandbox control wire protocol to v2 (`TFS-SBX2\0`) with disjoint
+  held-state bits and `u8` command opcodes, eliminating the `ITEM_TRIGGER` /
+  `TARGET_AI` collision.
+- Added battle chat slash commands (`/help`, `/god`, `/heal`, `/tank`, `/ai`,
+  `/border`, `/timestop`, `/stats`) for sandbox/editor sessions and hashed
+  secret codes with RU/EN layout normalization.
+- Added a **Laptop (no Numpad)** sandbox keybinding preset in launcher Settings
+  and moved game addresses in `sandbox_client.c` into `client_dll/symbols.h`.
+- Removed the legacy `SOLBREAKER_NATIVE_PHYSICS=0` flag and dead `drive_workers`
+  plumbing, consolidated all `SOLBREAKER_*` flags into `runtime_config.py`, and
+  migrated Sense Leakage from an `Arena` mixin into `ModeRules`.
+- Added `tools/smoke_client_dll.py` to the Windows release workflow before tag
+  publication.
+
+### Русский
+
+- Удалён старый дисковый патчер `wotblitz.exe` (`client_sandbox.py`,
+  `client_sandbox_history.py`, `.S`-адаптеры и цепочки апгрейда). Клиент всегда
+  работает от стокового `wotblitz.exe` 11.21 + `d3d11.dll`. Старые 0.4.x-лабы
+  автоматически откатывают `wotblitz.exe` на месте по таблице
+  `stock_unpatch.bin` (со сверкой SHA-256); при несовпадении доступна докачка
+  одного `wotblitz.exe` (~74 МБ) через `restore-stock-exe` по QR в Steam.
+- DX11-шейдеры (ACES, Bloom, SSAO) выключены по умолчанию и включаются галкой в
+  настройках лаунчера (`SOLBREAKER_DX11_SHADERS=1`), чтобы критичный прокси не
+  трогал DX11/DXGI без запроса.
+- Протокол управления песочницы переведён на v2 (`TFS-SBX2\0`): удерживаемые
+  флаги и разовые опкоды разделены, устранена коллизия `ITEM_TRIGGER` и
+  `TARGET_AI`.
+- Добавлены чат-команды в бою (`/help`, `/god`, `/heal`, `/tank`, `/ai`,
+  `/border`, `/timestop`, `/stats`) для песочницы и владельцев комнат, а также
+  секретные коды по хэшу с поддержкой русской и английской раскладок.
+- В настройках лаунчера добавлен выбор раскладки песочницы **«Ноутбук (без
+  Numpad)»**, голые адреса из `sandbox_client.c` вынесены в `symbols.h`.
+- Убраны `SOLBREAKER_NATIVE_PHYSICS=0` и мёртвый `drive_workers`, все флаги
+  `SOLBREAKER_*` переведены на `runtime_config.py`, Sense Leakage вынесен из
+  миксина `Arena` в `ModeRules`.
+- В релизный Windows-воркфлоу добавлена smoke-проверка `d3d11.dll` до публикации
+  тега.
+
 ## 0.5.4
 
 - Fixed a client crash (`0xC0000005`) when opening **Battle Settings** from the
