@@ -105,7 +105,11 @@ def _frame(branch):
     return_motion = None
     if branch.ended and not branch.ledger.aborted:
         world, entity = branch.world, branch.entity
-        spin = world.flight_spin(entity) if entity in world.dynamic_bodies else None
+        spin = (
+            world.flight_spin(entity)
+            if (entity in world.dynamic_bodies or (world._unified_physics is not None and not world.motion[entity].grounded))
+            else None
+        )
         return_motion = ReturnMotion(world.motion[entity], world._road_poses[entity],
                                      world._lean_states.get(entity), spin, branch.ground_motion)
     original_uses = {slot.spec.ident: slot.uses for slot in branch.snapshot.consumables}

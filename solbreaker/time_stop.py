@@ -201,7 +201,9 @@ class DriveSnapshot:
                    support, world._carrying_supported.get(entity, True),
                    speed, power, rotation, (vehicle.forward_speed_bias, vehicle.reverse_speed_bias),
                    any(track.broken for track in vehicle.tracks.values()), bool(engine and engine.destroyed),
-                   world.flight_spin(entity) if entity in world.dynamic_bodies else None,
+                   world.flight_spin(entity)
+                   if (entity in world.dynamic_bodies or (world._unified_physics is not None and not world.motion[entity].grounded))
+                   else None,
                    stat_percent(vehicle, STAT_BRAKE), stat_bonus(vehicle, STAT_REVERSE),
                    stat_bonus(vehicle, STAT_GRIP, maximum=3.))
 
@@ -828,6 +830,8 @@ class TimelineSimulation:
                 self.world.poses[entity] = tank.body.pose
                 self.world.set_pose(self.world.bodies[entity], tank.body.pose)
                 self.world.set_turret(tank.body.turret, entity, tank.body.pitch)
+                if self.world._unified_physics is not None:
+                    self.world._unified_physics.set_frozen(entity, entity != self.entity)
             for key in sorted(snapshot.destroyed):
                 self.world.destroy(key, (0., 0.))
             self.world.object_health.update(snapshot.object_health)

@@ -824,11 +824,14 @@ class _CollisionDynamicsMixin:
     def set_flight_velocity(self, entity, velocity, angular=(0., 0., 0.), *, sandbox_landing: bool | None = None):
         if self._unified_physics is not None:
             pose, state = self.poses[entity], self.motion[entity]
+            if not self._unified_physics.pose_clear(entity, pose):
+                return False
             self._unified_physics.set_velocity(
                 entity, velocity, angular, grounded=False, sandbox_landing=sandbox_landing
             )
             state.velocity, state.grounded = tuple(float(v) for v in velocity), False
             self._synced[entity] = (pose, state)
+            self._unified_physics._synced_kinematics[entity] = (pose, state.velocity, False)
             return True
         pose, state = self.poses[entity], self.motion[entity]
         if entity not in self.dynamic_bodies:
@@ -859,11 +862,15 @@ class _CollisionDynamicsMixin:
         if angular_delta is not None:
             angular = tuple(current+extra for current, extra in zip(angular, angular_delta))
         if self._unified_physics is not None:
+            pose = self.poses[entity]
+            if not self._unified_physics.pose_clear(entity, pose):
+                return False
             self._unified_physics.set_velocity(
                 entity, velocity, angular, grounded=False, linear_damping=linear_damping
             )
             state.velocity, state.grounded = tuple(float(v) for v in velocity), False
-            self._synced[entity] = (self.poses[entity], state)
+            self._synced[entity] = (pose, state)
+            self._unified_physics._synced_kinematics[entity] = (pose, state.velocity, False)
             return True
         if not self.set_flight_velocity(entity, velocity, angular):
             return False
@@ -997,7 +1004,12 @@ class _CollisionDynamicsMixin:
         ahead = Pose(tuple(p+v*dt for p, v in zip(pose.position, velocity)),
                      pose.yaw, pose.pitch, pose.roll)
         if self._unified_physics is not None:
-            if not self._inside(pose, entity) or not self._inside(ahead, entity):
+            if (
+                not self._inside(pose, entity)
+                or not self._inside(ahead, entity)
+                or not self._unified_physics.pose_clear(entity, pose)
+                or not self._unified_physics.pose_clear(entity, ahead)
+            ):
                 return False
         else:
             try:

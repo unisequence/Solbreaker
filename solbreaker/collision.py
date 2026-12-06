@@ -970,6 +970,14 @@ class CollisionWorld(_CollisionDynamicsMixin):
 
     def set_pose(self, body, pose):
         if self._unified_physics is not None:
+            entity = self.body_entities.get(body)
+            if entity is not None:
+                st = self.motion.get(entity)
+                vel = st.velocity if st is not None else (0.0, 0.0, 0.0)
+                ang = self._unified_physics.angular_velocities.get(entity, (0.0, 0.0, 0.0))
+                grounded = st.grounded if st is not None else True
+                self._unified_physics.relocate(entity, pose, velocity=vel, angular=ang, grounded=grounded)
+                self._unified_physics._synced_kinematics[entity] = (pose, tuple(vel), bool(grounded))
             return
         bullet.resetBasePositionAndOrientation(body, pose.position,
                     quaternion(pose.yaw, pose.pitch, pose.roll), physicsClientId=self.cid)
@@ -1040,8 +1048,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
             compression = self.SUSPENSION_TRAVEL if grounded else 0.
             if gap < -compression - self.SKIN or (grounded and gap > self.SUPPORT_REACH):
                 return False
-            _, clear = self._unified_physics.ground_pose(entity, x, z, pose.yaw, y, check_clear=True)
-            return clear
+            return self._unified_physics.pose_clear(entity, pose)
         x, y, z = pose.position
         floor = self.held_pose(x, z, pose.yaw, pose.pitch, pose.roll, y, entity=entity)
         suspension = grounded and self._has_suspension(entity)
@@ -1806,6 +1813,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
 
     def _contacts(self, pose, entity=None, *, suspension=False, pair_queries=None, landing_probe=False):
         entity = self.primary_id if entity is None else entity
+        if self._unified_physics is not None:
+            return [(0, 0, bid) for bid in self._unified_physics.pose_contacts(entity, pose)]
         player = self.bodies[entity]
         self.set_pose(player, pose)
         if _contact_queries is not None:
@@ -2902,6 +2911,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
         """Collect one measured closest point for each nearby grounded pair."""
         if not getattr(self, 'tank_collisions', True):
             return {}
+        if self._unified_physics is not None:
+            return dict(self.ground_contacts)
         distance = self.GROUND_CONTACT_GAP
         pairs = dict(self.ground_contacts)
         for entity in sorted(self.body_entities.values()):

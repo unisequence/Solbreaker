@@ -166,7 +166,8 @@ def _definition(source):
 
 def build_spec(world, *, include_armor=False, compact=False):
     """Snapshot reusable geometry without serializing live native resources."""
-    if world.closed or world.closing or not world.build_ready or world.cid is None:
+    unified = getattr(world, '_unified_physics', None) is not None
+    if world.closed or world.closing or not world.build_ready or (world.cid is None and not unified):
         raise ValueError('Drive replica requires a complete live collision world')
     assets_by_id, replicas = {}, {}
     terrain = copy.copy(world.terrain)
@@ -176,6 +177,45 @@ def build_spec(world, *, include_armor=False, compact=False):
         terrain.heights = array('H', world.terrain.heights)
     else:
         terrain = copy.deepcopy(terrain)
+    if unified:
+        for source in [world.assets, *(world.assets_for(entity) for entity in world.poses)]:
+            if id(source) in assets_by_id:
+                continue
+            proxies = getattr(source, 'contact_proxies', None)
+            assets_by_id[id(source)] = ReplicaAssets(
+                source.vertices,
+                source.triangles,
+                dict(source.destructibles),
+                tuple(source.tank_shapes),
+                source.turret_node,
+                tuple(source.hull_center),
+                tuple(source.support),
+                source.max_slope,
+                source.forward_speed,
+                source.reverse_speed,
+                source.rotation_speed,
+                source.definition if include_armor else _definition(source.definition),
+                tuple(source.bounds),
+                PreparedMeshes({}, {}),
+                (),
+                proxies,
+                armor=getattr(source, 'armor', None) if include_armor else None,
+                static_paths=None,
+            )
+        for entity in world.poses:
+            replicas[entity] = assets_by_id[id(world.assets_for(entity))]
+        return ReplicaSpec(
+            terrain,
+            assets_by_id[id(world.assets)],
+            replicas,
+            dict(world.poses),
+            dict(world.gun_angles),
+            frozenset(world.destroyed),
+            (),
+            bool(world.experimental_ground_impacts),
+            bool(world.trace_dynamic_contacts),
+            world.GRAVITY,
+        )
     primary = world.assets
     prepared = None
     if compact:

@@ -124,6 +124,7 @@ struct TankBody {
     rb_handle: RigidBodyHandle,
     col_handle: ColliderHandle,
     present: bool,
+    frozen: bool,
     in_zone: bool,
     grounded: bool,
     sandbox_landing: bool,
@@ -827,6 +828,7 @@ impl UnifiedWorld {
                 rb_handle,
                 col_handle,
                 present: true,
+                frozen: false,
                 in_zone,
                 grounded,
                 sandbox_landing: false,
@@ -970,7 +972,7 @@ impl UnifiedWorld {
         let Some(tank) = self.tanks.get(&entity) else {
             return false;
         };
-        if !tank.present {
+        if !tank.present || tank.frozen {
             return false;
         }
         let bounds = self.movement_bounds(tank);
@@ -1134,7 +1136,7 @@ impl UnifiedWorld {
                 for eid in entity_ids {
                     let pos = {
                         let t = &self.tanks[&eid];
-                        if !t.present {
+                        if !t.present || t.frozen {
                             continue;
                         }
                         self.rigid_body_set[t.rb_handle].position().translation.vector
@@ -1158,7 +1160,7 @@ impl UnifiedWorld {
                 let (present, rb_handle, spec_mass, local_com, inertia_diag, max_slope, var_a, var_b, was_grounded) = {
                     let t = &self.tanks[&eid];
                     (
-                        t.present,
+                        t.present && !t.frozen,
                         t.rb_handle,
                         t.spec.mass,
                         t.spec.local_com,
@@ -1510,7 +1512,7 @@ impl UnifiedWorld {
             for &eid in &entity_ids {
                 let (present, col_handle, rb_handle, grounded) = {
                     let t = &self.tanks[&eid];
-                    (t.present, t.col_handle, t.rb_handle, t.grounded)
+                    (t.present && !t.frozen, t.col_handle, t.rb_handle, t.grounded)
                 };
                 if !present {
                     continue;
@@ -1804,6 +1806,29 @@ impl UnifiedWorld {
             || !self.ram_records.is_empty();
 
         for eid in entity_ids {
+            if !self.tanks[&eid].present || self.tanks[&eid].frozen {
+                let t = &self.tanks[&eid];
+                let rot_mat = *quat_from_pose(t.pose).to_rotation_matrix().matrix();
+                let mut out_flags = 0;
+                if t.grounded {
+                    out_flags |= OUT_GROUNDED;
+                }
+                results.push(UnifiedStepResult {
+                    entity: eid,
+                    flags: out_flags,
+                    contact_kind: 0,
+                    event_flags: if has_any_events { 1 } else { 0 },
+                    pose: t.pose,
+                    road: t.road,
+                    velocity: [0.0; 3],
+                    angular_velocity: [0.0; 3],
+                    rotation_row0: [rot_mat[(0, 0)], rot_mat[(0, 1)], rot_mat[(0, 2)]],
+                    rotation_row1: [rot_mat[(1, 0)], rot_mat[(1, 1)], rot_mat[(1, 2)]],
+                    rotation_row2: [rot_mat[(2, 0)], rot_mat[(2, 1)], rot_mat[(2, 2)]],
+                    auto_recovery_remaining: -1.0,
+                });
+                continue;
+            }
             let piloted = cmd_map
                 .get(&eid)
                 .is_some_and(|c| (c.flags & CMD_PILOTED_FLIGHT) != 0);
@@ -2059,6 +2084,9 @@ impl UnifiedWorld {
         rb.set_linvel(v_com, true);
         rb.set_angvel(w, true);
         rb.set_linear_damping(0.003);
+        if let Some(col) = self.collider_set.get_mut(tank.col_handle) {
+            col.set_position(iso);
+        }
 
         tank.pose = pose;
         tank.road = pose;
@@ -2219,6 +2247,73 @@ impl UnifiedWorld {
                     "pose": [p.x, p.y, p.z, p.yaw, p.pitch, p.roll],
                     "clear": clear
                 }))
+            }
+            "pose_clear" => {
+                let entity = req["entity"].as_u64().ok_or("Missing entity")? as u32;
+                let p = vector::<6>(&req["pose"])?;
+                let pose = Pose {
+                    x: p[0],
+                    y: p[1],
+                    z: p[2],
+                    yaw: p[3],
+                    pitch: p[4],
+                    roll: p[5],
+                };
+                let tank = &self.tanks[&entity];
+                let bounds = self.movement_bounds(tank);
+                let margin = self.skin + 0.05;
+                let mut hits: Vec<i32> = Vec::new();
+                if pose.x < bounds[0] + margin
+                    || pose.x > bounds[2] - margin
+                    || pose.z < bounds[1] + margin
+                    || pose.z > bounds[3] - margin
+                {
+                    hits.push(-2);
+                }
+                let iso = isometry_from_pose(pose);
+                let pred = |handle: ColliderHandle, collider: &Collider| {
+                    collider.is_enabled()
+                        && handle != tank.col_handle
+                        && (self.solid_map_colliders.contains(&handle)
+                            || (self.tank_collisions && self.collider_to_entity.contains_key(&handle)))
+                };
+                let filter = QueryFilter::default().predicate(&pred);
+                self.query_pipeline.intersections_with_shape(
+                    &self.rigid_body_set,
+                    &self.collider_set,
+                    &iso,
+                    tank.spec.compound_shape.as_ref(),
+                    filter,
+                    |handle| {
+                        let bid = self.collider_to_body_id.get(&handle).copied().unwrap_or(-1);
+                        if !hits.contains(&bid) {
+                            hits.push(bid);
+                        }
+                        true
+                    },
+                );
+                Ok(json!(hits))
+            }
+            "set_frozen" => {
+                let entity = req["entity"].as_u64().ok_or("Missing entity")? as u32;
+                let frozen = req["frozen"].as_bool().ok_or("Missing frozen")?;
+                let tank = self.tanks.get_mut(&entity).ok_or("Unknown entity")?;
+                tank.frozen = frozen;
+                let rb = &mut self.rigid_body_set[tank.rb_handle];
+                rb.set_body_type(
+                    if frozen {
+                        RigidBodyType::Fixed
+                    } else {
+                        RigidBodyType::Dynamic
+                    },
+                    true,
+                );
+                if frozen {
+                    rb.set_linvel(Vector3::zeros(), true);
+                    rb.set_angvel(Vector3::zeros(), true);
+                }
+                self.refresh_queries();
+                Ok(Value::Null)
             }
             "drain_events" => {
                 let destroyed: Vec<_> = self

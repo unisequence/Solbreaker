@@ -407,6 +407,20 @@ class UnifiedPhysics:
         pose = Pose((vals[0], vals[1], vals[2]), vals[3], vals[4], vals[5])
         return (pose, bool(res['clear'])) if check_clear else pose
 
+    def pose_contacts(self, entity: int, pose) -> list[int]:
+        res = self.command(
+            operation='pose_clear',
+            entity=int(entity),
+            pose=[*pose.position, pose.yaw, pose.pitch, pose.roll],
+        )
+        return [int(bid) for bid in res]
+
+    def pose_clear(self, entity: int, pose) -> bool:
+        return not self.pose_contacts(entity, pose)
+
+    def set_frozen(self, entity: int, frozen: bool):
+        self.command(operation='set_frozen', entity=int(entity), frozen=bool(frozen))
+
     def relocate(self, entity: int, pose, *, velocity=(0.0, 0.0, 0.0), angular=(0.0, 0.0, 0.0), grounded: bool = True):
         self.command(
             operation='relocate',
