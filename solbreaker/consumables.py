@@ -160,7 +160,7 @@ GRAVITY_JUMP_SPEC = ConsumableSpec('gravityJump', 44, (44 << 8) | 0xfb, 0., 20.)
 
 def gravity_jump(world, entity, speed, yaw, mass, *, protect_landing=False):
     """Apply the same Thruster impulse in the battle and in its time branch."""
-    scale = 3. * max(.65, min(1.4, math.sqrt(25000. / mass)))
+    scale = 2.25 * max(.65, min(1.4, math.sqrt(25000. / mass)))
     lift = (5.8 + min(1.7, abs(speed) * .085)) * scale
     forward = (5.0 + min(6., abs(speed) * .25)) * scale
     delta = forward * math.sin(yaw), lift, forward * math.cos(yaw)

@@ -608,7 +608,7 @@ class SandboxTests(TestCase):
         vehicle.consumables = (ConsumableState(GRAVITY_JUMP_SPEC),)
         arena.sandbox_control(1, control)
         arena.sandbox_control(1, control)
-        world.add_flight_velocity.assert_called_once_with(vehicle.entity_id, (0., 17.4, 15.0))
+        world.add_flight_velocity.assert_called_once_with(vehicle.entity_id, (0., 5.8 * 2.25, 11.25))
         self.assertEqual(vehicle.consumables[0].state_at(1.).state, COOLDOWN)
         self.assertEqual(arena.equipment_state(vehicle), ())
         fx = provision_effect_message(vehicle.entity_id, GRAVITY_JUMP_SPEC.compact_id)

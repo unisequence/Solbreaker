@@ -871,7 +871,7 @@ impl UnifiedWorld {
         let Some((low, high)) = self.map_aabb else {
             return (terrain_y, terrain_n, false);
         };
-        let top_y = terrain_y.max(ref_y) + self.support_reach;
+        let top_y = terrain_y.max(ref_y) + 0.75;
         let bot_y = terrain_y - 0.4;
         if x < low[0] - 0.1
             || x > high[0] + 0.1
@@ -890,11 +890,16 @@ impl UnifiedWorld {
         ));
         if let Some((_handle, hit)) =
             self.query_pipeline
-                .cast_ray_and_get_normal(&self.rigid_body_set, &self.collider_set, &ray, len, true, filter)
+                .cast_ray_and_get_normal(&self.rigid_body_set, &self.collider_set, &ray, len, false, filter)
         {
             let hit_y = top_y - hit.time_of_impact;
-            if hit.normal.y > 0.55 && hit_y >= terrain_y - 1e-4 {
-                return (hit_y, hit.normal, true);
+            let n = if hit.normal.y < 0.0 {
+                -hit.normal
+            } else {
+                hit.normal
+            };
+            if n.y > 0.50 && hit_y >= terrain_y - 1e-4 {
+                return (hit_y, n, true);
             }
         }
         (terrain_y, terrain_n, false)
@@ -1235,7 +1240,7 @@ impl UnifiedWorld {
                         let rel_origin = rot_mat * Vector3::new(st.a, st.p, st.b);
                         let p_world = origin + rel_origin;
                         let (ground_y, n_surf, _on_map) =
-                            self.sample_road_surface(p_world.x, p_world.z, origin.y);
+                            self.sample_road_surface(p_world.x, p_world.z, p_world.y.max(origin.y));
                         let gap_y = p_world.y - ground_y;
                         let d_perp = gap_y * n_surf.y;
 

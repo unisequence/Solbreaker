@@ -139,7 +139,7 @@ static void __cdecl bs_handle_reply(uint8_t *ctrl, uint32_t code, uint32_t value
     }
     bs_set_int(view, "localRecipe", (int32_t)value);
     if (code == 128u) {
-        bs_set_int(view, "localReturnLevels", 3);
+        bs_set_int(view, "localReturnLevels", 2);
         uint32_t map_id = (value & 0x1FFFFFu) / 10000u;
         if (map_id != 0) {
             for (size_t i = 0; i < sizeof(k_map_keys) / sizeof(k_map_keys[0]); i++) {

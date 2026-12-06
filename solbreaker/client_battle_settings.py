@@ -439,10 +439,13 @@ def _mode_picker(root):
 
     panels = []
     neighbors = []
-    tabs = []
+    room_tabs = []
+    bot_tabs = []
     tab_gap = 6
-    tab_width = min(150, (820 - tab_gap * (len(MODE_KEYS)-1)) // len(MODE_KEYS))
-    tabs_left = (840 - len(MODE_KEYS)*tab_width - (len(MODE_KEYS)-1)*tab_gap) / 2
+    room_tab_width = min(150, (820 - tab_gap * (len(MODE_KEYS)-1)) // len(MODE_KEYS))
+    room_tabs_left = (840 - len(MODE_KEYS)*room_tab_width - (len(MODE_KEYS)-1)*tab_gap) / 2
+    bot_tab_width = min(150, (820 - tab_gap * (len(BOT_MODE_KEYS)-1)) // len(BOT_MODE_KEYS))
+    bot_tabs_left = (840 - len(BOT_MODE_KEYS)*bot_tab_width - (len(BOT_MODE_KEYS)-1)*tab_gap) / 2
     for index, (key, art) in enumerate(zip(MODE_KEYS, MODE_ART)):
         title = label('Title', key, 'header3 text-color-white', 286., 42.)
         if key == 'Sense':
@@ -490,13 +493,24 @@ def _mode_picker(root):
             })
         tab_title = ('localize("Local/BattleSettings/ModeTabMadGames")'
                      if key == 'MadGames' else title['bindings'][0][1])
-        tab = _button(f'ModeTab{index}', tab_title, f'LocalPreviewMode{index}', tab_width)
-        tab['children'][0]['components'] = {'UITextComponent': {'fitting': 'FITTING_REDUCE'}}
-        tab['bindings'] = [['classes', f'when modePreview == {index} -> '
-                            '"button button-color-orange", "button button-color-gray"']]
-        if key == 'Sense':
-            tab['bindings'].append(['visible', 'not localBotSetup'])
-        tabs.append(place(tab, tabs_left + (tab_width + tab_gap) * index, 461))
+        room_tab = _button(f'ModeTab{index}', tab_title, f'LocalPreviewMode{index}', room_tab_width)
+        room_tab['children'][0]['components'] = {'UITextComponent': {'fitting': 'FITTING_REDUCE'}}
+        room_tab['bindings'] = [
+            ['classes', f'when modePreview == {index} -> '
+                        '"button button-color-orange", "button button-color-gray"'],
+            ['visible', 'not localBotSetup'],
+        ]
+        room_tabs.append(place(room_tab, room_tabs_left + (room_tab_width + tab_gap) * index, 461))
+        if key != 'Sense':
+            bot_tab = _button(f'BotModeTab{index}', tab_title, f'LocalPreviewMode{index}', bot_tab_width)
+            bot_tab['children'][0]['components'] = {'UITextComponent': {'fitting': 'FITTING_REDUCE'}}
+            bot_tab['bindings'] = [
+                ['classes', f'when modePreview == {index} -> '
+                            '"button button-color-orange", "button button-color-gray"'],
+                ['visible', 'localBotSetup'],
+            ]
+            bot_tabs.append(place(bot_tab, bot_tabs_left + (bot_tab_width + tab_gap) * index, 461))
+    tabs = [*room_tabs, *bot_tabs]
 
     root['children'].append({
         'class': 'UIControl', 'name': 'LocalModePicker', 'input': False,
@@ -989,7 +1003,7 @@ def patch_room(document):
     }
     header['children'].append(summary)
 
-BATTLE_SETTINGS_UI_VERSION = 77
+BATTLE_SETTINGS_UI_VERSION = 78
 
 
 def upgrade_form(lab, manifest, *, use_external_source=True):
