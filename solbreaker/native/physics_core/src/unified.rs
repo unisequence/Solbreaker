@@ -140,6 +140,7 @@ struct TankBody {
     stationary_time: f64,
     restore_air_damping: bool,
     last_contact_kind: i32,
+    deep_static_embed: bool,
 }
 
 #[derive(Clone)]
@@ -844,6 +845,7 @@ impl UnifiedWorld {
                 stationary_time: 0.0,
                 restore_air_damping: false,
                 last_contact_kind: 0,
+                deep_static_embed: false,
             },
         );
         Ok(())
@@ -1122,6 +1124,7 @@ impl UnifiedWorld {
             if let Some(tank) = self.tanks.get_mut(&cmd.entity) {
                 tank.turret_yaw = cmd.turret_yaw;
                 tank.last_contact_kind = 0;
+                tank.deep_static_embed = false;
             }
         }
 
@@ -1709,7 +1712,11 @@ impl UnifiedWorld {
                     } else {
                         // Static map or terrain contact
                         if self.solid_map_colliders.contains(&other) {
-                            self.tanks.get_mut(&eid).unwrap().last_contact_kind = 1;
+                            let t_mut = self.tanks.get_mut(&eid).unwrap();
+                            t_mut.last_contact_kind = 1;
+                            if dist < -0.15 {
+                                t_mut.deep_static_embed = true;
+                            }
                             if n_into_a.y.abs() <= 0.35 && total_imp > 0.0 {
                                 wall_normal_accum += n_into_a;
                             }
@@ -1930,9 +1937,10 @@ impl UnifiedWorld {
                 }
             }
 
-            // Overturned / wedged auto-recovery after 2.5s
+            // Overturned / wedged auto-recovery after 2.5s (also rescues hulls deeply embedded in houses/rocks)
             let mut auto_rec_rem = -1.0;
-            if !self.tanks[&eid].grounded && !piloted {
+            let embedded = self.tanks[&eid].deep_static_embed;
+            if (!self.tanks[&eid].grounded || embedded) && !piloted {
                 let upright = pose.pitch.cos() * pose.roll.cos();
                 let anchor = self.tanks[&eid].stationary_anchor;
                 let moved_far = anchor.is_none_or(|a| {
@@ -1949,7 +1957,7 @@ impl UnifiedWorld {
                 } else {
                     let t_mut = self.tanks.get_mut(&eid).unwrap();
                     t_mut.stationary_time += dt;
-                    if upright < 0.5 && t_mut.stationary_time >= 0.2 {
+                    if (upright < 0.5 || embedded) && t_mut.stationary_time >= 0.2 {
                         auto_rec_rem = (2.5 - t_mut.stationary_time).max(0.0);
                     }
                     if t_mut.stationary_time >= 2.5 {
@@ -2123,10 +2131,16 @@ impl UnifiedWorld {
                 offsets.push((radius * ang.sin(), radius * ang.cos()));
             }
         }
-        let max_slope = self.tanks[&eid].spec.max_slope;
+        for radius in [5.0, 7.5, 10.0, 13.0] {
+            for i in 0..16 {
+                let ang = i as f64 * TAU / 16.0;
+                offsets.push((radius * ang.sin(), radius * ang.cos()));
+            }
+        }
+        let max_slope = self.tanks[&eid].spec.max_slope.max(35.0_f64.to_radians());
         for (dx, dz) in offsets {
             let cand = self.fit_ground_pose(eid, origin.x + dx, origin.z + dz, yaw, origin.y);
-            if (cand.y - origin.y).abs() <= 4.0
+            if (cand.y - origin.y).abs() <= 6.0
                 && cand.pitch.abs() <= max_slope
                 && cand.roll.abs() <= max_slope
                 && self.pose_clear(eid, cand)
