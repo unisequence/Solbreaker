@@ -6,7 +6,6 @@
 .github/workflows/ci.yml
 .github/workflows/release.yml
 .gitignore
-AGENTS.md
 CHANGELOG.md
 CONTRIBUTING.md
 LICENSE
@@ -14,6 +13,7 @@ README.md
 README.ru.md
 SECURITY.md
 THIRD_PARTY_NOTICES.md
+docs/AGENTS.md
 docs/CLIENT_PATCHES.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
