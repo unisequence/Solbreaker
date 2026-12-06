@@ -1274,7 +1274,7 @@ impl UnifiedWorld {
                                 f_spring += 3.5 * k_i * excess;
                             }
 
-                            let zeta = if v_n < 0.0 { 0.88 } else { 1.35 };
+                            let zeta = if v_n < 0.0 { 1.02 } else { 1.48 };
                             let c_i = w_eff * 2.0 * spec_mass * omega_h * zeta;
                             let f_total = (f_spring - c_i * v_n).max(0.0);
 
@@ -1376,7 +1376,7 @@ impl UnifiedWorld {
                 let mut track_torque_impulse = Vector3::zeros();
 
                 if now_grounded {
-                    let traction_scale = (contact_weight / 0.65).clamp(0.25, 1.0);
+                    let traction_scale = (contact_weight / 0.60).clamp(0.35, 1.0);
                     let walkable = road_n.y >= max_slope.cos();
 
                     // Gravity component tangent to the road plane:
@@ -1449,7 +1449,7 @@ impl UnifiedWorld {
                     let max_dv_lat = if instant_brake {
                         100.0
                     } else {
-                        (cmd.grip_accel.max(17.658) * 1.35) * traction_scale * h
+                        (cmd.grip_accel.max(17.658) * 1.65) * traction_scale * h
                     };
 
                     let applied_long = dv_long.clamp(-max_dv_long, max_dv_long);
@@ -1470,7 +1470,7 @@ impl UnifiedWorld {
                     let target_yaw_rate = if has_drive {
                         cmd.yaw_rate_cmd
                     } else {
-                        omega_up * (-6.0 * h).exp()
+                        omega_up * (-10.0 * h).exp()
                     };
                     let d_omega_y = (target_yaw_rate - omega_up) * traction_scale;
                     let i_yy = inertia_diag.y;
@@ -1491,6 +1491,21 @@ impl UnifiedWorld {
                         track_torque_impulse +=
                             fwd * (k_roll * roll_lean_target * lean_authority * h);
                     }
+                } else if contact_weight > 0.05 && aligned && !piloted {
+                    // Partial track touchdown: mild lateral bite & yaw stabilization so
+                    // asymmetric landings track straight instead of kicking sideways.
+                    let fwd_road = (fwd - road_n * fwd.dot(&road_n))
+                        .try_normalize(1e-6)
+                        .unwrap_or(fwd);
+                    let right_road = road_n.cross(&fwd_road).try_normalize(1e-6).unwrap_or(right);
+                    let v_lat = v_com.dot(&right_road);
+                    let max_dv_lat = (cmd.grip_accel.max(17.658) * 0.45) * contact_weight * h;
+                    let applied_lat = (-v_lat).clamp(-max_dv_lat, max_dv_lat);
+                    track_linear_impulse = right_road * (applied_lat * spec_mass);
+
+                    let omega_up = omega.dot(&up);
+                    let d_omega_y = omega_up * ((-5.0 * contact_weight * h).exp() - 1.0);
+                    track_torque_impulse += up * (inertia_diag.y * d_omega_y);
                 }
 
                 // Apply combined suspension + track impulses to the 6DOF RigidBody
