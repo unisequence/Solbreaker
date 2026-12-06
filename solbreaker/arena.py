@@ -3186,7 +3186,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _gravity_air_control(self, vehicle, flags, dt):
         """Use sandbox attitude control without changing linear momentum."""
         entity = vehicle.entity_id
-        if entity not in self.world.dynamic_bodies:
+        if self.world._unified_physics is None and entity not in self.world.dynamic_bodies:
             return
         velocity = self.world.motion[entity].velocity
         tilt = int(bool(flags & 1)) - int(bool(flags & 2))
@@ -4885,7 +4885,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 vx, _, vz = self.world.motion[vehicle.entity_id].velocity
                 self.world.add_flight_velocity(vehicle.entity_id,
                     ((pull[0]-vx)*trap_response, 0., (pull[1]-vz)*trap_response))
-        if self.gravity_mode and airborne and vehicle.alive:
+        if ((self.gravity_mode or (self.world is not None and self.world.motion[vehicle.entity_id].protect_jump_landing))
+                and airborne and vehicle.alive):
             self._gravity_air_control(vehicle, flags, dt)
         turn = int(bool(flags&8))-int(bool(flags&4))
         forward = int(bool(flags&1))-int(bool(flags&2))
