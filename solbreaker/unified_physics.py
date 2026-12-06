@@ -576,7 +576,7 @@ class UnifiedPhysics:
             cmd.vz_cmd = vz_cmd
             cmd.yaw_rate_cmd = yaw_rate_cmd
             cmd.track_yaw_rate = track_yaw_rate
-            cmd.max_long_accel = max(8.0, abs(effort[0]) + 2.5)
+            cmd.max_long_accel = max(12.0, abs(effort[0]) + 3.0)
             cmd.grip_accel = float(world.GROUND_LATERAL_GRIP)
             cmd.effort[:] = (float(effort[0]), float(effort[1]), float(effort[2]))
             cmd.turret_yaw = float(world.gun_angles.get(entity, (0.0, 0.0))[0])

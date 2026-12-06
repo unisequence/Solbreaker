@@ -15,9 +15,11 @@ SECURITY.md
 THIRD_PARTY_NOTICES.md
 docs/AGENTS.md
 docs/CLIENT_PATCHES.md
+docs/CLIENT_PATCHES.ru.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
 docs/NATIVE_PHYSICS.md
+docs/NATIVE_PHYSICS.ru.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md

@@ -1,43 +1,39 @@
 # Arena physics
 
-Each live simulation has one Bullet DIRECT world. The arena owner creates the
-terrain, map chunks, destructible props, vehicle sensors and airborne rigid
-bodies in that world. Movement, spotting and contact queries use its body IDs.
-A separate arena or a Time Stop branch that can diverge has its own world.
+Each live arena runs a single 6DOF Rapier3D (`rapier3d-f64`) world inside the
+Rust `physics_core` library. Terrain heightfields, static map meshes,
+destructible props and tank rigid bodies all live in that world; separate
+arenas and divergent Time Stop branches each keep their own isolated world.
 
-## Movement and contacts
+## Simulation step and contacts
 
-The fixed step runs at 60 Hz. The Rust ground controller fits the tracks to
-the terrain, integrates the suspension and sweeps the hull against nearby
-bodies. It borrows the arena's Bullet command processor through the plugin
-API. Its speculative poses and final pose address the actual vehicle sensor.
-Other vehicles see the accepted pose on their next move. Python owns the
-drivetrain, the handoff to flight, game events and damage. Bullet advances
-all active rigid bodies together, including rams and low-gravity jumps.
+The fixed step runs at 60 Hz (`dt = 1/60 s`). On each tick, Rust:
 
-The plugin issues one lifetime token per arena. Disconnecting invalidates it
-before Bullet releases the command processor. An old controller cannot query
-or close a new arena that reused the same numerical client ID. Native step
-errors propagate to the arena owner.
+- casts suspension and road queries against the heightmap and static map
+  `TriMesh` colliders (including drivable roofs and bridges),
+- applies spring-damper suspension, track lateral grip, slope traction limits
+  and hull-on-ground sliding friction when overturned,
+- advances all dynamic tank rigid bodies together through Rapier3D so rams,
+  pushes, low-gravity jumps and mid-air collisions share one solver,
+- reports contact pairs, ram impulses and broken props back to Python for
+  damage, spotting, game events and Time Stop state handling.
 
-The decoded heightmap is a packed grid of unsigned 16-bit samples. Rust takes
-one copy at attachment. Immutable map triangles have a local index for ruling
-out unnecessary suspension rays. Geometry queries and body lifetimes belong
-to Bullet. On the proving ground a destroyed prop is parked and can be
-restored by its owner when the area is clear. Both ground movement and
-rigid-body contacts respect the PvP zone.
+An orientation-aware terrain guard prevents high-speed tunneling through thin
+slopes without breaking landing impacts, and automatic recovery relocates a
+tank if it flips or wedges deep inside static map geometry for more than 2.5 s.
+On the Proving Ground, destroyed props are parked off-map and restored once the
+footprint clears.
 
 ## Build and verify
 
-The server, launcher and benchmark use the same physics profile. Build the
-four native libraries for a source checkout, then run the focused tests.
+The server, launcher and `solbreaker benchmark` share the same native physics
+build. From a source checkout, compile the four Rust libraries and run the
+physics test suite:
 
 ```sh
 python tools/build_native.py --jobs 2
-python -m unittest tests.test_native_physics tests.test_unified_dynamics tests.test_static_visibility tests.test_proving_ground_rules tests.test_time_stop
+python -m unittest tests.test_unified_physics tests.test_unified_dynamics tests.test_static_visibility tests.test_proving_ground_rules tests.test_time_stop
 ```
 
-The release workflow builds the Windows controller from the tagged source.
-Setup verifies the native libraries and controller ABI. Developers can select
-the historical Python ground path with `SOLBREAKER_NATIVE_PHYSICS=0`.
-Live arenas use the Bullet world described above.
+The release workflow builds the Windows libraries from the tagged source, and
+setup checks both library presence and ABI compatibility on launch.

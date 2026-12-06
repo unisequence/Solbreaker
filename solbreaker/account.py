@@ -218,8 +218,12 @@ def _bounded_profile_messages(snapshot, first_encoder):
             raise
 
     from .profile import account_profile_parts
-    for ammo_only in (True, False):
-        baseline, parts = account_profile_parts(snapshot, ammo_only=ammo_only)
+    for split_opts in (
+        {'ammo_only': True, 'defer_extras': False},
+        {'ammo_only': True, 'defer_extras': True},
+        {'ammo_only': False, 'defer_extras': False},
+    ):
+        baseline, parts = account_profile_parts(snapshot, **split_opts)
         try:
             first_encoder(baseline)
         except ValueError as exc:

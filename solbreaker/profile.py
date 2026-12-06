@@ -103,22 +103,38 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
     return snapshot
 
 
-def account_profile_parts(snapshot, *, ammo_only=True):
+def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
     """Separate a bootstrap from complete per-vehicle inventory deltas.
 
     Prefer deferring just ammunition preferences: the established bootstrap
     still creates the entire garage before its observers receive the deltas.
-    The fallback defers all inventory records. A vehicle's shellsLayout map
-    (including every installed turret/gun key and its flat list) is indivisible.
-    This copies the map layers it changes and never mutates the snapshot.
+    When large garages with full camouflage unlocks exceed one message,
+    ``defer_extras=True`` keeps every serialized vehicle in the bootstrap
+    (so the client restores its saved hangar tank instead of falling back to
+    the first carousel entry) while deferring unlocks, camos and loadouts.
+    The final fallback defers all inventory records. A vehicle's shellsLayout
+    map (including every installed turret/gun key and its flat list) is
+    indivisible. This copies the map layers it changes and never mutates the
+    snapshot.
     """
     baseline = dict(snapshot)
+    deltas = []
+    if defer_extras:
+        if 'unlocks' in baseline:
+            deltas.append({'unlocks': baseline.pop('unlocks')})
+        stats = baseline.get('stats')
+        if isinstance(stats, dict):
+            kept_stats = dict(stats)
+            for stat_key in ('optDeviceSlots', 'vehTypeXP', 'unlocks'):
+                if stat_key in kept_stats:
+                    deltas.append({'stats': {stat_key: kept_stats.pop(stat_key)}})
+            baseline['stats'] = kept_stats
     source = snapshot.get('inventory')
     if not isinstance(source, dict):
-        return baseline, ()
+        return baseline, tuple(deltas)
     inventory = dict(source)
     baseline['inventory'] = inventory
-    deltas = []
+    extra_fields = ('settings', 'shellsLayout', 'camos', 'eqs', 'prov')
     for kind, fields in source.items():
         if not isinstance(fields, dict):
             continue
@@ -126,7 +142,9 @@ def account_profile_parts(snapshot, *, ammo_only=True):
         inventory[kind] = kept
         grouped = {}
         for field, records in fields.items():
-            if ammo_only and field not in ('settings', 'shellsLayout'):
+            if defer_extras and field not in extra_fields:
+                continue
+            if not defer_extras and ammo_only and field not in ('settings', 'shellsLayout'):
                 continue
             if not isinstance(records, dict) or not records:
                 continue

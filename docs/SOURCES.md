@@ -12,8 +12,8 @@ The historical TFS ABI and protocol prefixes remain visible in some internal int
 
 | Source | Role in Solbreaker |
 | --- | --- |
-| [Rapier](https://github.com/dimforge/rapier) and [documentation](https://rapier.rs/docs/) | Reference implementation for historical rigid-body fixtures |
-| [Bullet / PyBullet](https://github.com/bulletphysics/bullet3) | Geometry queries and Bullet backend |
+| [Rapier](https://github.com/dimforge/rapier) and [documentation](https://rapier.rs/docs/) | 6DOF rigid-body physics and collision queries (`rapier3d-f64`) |
+| [Bullet / PyBullet](https://github.com/bulletphysics/bullet3) | Historical geometry/physics backend (replaced in 0.6.0) |
 | [Qt for Python](https://doc.qt.io/qtforpython-6/) | GUI widgets and desktop integration |
 | [Textual](https://github.com/Textualize/textual) | Terminal management interface |
 | [NumPy](https://numpy.org/doc/) | Numeric arrays and geometry operations |

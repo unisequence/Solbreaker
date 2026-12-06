@@ -1391,7 +1391,7 @@ impl UnifiedWorld {
                 let mut track_torque_impulse = Vector3::zeros();
 
                 if now_grounded {
-                    let traction_scale = (contact_weight / 0.60).clamp(0.35, 1.0);
+                    let traction_scale = (contact_weight / 0.50).clamp(0.55, 1.0);
                     // `assets.max_slope` (~25 deg on heavy tanks) is Blitz's grip-reduction angle
                     // already applied in `Arena`; hard cliff rejection only kicks in on true >38 deg cliffs.
                     let cliff_angle = max_slope.max(38.0_f64.to_radians());
@@ -1461,7 +1461,7 @@ impl UnifiedWorld {
                     let max_dv_lat = if instant_brake {
                         100.0
                     } else {
-                        let lat_mult = if walkable { 1.65 } else { 0.75 };
+                        let lat_mult = if walkable { 2.85 } else { 1.10 };
                         (cmd.grip_accel.max(17.658) * lat_mult) * traction_scale * h
                     };
 
@@ -1512,19 +1512,19 @@ impl UnifiedWorld {
                             fwd * (k_roll * roll_lean_target * lean_authority * h);
                     }
                 } else if contact_weight > 0.05 && aligned && !piloted {
-                    // Partial track touchdown: mild lateral bite & yaw stabilization so
-                    // asymmetric landings track straight instead of kicking sideways.
+                    // Partial track touchdown: firm lateral bite & yaw stabilization so
+                    // asymmetric landings and micro-hops track straight instead of kicking sideways.
                     let fwd_road = (fwd - road_n * fwd.dot(&road_n))
                         .try_normalize(1e-6)
                         .unwrap_or(fwd);
                     let right_road = road_n.cross(&fwd_road).try_normalize(1e-6).unwrap_or(right);
                     let v_lat = v_com.dot(&right_road);
-                    let max_dv_lat = (cmd.grip_accel.max(17.658) * 0.45) * contact_weight * h;
+                    let max_dv_lat = (cmd.grip_accel.max(17.658) * 1.15) * contact_weight * h;
                     let applied_lat = (-v_lat).clamp(-max_dv_lat, max_dv_lat);
                     track_linear_impulse = right_road * (applied_lat * spec_mass);
 
                     let omega_up = omega.dot(&up);
-                    let d_omega_y = omega_up * ((-5.0 * contact_weight * h).exp() - 1.0);
+                    let d_omega_y = omega_up * ((-8.5 * contact_weight * h).exp() - 1.0);
                     track_torque_impulse += up * (inertia_diag.y * d_omega_y);
                 }
 
