@@ -107,7 +107,6 @@ def stage_windows(directory, native_archive, *, rebuilt_crates=(), rebuilt_conta
               for crate, name in WINDOWS_LIBRARIES.items() if crate not in rebuilt_crates}
     if not rebuilt_contact:
         inputs[native/'_contact_queries.pyd'] = 'solbreaker/_contact_queries.pyd'
-    inputs[directory/WHEEL] = f'wheels/{WHEEL}'
     with ZipFile(native_archive) as archive:
         for destination, name in inputs.items():
             with archive.open('Solbreaker/'+name) as source, destination.open('xb') as output:
@@ -118,7 +117,7 @@ def stage_windows(directory, native_archive, *, rebuilt_crates=(), rebuilt_conta
     requirements.write_text('\n'.join(
         f"{record['name']}=={record['version']} " +
         ' '.join(f"--hash=sha256:{file['sha256']}" for file in record['files'])
-        for record in records(lock) if record != lock['native_windows_physics']
+        for record in records(lock)
     )+'\n', encoding='utf-8')
     subprocess.run([sys.executable, '-m', 'pip', '--isolated', 'download', '--no-deps',
                     '--only-binary=:all:', '--require-hashes', '--index-url', 'https://pypi.org/simple',
@@ -160,7 +159,7 @@ def build(tag, output, native_archive, linux_native=None, windows_physics=None,
         windows = work/f'Solbreaker-{version}-windows-x64.zip'
         server = work/f'Solbreaker-{version}-server-windows-x64.zip'
         package(source, client_dll=client_dll, depot_bundle=depot['linux-x64'])
-        windows_inputs = dict(windows_native=native, windows_wheel=work/WHEEL,
+        windows_inputs = dict(windows_native=native,
                               windows_runtime=work, windows_physics=windows_physics,
                               windows_armor=windows_armor, windows_contact=windows_contact)
         package(windows, **windows_inputs, client_dll=client_dll, depot_bundle=depot['windows-x64'])

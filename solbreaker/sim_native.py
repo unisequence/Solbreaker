@@ -333,7 +333,7 @@ def backend_status():
 
 def runtime_status(world,pool=None):
     native = getattr(world,'_rust_drive',None)
-    physics = getattr(world,'_native_physics',None)
+    physics = getattr(world,'_unified_physics',None)
     state = ('disabled' if pool is None else 'closed' if pool.closed else
              'failed' if pool.failed else 'closing' if pool.closing else
              'ready' if pool.ready else 'starting')
@@ -463,22 +463,12 @@ class RustDrive:
         try:
             if nraised > count:
                 raise ValueError('Invalid planned ground query')
-            # Mirror the exact broadphase used by _ground_heights before
-            # constructing NumPy views. Empty solid-map regions can copy the
-            # already sampled terrain straight to the caller's output.
-            import pybullet as bullet
-            nearby = bullet.getOverlappingObjects(tuple(bounds[:3]),tuple(bounds[3:6]),
-                                                  physicsClientId=self.world.cid) or ()
-            if not any(body in self.world.map_bodies and body not in self.world.breakable_bodies
-                       for body, _ in nearby):
-                C.memmove(output, terrain, count*C.sizeof(C.c_double))
-                return 0
             def view(ptr, length):
                 return _callback_view(ptr,length)
             plan = (view(terrain,count),view(tops,count),view(starts,count),
                     tuple(bounds[:6]),view(raised,nraised))
             heights = self.world._ground_heights(view(xs,count),view(zs,count),
-                self._pose(reference.contents),self._entity,_plan=plan,_nearby=nearby)
+                self._pose(reference.contents),self._entity,_plan=plan)
             view(output,count)[:] = heights
             return 0
         except BaseException as error:

@@ -4,7 +4,7 @@ Solbreaker is an independent project for the pinned World of Tanks Blitz 11.21 c
 
 ## Distributed native components
 
-The Windows native package includes Solbreaker's four Rust libraries and a locally built PyBullet 3.2.7 wheel for CPython 3.12 x64.
+The Windows native package includes Solbreaker's four Rust libraries and the Win32 d3d11.dll proxy.
 
 The four Windows DLLs are cross-compiled with GNU tools and statically link
 their runtime support. Original MinGW-w64 and GCC cross-toolchain copyright
@@ -16,7 +16,6 @@ installed MinGW runtime DLLs.
 | Component | Use | Terms and notices |
 | --- | --- | --- |
 | Rust native library dependencies | Numerics, dynamic loading and serialization for `physics_core` and native kernels | Exact versions, package checksums, authors, license declarations and text checksums are recorded in [the inventory](licenses/manifest.json). Original texts are under `licenses/rust/`. |
-| Bullet / PyBullet 3.2.7, Erwin Coumans, Yunfei Bai, Jasmine Hsu and contributors | Geometry queries and the Bullet physics backend | The Windows wheel retains its LICENSE.txt and AUTHORS.txt. Copies from the reference installation are under [PyBullet notices](licenses/python/pybullet-3.2.7/licenses/). The upstream license identifies exceptions for Extras and examples/ThirdPartyLibs. |
 
 The Rust inventory follows all 69 external packages in the checked-in Rapier Cargo.lock. It also includes additional dependencies from the experimental physics_core Cargo.lock. It records the lockfile closure, including build and optional dependencies. Some packages declare alternative licenses. Their original texts and declarations are retained.
 

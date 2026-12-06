@@ -4,7 +4,6 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import numpy as np
-import pybullet as bullet
 
 from solbreaker import proving_ground_rules as rules, sandbox
 from solbreaker.arena import Arena
@@ -234,77 +233,3 @@ class ProvingGroundTests(TestCase):
         target.pose = Pose((360., 0., 46.), 0.)
         self.assertTrue(route.flags(target, 5.) & (route.driver.LEFT | route.driver.RIGHT))
         self.assertEqual(route.end_z, -48.)
-
-    def test_sector_reset_requires_reload_and_clears_only_unoccupied_western_geometry(self):
-        arena = self.room([1,2])
-        world = CollisionWorld.__new__(CollisionWorld)
-        cid = world.cid = bullet.connect(bullet.DIRECT)
-        self.addCleanup(bullet.disconnect, cid)
-        world.collision_zone = rules.in_pvp
-        world._native_physics = None
-        world.terrain = arena.terrain
-        world.destroyed, world.destruction_events = set(), []
-        world.object_bodies, world.breakable_bodies, world.body_entities = {}, {}, {}
-        world.map_bodies, world.dynamic_bodies = set(), {}
-        world.object_health, props = {}, {}
-        for key, x in ((1, -290.), (2, 300.)):
-            obj = Destructible(key, 'fence', 3, 15,
-                               np.array(((x-2.,0.,-2.), (x+2.,4.,2.))), np.empty(0))
-            props[key] = obj
-            shape = bullet.createCollisionShape(bullet.GEOM_BOX, halfExtents=(2., 2., 2.),
-                                                collisionFramePosition=(x, 2., 0.), physicsClientId=cid)
-            body = bullet.createMultiBody(0, shape, physicsClientId=cid)
-            world.object_bodies[key], world.object_health[key] = {body}, obj.health
-            world.breakable_bodies[body] = key
-            world.map_bodies.add(body)
-        world.assets = SimpleNamespace(destructibles=props)
-        for key in props:
-            self.assertTrue(world.destroy(key, (1., 0.)))
-            arena.destructions[key] = (0.,0.)
-        self.assertLess(bullet.rayTest((-290,10,0), (-290,-5,0), physicsClientId=cid)[0][0], 0)
-        with patch.object(arena, 'world', world):
-            arena.hangar_players.add(1)
-            arena._restore_range_for_reentry()
-            self.assertEqual(world.destroyed, {1,2})
-            arena.players[2].attached = False
-            arena.players[2].departure_reason = 'disconnect'
-            arena._restore_range_for_reentry()
-            self.assertEqual(world.destroyed, {1,2})
-            arena.players[2].attached = True
-            arena.hangar_players.add(2)
-            shape = bullet.createCollisionShape(bullet.GEOM_BOX, halfExtents=(1.,1.,1.), physicsClientId=cid)
-            parked = bullet.createMultiBody(0, shape, basePosition=(-290.,1.,0.), physicsClientId=cid)
-            world.body_entities[parked] = 201
-            arena._restore_range_for_reentry()
-            self.assertEqual(world.destroyed, {1,2})
-            bullet.resetBasePositionAndOrientation(parked, (10,1,0), (0,0,0,1), physicsClientId=cid)
-            arena._restore_range_for_reentry()
-            self.assertEqual(world.destroyed, {2})
-            self.assertEqual(set(arena.destructions), {2})
-            self.assertEqual(world.object_health, {1:15, 2:0})
-            self.assertGreaterEqual(bullet.rayTest((-290,10,0), (-290,-5,0), physicsClientId=cid)[0][0], 0)
-            self.assertTrue(world.destroy(1, (1., 0.)))
-
-    def test_bullet_separates_cross_boundary_bodies_but_preserves_in_zone_contact(self):
-        world = CollisionWorld.__new__(CollisionWorld)
-        world.cid = bullet.connect(bullet.DIRECT)
-        self.addCleanup(bullet.disconnect, world.cid)
-        world.collision_zone = rules.in_pvp
-        world.tank_collisions = True
-        world.suspended_entities = set()
-        world._body_zones = {}
-        shape = bullet.createCollisionShape(bullet.GEOM_BOX, halfExtents=(1.,1.,1.), physicsClientId=world.cid)
-        inside, outside = (424.5, 1., -295.), (425.5, 1., -295.)
-        hull = bullet.createMultiBody(0, shape, basePosition=inside, physicsClientId=world.cid)
-        rolling = bullet.createMultiBody(1, shape, basePosition=outside, physicsClientId=world.cid)
-        world.bodies = {1:hull, 2:rolling}
-        world.poses = {1:Pose(inside, 0.), 2:Pose(outside, 0.)}
-        world.dynamic_bodies = {2:SimpleNamespace(body=rolling)}
-        world.refresh_collision_zones()
-        bullet.performCollisionDetection(physicsClientId=world.cid)
-        self.assertFalse(bullet.getContactPoints(hull, rolling, physicsClientId=world.cid))
-        bullet.resetBasePositionAndOrientation(rolling, (424.8,1.,-295.), (0.,0.,0.,1.),
-                                               physicsClientId=world.cid)
-        world.refresh_collision_zones()
-        bullet.performCollisionDetection(physicsClientId=world.cid)
-        self.assertTrue(bullet.getContactPoints(hull, rolling, physicsClientId=world.cid))

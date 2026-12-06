@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.6.0-rc.1
+
+- Replaced the split Bullet/PyBullet physics backend with a single 6DOF Rapier3D
+  (`rapier3d-f64`) simulation in `solbreaker_physics_core`, eliminating
+  ground/airborne handoff transitions, cutting per-arena worker RAM by ~2.3x
+  (~260 MB vs ~617 MB in 56-player benchmarks), and speeding up map collision
+  setup by ~7x.
+- Removed `pybullet` from runtime dependencies, Windows release bundles,
+  `requirements/lock.json`, and `licenses/`. Building from source on Windows no
+  longer requires MSVC Build Tools for PyBullet.
+- Tuned 6DOF track lateral grip, suspension damping, hill climbing with real
+  slope inertia on >38° cliffs, overturned hull friction, drivable roofs/bridges,
+  and Gravity Force / Thruster air attitude control.
+- Added orientation-aware anti-tunneling terrain protection and expanded
+  automatic unstuck recovery to trigger when a tank wedges inside static map
+  geometry (such as houses or rocks) for more than 2.5 s.
+- Fixed Battle Settings UI in `d3d11.dll` (`BotModeTabs` vs `RoomModeTabs`
+  centering and `localReturnLevels = 2` so closing settings no longer triggers
+  the Exit Game dialog) and reduced Sense Leakage Thruster jump scale from 3.0
+  to 2.25.
+- Fixed large-garage account bootstrap (>64 KB with 758 vehicles and full camo
+  unlocks) so all serialized vehicles arrive in the first sync chunk and the
+  client restores the last selected hangar tank instead of resetting to A-20.
+- Unified and updated documentation (`README.md`, `README.ru.md`, `docs/`) and
+  added Russian translations for `CLIENT_PATCHES.ru.md` and
+  `NATIVE_PHYSICS.ru.md`.
+
+### Русский
+
+- Старый раздельный бэкенд Bullet/PyBullet заменён на единый 6DOF-движок
+  Rapier3D (`rapier3d-f64`) в `solbreaker_physics_core`: исчезли переходы между
+  наземной и воздушной физикой, расход RAM на арену упал примерно в 2,3 раза
+  (~260 МБ против ~617 МБ в бенчмарке на 56 игроков), а загрузка коллизий карт
+  ускорилась в ~7 раз.
+- Зависимость `pybullet` полностью удалена из кода, `requirements/lock.json`,
+  лицензий и Windows-архивов. Для сборки из исходников на Windows больше не
+  нужны MSVC Build Tools.
+- Доработаны боковой зацеп гусениц, демпфирование подвески, заезд в горки с
+  реальной инерцией на уклонах >38°, трение перевёрнутого корпуса о землю,
+  езда по крышам и мостам, а также управление корпусом в воздухе в «Гравитации»
+  и при прыжках на ускорителе.
+- Добавлена защита от провалов под рельеф с учётом ориентации корпуса и
+  автовытаскивание при застревании внутри статики (дома, камни) дольше 2,5 с.
+- Исправлен экран настроек боя в `d3d11.dll` (убрана пустая вкладка в боях с
+  ботами и лишний возврат, открывавший окно выхода из игры), ослаблен прыжок
+  ускорителя в Sense Leakage (`3.0 → 2.25`).
+- Исправлена загрузка полного ангара на 758 танков со всеми камуфляжами: все
+  машины теперь помещаются в первый пакет синхронизации, и ангар запоминает
+  выбранный танк вместо сброса на `A-20`.
+- Обновлена и выровнена документация (`README.md`, `README.ru.md`, `docs/`),
+  добавлены русские версии `CLIENT_PATCHES.ru.md` и `NATIVE_PHYSICS.ru.md`.
+
 ## 0.5.5
 
 - Removed the legacy on-disk executable patcher (`client_sandbox.py`,

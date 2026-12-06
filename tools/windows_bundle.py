@@ -36,7 +36,7 @@ def records(lock, *, server_only=False):
     groups = ('bootstrap', 'base', 'numpy-legacy', 'tui')
     if not server_only:
         groups += ('gui',)
-    return sum([lock['groups'][group] for group in groups], []) + [lock['native_windows_physics']]
+    return sum([lock['groups'][group] for group in groups], [])
 
 
 def payloads(directory, source, read_input, *, server_only=False):

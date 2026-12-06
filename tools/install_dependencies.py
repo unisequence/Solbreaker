@@ -27,8 +27,6 @@ def selected_groups(profile, system, version, native):
         raise ValueError('The native Windows bundle requires CPython 3.12 x64')
     numpy = 'numpy-legacy' if version < (3, 12) or (system == 'win32' and version < (3, 13)) else 'numpy-modern'
     groups = ['bootstrap', 'base', numpy]
-    if system == 'linux' or profile == 'server' or native:
-        groups.append('native-windows-physics' if native else 'physics')
     if profile != 'server':
         groups.append(profile)
     return groups
@@ -38,12 +36,11 @@ def records_for(profile):
     lock = json.loads((ROOT/'requirements/lock.json').read_text(encoding='utf-8'))
     if lock['schema'] != 1:
         raise ValueError('Unsupported dependency lock schema')
-    native = (ROOT/'wheels/pybullet-3.2.7-cp312-cp312-win_amd64.whl').exists()
+    native = False
     groups = selected_groups(profile, sys.platform, sys.version_info[:2], native)
     records = []
     for name in groups:
-        records.extend([lock['native_windows_physics']] if name == 'native-windows-physics'
-                       else lock['groups'][name])
+        records.extend(lock['groups'][name])
     return records, native
 
 
@@ -170,10 +167,7 @@ def install(profile, *, check=False):
         installed = stamp.get('packages', {})
         pending = [record for record in records if not matches(record, installed)]
         install_records([record for record in pending if record['name'] in BOOTSTRAP_NAMES])
-        install_records([record for record in pending
-                         if record['name'] not in BOOTSTRAP_NAMES and record['name'] != 'pybullet'])
-        install_records([record for record in pending if record['name'] == 'pybullet'],
-                        physics=True, native=native)
+        install_records([record for record in pending if record['name'] not in BOOTSTRAP_NAMES])
         if pending or not project_matches(stamp):
             pip_command(['install', '--no-deps', '--no-build-isolation', '-e', str(ROOT)])
         pip_command(['check'])

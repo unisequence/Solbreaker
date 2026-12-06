@@ -12,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pybullet as bullet
 
 from .collision import CollisionWorld, Motion, Pose
 from .drive_jobs import DRIVE_STATE, DriveJob, DriveReply, capture_state, restore_state
@@ -128,9 +127,6 @@ def _owner_static_layout(world, paths):
 
     for body in world.map_bodies | world.terrain_bodies:
         path = getattr(world, '_mesh_body_paths', {}).get(body)
-        if path is None:
-            shapes = bullet.getCollisionShapeData(body, -1, physicsClientId=world.cid)
-            path = shapes[0][4] if len(shapes) == 1 else None
         if not path or path in ('unknown_file', b'unknown_file'):
             raise ValueError('Cannot identify an owner static collision mesh')
         available.setdefault(canonical(path), []).append(body)
@@ -302,15 +298,14 @@ class _ReplicaWorld(CollisionWorld):
         return body
 
     def _include_sensor(self, entity):
-        body = self.bodies[entity]
-        for link in range(-1, bullet.getNumJoints(body, physicsClientId=self.cid)):
-            low, high = bullet.getAABB(body, link, physicsClientId=self.cid)
-            rect = (low[0]-self.SKIN, low[2]-self.SKIN,
-                    high[0]+self.SKIN, high[2]+self.SKIN)
-            old = self._replica_footprint
-            self._replica_footprint = rect if old is None else (
-                min(old[0], rect[0]), min(old[1], rect[1]),
-                max(old[2], rect[2]), max(old[3], rect[3]))
+        rect = sensor_rect(self, entity)
+        if rect is None:
+            return
+        rect = (rect[0]-self.SKIN, rect[1]-self.SKIN, rect[2]+self.SKIN, rect[3]+self.SKIN)
+        old = self._replica_footprint
+        self._replica_footprint = rect if old is None else (
+            min(old[0], rect[0]), min(old[1], rect[1]),
+            max(old[2], rect[2]), max(old[3], rect[3]))
 
     def _contacts(self, pose, entity=None, *, suspension=False):
         entity = self.primary_id if entity is None else entity
@@ -491,31 +486,32 @@ def _finite_motion(motion):
     return True
 
 
+def _entity_aabb(world, entity):
+    pose = world.poses[entity]
+    low, high = world.dynamic_bounds[entity]
+    from .vector_math import matrix
+    rot = matrix(pose.yaw, pose.pitch, pose.roll)
+    corners = np.array(
+        [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])],
+        dtype=np.float64,
+    )
+    pts = corners @ rot.T + np.asarray(pose.position, dtype=np.float64)
+    return tuple(float(v) for v in pts.min(axis=0)), tuple(float(v) for v in pts.max(axis=0))
+
+
 def _sensor_inside_footprint(world, entity, footprint):
-    body = world.bodies[entity]
-    for link in range(-1, bullet.getNumJoints(body, physicsClientId=world.cid)):
-        low, high = bullet.getAABB(body, link, physicsClientId=world.cid)
-        if (low[0] < footprint[0] or low[2] < footprint[1]
-                or high[0] > footprint[2] or high[2] > footprint[3]):
-            return False
-    return True
+    low, high = _entity_aabb(world, entity)
+    return not (low[0] < footprint[0] or low[2] < footprint[1]
+                or high[0] > footprint[2] or high[2] > footprint[3])
 
 
 def sensor_rect(world, entity):
-    """Current union of all sensor-link XZ bounds, without a pose estimate."""
-    body = world.bodies[entity]
-    rect = bounds = None
-    for link in range(-1,bullet.getNumJoints(body,physicsClientId=world.cid)):
-        low,high = bullet.getAABB(body,link,physicsClientId=world.cid)
-        value = (low[0],low[2],high[0],high[2])
-        rect = value if rect is None else (min(rect[0],value[0]),min(rect[1],value[1]),
-                                          max(rect[2],value[2]),max(rect[3],value[3]))
-        bounds = (low,high) if bounds is None else (
-            tuple(min(a,b) for a,b in zip(bounds[0],low)),
-            tuple(max(a,b) for a,b in zip(bounds[1],high)))
+    """Current union of all sensor-link XZ bounds."""
+    low, high = _entity_aabb(world, entity)
+    rect = (low[0], low[2], high[0], high[2])
     cache = getattr(world, '_sensor_aabb_cache', None)
     if cache is not None:
-        cache[entity] = bounds
+        cache[entity] = (low, high)
     return rect
 
 

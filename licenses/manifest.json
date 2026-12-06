@@ -185,28 +185,6 @@
     },
     {
       "ecosystem": "crates.io",
-      "name": "cfg-if",
-      "version": "1.0.5",
-      "license": "MIT OR Apache-2.0",
-      "authors": [
-        "Alex Crichton <alex@alexcrichton.com>"
-      ],
-      "source": "https://crates.io/api/v1/crates/cfg-if/1.0.5/download",
-      "source_sha256": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
-      "repository": "https://github.com/rust-lang/cfg-if",
-      "texts": [
-        {
-          "path": "licenses/rust/cfg-if-1.0.5/LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "licenses/rust/cfg-if-1.0.5/LICENSE-MIT",
-          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
       "name": "crossbeam",
       "version": "0.8.5",
       "license": "MIT OR Apache-2.0",
@@ -519,24 +497,6 @@
         {
           "path": "licenses/rust/itoa-1.0.19/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
-      "name": "libloading",
-      "version": "0.8.9",
-      "license": "ISC",
-      "authors": [
-        "Simonas Kazlauskas <libloading@kazlauskas.me>"
-      ],
-      "source": "https://crates.io/api/v1/crates/libloading/0.8.9/download",
-      "source_sha256": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",
-      "repository": "https://github.com/nagisa/rust_libloading/",
-      "texts": [
-        {
-          "path": "licenses/rust/libloading-0.8.9/LICENSE",
-          "sha256": "b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f"
         }
       ]
     },
@@ -1387,26 +1347,6 @@
     },
     {
       "ecosystem": "crates.io",
-      "name": "windows-link",
-      "version": "0.2.1",
-      "license": "MIT OR Apache-2.0",
-      "authors": [],
-      "source": "https://crates.io/api/v1/crates/windows-link/0.2.1/download",
-      "source_sha256": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
-      "repository": "https://github.com/microsoft/windows-rs",
-      "texts": [
-        {
-          "path": "licenses/rust/windows-link-0.2.1/license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "path": "licenses/rust/windows-link-0.2.1/license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
       "name": "zmij",
       "version": "1.0.23",
       "license": "MIT",
@@ -1841,25 +1781,6 @@
         {
           "path": "licenses/python/platformdirs-4.14.5/licenses/LICENSE",
           "sha256": "29e0fd62e929850e86eb28c3fdccf0cefdf4fa94879011cffb3d0d4bed6d4db6"
-        }
-      ]
-    },
-    {
-      "ecosystem": "PyPI",
-      "name": "pybullet",
-      "version": "3.2.7",
-      "license": "zlib",
-      "authors": "Erwin Coumans, Yunfei Bai, Jasmine Hsu",
-      "source": "https://pypi.org/project/pybullet/3.2.7/",
-      "scope": "locked release dependency, selected by platform and installer profile",
-      "texts": [
-        {
-          "path": "licenses/python/pybullet-3.2.7/licenses/AUTHORS.txt",
-          "sha256": "bc08fcb79ed822e775cb81380684f24fd1eb70ab80fa1a5e95726e48a726d878"
-        },
-        {
-          "path": "licenses/python/pybullet-3.2.7/licenses/LICENSE.txt",
-          "sha256": "885cd516a8420acb7c3e0b1a7119913b686495001ae564e3229740460e8cff59"
         }
       ]
     },

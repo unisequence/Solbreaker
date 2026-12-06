@@ -4885,7 +4885,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 vx, _, vz = self.world.motion[vehicle.entity_id].velocity
                 self.world.add_flight_velocity(vehicle.entity_id,
                     ((pull[0]-vx)*trap_response, 0., (pull[1]-vz)*trap_response))
-        if ((self.gravity_mode or (self.world is not None and self.world.motion[vehicle.entity_id].protect_jump_landing))
+        if ((self.gravity_mode or (self.world is not None and getattr(self.world.motion[vehicle.entity_id], 'protect_jump_landing', False)))
                 and airborne and vehicle.alive):
             self._gravity_air_control(vehicle, flags, dt)
         turn = int(bool(flags&8))-int(bool(flags&4))

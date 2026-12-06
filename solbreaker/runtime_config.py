@@ -28,7 +28,6 @@ def pop_update_result() -> str:
 class RuntimeConfig:
     """Typed snapshot of active SOLBREAKER_* runtime flags."""
     # Physics & simulation
-    physics_core: str = 'unified'
     drive_trace: bool = False
     experimental_ground_impacts: bool = True
     sim_backend: str = 'auto'
@@ -66,7 +65,6 @@ class RuntimeConfig:
     def from_env(cls, env: Mapping[str, str] | None = None) -> RuntimeConfig:
         source = os.environ if env is None else env
         return cls(
-            physics_core=env_str('SOLBREAKER_PHYSICS_CORE', 'unified', env=source),
             drive_trace=env_flag('SOLBREAKER_DRIVE_TRACE', False, env=source),
             experimental_ground_impacts=env_flag('SOLBREAKER_EXPERIMENTAL_GROUND_IMPACTS', True, env=source),
             sim_backend=env_str('SOLBREAKER_SIM_BACKEND', 'auto', env=source),

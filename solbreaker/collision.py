@@ -17,13 +17,7 @@ from .vector_math import vector_length as _vector_length
 _CONTACT_MEAN, _CONTACT_NORM = np.mean, np.linalg.norm
 _CONTACT_NUMPY = (type(_CONTACT_MEAN).__name__ == '_ArrayFunctionDispatcher'
                   and type(_CONTACT_NORM).__name__ == '_ArrayFunctionDispatcher')
-import pybullet as bullet
-try:
-    from . import _contact_queries
-except (ImportError, OSError):
-    _contact_queries = None
-if getattr(_contact_queries, 'API_VERSION', None) not in (1, 2):
-    _contact_queries = None
+_contact_queries = None
 
 from .arena_bounds import CircularZone
 from .collision_dynamics import _CollisionDynamicsMixin
@@ -34,7 +28,6 @@ from .collision_scene import (CollisionScene, Destructible, DynamicBody, GroundM
                               batches, turretless)
 from .dava_scene import geometry
 from .orientation import matrix, quaternion
-from .mesh_files import create_bullet_mesh
 from .terrain import MapTerrain
 
 
@@ -249,14 +242,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
         self.experimental_ground_impacts = (
             runtime.experimental_ground_impacts
             if experimental_ground_impacts is None else bool(experimental_ground_impacts))
-        self._unified_physics_enabled = (
-            type(self) is CollisionWorld
-            and runtime.physics_core == 'unified'
-            and (collision_zone is None or isinstance(collision_zone, CircularZone)))
-        self._native_physics_enabled = (
-            not self._unified_physics_enabled
-            and tank_collisions
-            and (collision_zone is None or isinstance(collision_zone, CircularZone)))
+        self._unified_physics_enabled = True
+        self._native_physics_enabled = False
         self._unified_physics = None
         self.cid = None
         self.closed = False
@@ -527,7 +514,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return cached[1]
 
     def auto_recovery_remaining(self, entity, *, showing=False):
-        if self._unified_physics is not None:
+        if getattr(self, '_unified_physics', None) is not None:
             return self._unified_physics.auto_recovery.get(entity)
         dynamic = self.dynamic_bodies.get(entity)
         if dynamic is None:
@@ -3978,14 +3965,9 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return (hit[0],float(hit[2]),tuple(hit[3])) if hit[0]>=0 else (None,1.,tuple(end))
 
     def _dynamic_rotation(self, entity):
-        if self._unified_physics is not None:
+        if getattr(self, '_unified_physics', None) is not None:
             return self._unified_physics.rotation_matrices.get(entity)
-        dynamic = self.dynamic_bodies.get(entity)
-        if dynamic is None:
-            return None
-        _, orientation = bullet.getBasePositionAndOrientation(
-            dynamic.body, physicsClientId=self.cid)
-        return np.asarray(bullet.getMatrixFromQuaternion(orientation), dtype=float).reshape(3, 3)
+        return None
 
     def _armor_state_snapshot_map(self, movable_armor_states):
         """Validate and locally freeze direct-query armor observations.
@@ -4057,7 +4039,6 @@ _DRIVE_PREFIX_METHODS={name:getattr(CollisionWorld,name) for name in (
     '_contacts','_inside','_has_suspension')}
 
 
-_GROUND_RAY_BATCH_SOURCE = bullet.rayTestBatch
 _GROUND_RAYS_IMPL = CollisionWorld._static_rays
 
 _COMPRESSED_CONTACT_IMPL = CollisionWorld._compressed_track_contact
@@ -4065,15 +4046,9 @@ _TRACK_INCLINE_IMPL = CollisionWorld._track_incline
 _RECOVERY_ROTATION_KEY = struct.Struct('=3d').pack
 
 _RECOVERY_SCALAR_RAY = CollisionWorld._static_ray
-_RECOVERY_RAY_TEST = bullet.rayTest
-
-_RECOVERY_CLOSEST = bullet.getClosestPoints
 _RECOVERY_CONTACT_POSE = struct.Struct('=6d').pack
 
 _RECOVERY_BLOCKING_CONTACTS = CollisionWorld._blocking_contacts
 _RECOVERY_SUPPORT_KEY = struct.Struct('=i3d').pack
 
-_PIVOT_CLOSEST = bullet.getClosestPoints
 _PIVOT_POSE_BYTES = struct.Struct('=7d').pack
-_PIVOT_BULLET_APIS = tuple((name, getattr(bullet, name)) for name in
-                           ('getClosestPoints','getNumJoints','getAABB','getOverlappingObjects'))

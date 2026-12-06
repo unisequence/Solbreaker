@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solbreaker-server"
-version = "0.5.5"
+version = "0.6.0rc1"
 description = "Solbreaker multiplayer tank server compatible with build 11.21.0.1235_7376187"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/BUNDLED_LICENSES.txt", "licenses/manifest.json", "licenses/BLITZ.md"]
-dependencies = ["lz4>=4.3,<5", "PyYAML>=6,<7", "cryptography>=43", "numpy>=1.24,<3", "pybullet==3.2.7; sys_platform == 'linux'"]
+dependencies = ["lz4>=4.3,<5", "PyYAML>=6,<7", "cryptography>=43", "numpy>=1.24,<3"]
 
 [project.scripts]
 solbreaker = "solbreaker.cli:main"
@@ -20,7 +20,7 @@ Issues = "https://github.com/unisequence/Solbreaker/issues"
 Changelog = "https://github.com/unisequence/Solbreaker/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-server = ["pybullet==3.2.7; sys_platform == 'win32'", "numpy>=1.24,<2; sys_platform == 'win32'"]
+server = ["numpy>=1.24,<2; sys_platform == 'win32'"]
 gui = ["PySide6-Essentials>=6.8,<7"]
 tui = ["textual>=1,<9"]
 support = ["Cython==3.3.1", "setuptools==84.2.1"]

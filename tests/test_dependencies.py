@@ -14,7 +14,7 @@ class DependencyTests(unittest.TestCase):
     def test_profiles_preserve_supported_platform_versions(self):
         self.assertIn('numpy-legacy', dependencies.selected_groups('server', 'linux', (3, 11), False))
         self.assertIn('numpy-modern', dependencies.selected_groups('server', 'linux', (3, 13), False))
-        self.assertIn('native-windows-physics', dependencies.selected_groups('gui', 'win32', (3, 12), True))
+        self.assertNotIn('native-windows-physics', dependencies.selected_groups('gui', 'win32', (3, 12), True))
         self.assertNotIn('physics', dependencies.selected_groups('gui', 'win32', (3, 12), False))
         with self.assertRaisesRegex(ValueError, '3.12'):
             dependencies.selected_groups('server', 'win32', (3, 13), False)

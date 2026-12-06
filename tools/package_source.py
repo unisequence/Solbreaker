@@ -138,8 +138,8 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
             linux_native=None, server_only=False, windows_physics=None,
             windows_armor=None, linux_contact=None,
             windows_contact=None, client_dll=None, depot_bundle=None):
-    if bool(windows_native) != bool(windows_wheel):
-        raise ValueError('Provide both the Windows DLL directory and the Python 3.12 Bullet wheel')
+    if windows_wheel and not windows_native:
+        raise ValueError('Windows wheel requires the Windows DLL directory')
     if windows_runtime and not windows_native:
         raise ValueError('Portable runtime requires the accepted Windows native inputs')
     if (windows_physics or windows_armor or windows_contact) and not windows_native:
@@ -178,10 +178,11 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
         contact = Path(windows_native)/'_contact_queries.pyd'
         if windows_contact is None and contact.exists():
             binaries['solbreaker/_contact_queries.pyd'] = contact
-        wheel = Path(windows_wheel)
-        if wheel.name != WHEEL:
-            raise ValueError('Expected the accepted CPython 3.12 x64 Bullet wheel')
-        binaries['wheels/'+WHEEL] = wheel
+        if windows_wheel is not None:
+            wheel = Path(windows_wheel)
+            if wheel.name != WHEEL:
+                raise ValueError('Expected the accepted CPython 3.12 x64 wheel')
+            binaries['wheels/'+WHEEL] = wheel
         for name, path in binaries.items():
             if not re.fullmatch(r'[0-9a-f]{64}', str(expected.get(path.name, ''))):
                 raise ValueError('No accepted Windows SHA-256 for '+path.name+
