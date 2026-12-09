@@ -16,7 +16,22 @@ from .resource_source import inspect_game
 
 DOWNLOAD_COMMAND = f'download_depot {STEAM_APP} {STEAM_DEPOT} {STEAM_MANIFEST}'
 DEPOT_FOLDER = f'Solbreaker-depot-{STEAM_MANIFEST}'
+SERVER_DEPOT_FOLDER = f'Solbreaker-server-depot-{STEAM_MANIFEST}'
 CATALOG = Path(__file__).with_name('assets')/'build-11.21.0.1235_7376187-files.json.gz'
+
+_SERVER_EXCLUDED_PREFIXES = (
+    'Data/WwiseSound/',
+    'Data/Gfx/',
+    'Data/replays/',
+    'Data/Fonts/',
+    'Data/UI/',
+    'Data/Shaders/',
+    'Data/Materials/',
+    'Data/Video/',
+)
+_SERVER_EXCLUDED_EXTENSIONS = (
+    '.dds', '.pvr', '.png', '.webp', '.jpg', '.tga', '.tex', '.anim',
+)
 
 
 def bundled_downloader(root=Path(__file__).resolve().parents[1]):
@@ -142,3 +157,82 @@ def restore_stock_exe_from_depot(lab: Path, manifest: dict, *, downloader=None, 
     updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
     client_patch._write_manifest(lab / 'manifest.json', updated)
     return updated
+
+
+def server_depot_files(catalog=CATALOG):
+    """Return catalog entries needed by the headless server (~1 GB instead of ~20.8 GB)."""
+    entries = json.loads(gzip.decompress(Path(catalog).read_bytes()))
+    selected = []
+    for name, size, checksum in entries:
+        if name == 'wotblitz.exe':
+            selected.append((name, size, checksum))
+            continue
+        if not name.startswith('Data/') or name.startswith(_SERVER_EXCLUDED_PREFIXES):
+            continue
+        base = name[:-5] if name.endswith('.dvpl') else name
+        if base.endswith(_SERVER_EXCLUDED_EXTENSIONS):
+            continue
+        selected.append((name, size, checksum))
+    return selected
+
+
+def qr_depot_command(downloader, target_dir: Path, *, filelist_path: Path | None = None) -> list[str]:
+    """Build DepotDownloader args to download the pinned 11.21 depot via terminal QR."""
+    cmd = [
+        str(downloader),
+        '-app', str(STEAM_APP),
+        '-depot', str(STEAM_DEPOT),
+        '-manifest', str(STEAM_MANIFEST),
+        '-qr',
+        '-dir', str(target_dir),
+    ]
+    if filelist_path is not None:
+        cmd.extend(['-filelist', str(filelist_path)])
+    return cmd
+
+
+def download_depot_qr(
+    target_dir: Path | None = None,
+    *,
+    server_only: bool = True,
+    downloader=None,
+    run_command=None,
+    catalog=CATALOG,
+) -> dict:
+    """Download pinned 11.21 depot files via DepotDownloader -qr (optionally server-only -filelist)."""
+    exe_tool = downloader or bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
+    if not exe_tool:
+        raise ValueError(
+            'DepotDownloader не найден. Положи бинарник в tools/depotdownloader/ или установи его в PATH.'
+        )
+    if target_dir is None:
+        folder = SERVER_DEPOT_FOLDER if server_only else DEPOT_FOLDER
+        target_dir = Path.home() / folder
+    target_dir = Path(target_dir).expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    runner = run_command or (lambda cmd: subprocess.run(cmd, check=False).returncode)
+
+    if server_only:
+        selected = server_depot_files(catalog=catalog)
+        with tempfile.TemporaryDirectory(prefix='solbreaker-filelist-') as tmp:
+            filelist = Path(tmp) / 'server-filelist.txt'
+            filelist.write_text(''.join(f'{name}\n' for name, _, _ in selected), encoding='utf-8')
+            cmd = qr_depot_command(exe_tool, target_dir, filelist_path=filelist)
+            code = runner(cmd)
+    else:
+        selected = json.loads(gzip.decompress(Path(catalog).read_bytes()))
+        cmd = qr_depot_command(exe_tool, target_dir)
+        code = runner(cmd)
+
+    if code != 0:
+        raise ValueError(
+            f'DepotDownloader завершился с ошибкой ({code}). '
+            'Проверь вход по QR в приложении Steam и попробуй ещё раз.'
+        )
+    facts = inspect_game(target_dir)
+    return dict(
+        facts,
+        server_only=server_only,
+        files=len(selected),
+        bytes=sum(size for _, size, _ in selected),
+    )

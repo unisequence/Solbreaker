@@ -1,2 +1,2 @@
 """Solbreaker multiplayer tank server."""
-__version__ = "0.6.0rc2"
+__version__ = "0.6.0rc3"

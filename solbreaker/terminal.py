@@ -13,6 +13,7 @@ from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Rich
 from . import __version__
 from .build_info import COMPATIBILITY
 from .management import Manager, Settings, read_log
+from .steam_depot import SERVER_DEPOT_FOLDER, download_depot_qr
 
 
 class ExportPath(ModalScreen):
@@ -86,6 +87,7 @@ class Terminal(App):
                         yield Button('Запустить', id='server', variant='primary')
                         yield Button('Остановить', id='stop')
                         yield Button('Подготовить', id='prepare-server')
+                        yield Button('Скачать сборку (QR)', id='download-server-depot')
                     yield Label('Обслуживание', classes='section')
                     yield Label('Резервное копирование выполняется с остановленным сервером.', classes='help')
                     with Horizontal(classes='buttons'):
@@ -147,6 +149,8 @@ class Terminal(App):
                 self.manager.stop_server()
             elif action == 'export':
                 self.push_screen(ExportPath(), self.export_profile)
+            elif action == 'download-server-depot':
+                self.download_server_depot()
             else:
                 self.save_settings()
                 if action == 'save':
@@ -167,6 +171,37 @@ class Terminal(App):
                 self.query_one(TabbedContent).active = 'log-tab'
             except (OSError, ValueError) as error:
                 self.notify(str(error), severity='error')
+
+    def download_server_depot(self):
+        if self.manager.busy:
+            self.notify('Дождись завершения текущей операции', severity='warning')
+            return
+        self.save_settings()
+        current_game = self.manager.settings.game.strip()
+        target_dir = Path(current_game) if current_game else (Path.home() / SERVER_DEPOT_FOLDER)
+        result = None
+        error_text = None
+        with self.suspend():
+            print(f'Скачивание серверной сборки 11.21 (~1 ГБ) в {target_dir}')
+            print('Отсканируй QR-код в мобильном приложении Steam.\n', flush=True)
+            try:
+                result = download_depot_qr(target_dir, server_only=True)
+            except (OSError, ValueError, KeyboardInterrupt) as error:
+                error_text = str(error) or 'Скачивание прервано'
+                print(f'\nОшибка: {error_text}', flush=True)
+                try:
+                    input('Нажми Enter, чтобы вернуться в TUI...')
+                except EOFError:
+                    pass
+        if error_text is not None:
+            self.notify(error_text, severity='error', timeout=8)
+            return
+        if result is not None:
+            self.query_one('#field-game', Input).value = result['game']
+            self.save_settings()
+            size_mb = result['bytes'] / (1024 * 1024)
+            self.manager.notice = f"Серверная сборка готова ({size_mb:.0f} МБ): {result['game']}"
+            self.notify('Серверная сборка скачана и выбрана', timeout=6)
 
     def refresh_status(self):
         try:

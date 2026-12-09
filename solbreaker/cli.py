@@ -127,6 +127,12 @@ def main(argv=None):
     origin = importing.add_mutually_exclusive_group(required=True)
     origin.add_argument('--connection', type=Path)
     origin.add_argument('--url')
+    downloading = commands.add_parser(
+        'download-depot',
+        help='Download pinned 11.21 Steam depot via DepotDownloader QR (server-only -filelist by default)',
+    )
+    downloading.add_argument('--dir', type=Path, default=None, help='Target directory for downloaded depot files')
+    downloading.add_argument('--full', action='store_true', help='Download the full ~20.8 GB depot instead of server-only ~1 GB')
     args = parser.parse_args(argv)
     if args.command == 'camouflage' and args.vehicles and (args.set is not None or args.clear):
         camouflage.error('--vehicles cannot be combined with --set or --clear')
@@ -227,6 +233,9 @@ def main(argv=None):
         elif args.command == 'prepare-client-registration':
             from .client_registration import install
             result = install(args.lab)
+        elif args.command == 'download-depot':
+            from .steam_depot import download_depot_qr
+            result = download_depot_qr(args.dir, server_only=not args.full)
         else:
             handlers = [logging.StreamHandler()]
             if args.log_file:

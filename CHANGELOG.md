@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0-rc.3
+
+- Added terminal QR depot download (`DepotDownloader -qr` with a server-only `-filelist` downloading ~1 GB instead of ~20.8 GB) via `python -m solbreaker download-depot` and the new **Скачать сборку (QR)** button in `launch-tui`.
+
 ## 0.6.0-rc.2
 
 - Fixed first-time client preparation failing with `No such file or directory: .../TankMarkers.yaml.dvpl` by restoring the stock 11.21 marker paths (`Minimap.yaml.dvpl` and `VehicleUIObjectMarker.yaml.dvpl`) in `solbreaker/client_recon.py`.
