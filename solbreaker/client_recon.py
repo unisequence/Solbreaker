@@ -5,8 +5,9 @@ The native recon hooks live in solbreaker/native/client_dll/recon_bridge.c.
 from __future__ import annotations
 
 MARKER_OPACITY = {
-    "UI/Screens/Battle/TankMarkers/TankMarkers.yaml.dvpl": "TankMarker",
-    "UI/Screens/Battle/TankMarkers/TankMarkersMinimap.yaml.dvpl": "TankMarkerMinimap",
+    "UI/Screens/Battle/Minimap.yaml.dvpl": "VehicleMarker",
+    "UI/Screens/Battle/VehicleUIObjectMarker/VehicleUIObjectMarker.yaml.dvpl":
+        "VehicleUIObjectMarker",
 }
 
 

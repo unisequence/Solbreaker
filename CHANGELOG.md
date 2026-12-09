@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0-rc.2
+
+- Fixed first-time client preparation failing with `No such file or directory: .../TankMarkers.yaml.dvpl` by restoring the stock 11.21 marker paths (`Minimap.yaml.dvpl` and `VehicleUIObjectMarker.yaml.dvpl`) in `solbreaker/client_recon.py`.
+- Kept camo unlocks in the account bootstrap packet and capped close-contact grounded yaw spin in `solbreaker_physics_core`.
+
 ## 0.6.0-rc.1
 
 - Replaced the split Bullet/PyBullet physics backend with a single 6DOF Rapier3D
