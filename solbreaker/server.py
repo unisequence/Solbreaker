@@ -390,10 +390,13 @@ async def serve(lab: Path, *, sandbox=False, resource_client=None):
     transports = []
     listeners = []
     try:
+        endpoint = BaseEndpoint(server)
+        if endpoint.progression is not None:
+            endpoint.progression.warm_catalog()
         udp, _ = await open_datagram(lambda: LoginEndpoint(server),
             local_addr=server.network.listen_login.pair)
         transports.append(udp)
-        base, endpoint = await open_datagram(lambda: BaseEndpoint(server),
+        base, _ = await open_datagram(lambda: endpoint,
             local_addr=server.network.listen_base.pair, batch_receive=True)
         transports.append(base)
         http = await asyncio.start_server(server.http, *server.network.listen_http.pair, limit=16384,

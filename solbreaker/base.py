@@ -85,6 +85,8 @@ class ClientSession:
     result_sent: bool = False
     load_grace_until: float = 0.
     account_revision: int | None = None
+    account_sync_task: asyncio.Task | None = None
+    account_sync_requests: dict[int, int] = field(default_factory=dict)
     report_scan_at: float = 0.
     report_ack: dict[int,tuple[int,...]] = field(default_factory=dict)
     smoothed_rtt: float | None = None
@@ -558,6 +560,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if metadata is not None:
             metadata.cancel()
         for client in self.clients.values():
+            if client.account_sync_task is not None:
+                client.account_sync_task.cancel()
             if client.queue_handle is not None:
                 client.queue_handle.cancel()
                 client.queue_handle = None
@@ -916,6 +920,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     def drop_client(self, addr, reason):
         client = self.clients.get(addr)
+        if client is not None and client.account_sync_task is not None:
+            client.account_sync_task.cancel()
         if client is not None and client.queue_handle is not None:
             client.queue_handle.cancel()
             client.queue_handle = None
@@ -2651,6 +2657,70 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 return
             self.handle_elements(addr, client, bundle)
 
+    def _send_account_sync(self, addr, client, request_id, previous, inventory, garage):
+        progress = self.server.accounts.get(client.account_id).progress
+        # A newly created native Account needs full-sync
+        # observers, including saved hangar selection.
+        # prevRev=0 still means delta in client 11.21.
+        full_sync = client.account_revision is None and not client.training_hangar_sync
+        snapshot = account_snapshot(None if full_sync else previous,
+            self.server.manifest["game"], progress, inventory, garage=garage,
+            training_return=self.choosing_training_tank(client.account_id),
+            bot_rules=self.garage_bot_rules(client.account_id),
+            proving_ground=self.proving_ground_available,
+            vehicle_locks=(locks := self.locked_vehicle_ids(client.account_id)),
+            cleared_vehicle_locks=(client.vehicle_locks-locks
+                                   if not full_sync else ()))
+        if garage is not None:
+            from .camouflage import unlocked_paints
+            snapshot['unlocks'] = {
+                'fullUnlocks': unlocked_paints(Path(self.server.manifest['game'])),
+                'vehUnlocks': {},
+            }
+        response = account_sync_response(request_id, snapshot)
+        client.vehicle_locks = locks
+        client.account_revision = progress['revision']
+        client.training_hangar_sync = False
+        client.report_scan_at = time.monotonic()+1
+        self.send(addr, client, b"\x13" + response)
+
+    async def _prepare_account_sync(self, addr, client):
+        try:
+            if self.clients.get(addr) is not client:
+                return
+            inventory = self.server.accounts.store.inventory(
+                client.account_id, self.server.manifest["game"], self.definition)
+            garage = await self.progression.prepare_login(client.account_id)
+            if self.clients.get(addr) is not client or client.phase != 'account':
+                return
+            for request_id, previous in client.account_sync_requests.items():
+                self._send_account_sync(addr, client, request_id, previous, inventory, garage)
+        except ChannelOverflow as exc:
+            self._disconnect_client(addr, str(exc) or "reliable send window exceeded")
+        except Exception as exc:
+            self._report_fault('account_sync', exc, account_id=client.account_id)
+            if self.clients.get(addr) is client:
+                self._disconnect_client(addr, 'account synchronization failed')
+        finally:
+            client.account_sync_requests.clear()
+            client.account_sync_task = None
+
+    def _handle_account_sync(self, addr, client, request_id, previous):
+        if (client.account_sync_task is not None or
+                (client.phase == 'account' and getattr(self, 'matchmaking_enabled', False)
+                 and self.progression is not None
+                 and self.progression.needs_reconciliation(client.account_id))):
+            if request_id not in client.account_sync_requests and len(client.account_sync_requests) >= 16:
+                raise ChannelOverflow('Too many pending account sync requests')
+            client.account_sync_requests.setdefault(request_id, previous)
+            if client.account_sync_task is None:
+                client.account_sync_task = asyncio.create_task(self._prepare_account_sync(addr, client))
+            return
+        inventory = self.server.accounts.store.inventory(
+            client.account_id, self.server.manifest["game"], self.definition)
+        garage = self.progression.prepare(client.account_id) if self.progression is not None else None
+        self._send_account_sync(addr, client, request_id, previous, inventory, garage)
+
     def handle_elements(self, addr, client, packet):
         if client is not None and self.clients.get(addr) is not client:
             return
@@ -2823,34 +2893,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             continue
                         if kind == 140 and command_id == 100:
                             previous = struct.unpack_from("<q", body, 4)[0]
-                            inventory = self.server.accounts.store.inventory(
-                                client.account_id, self.server.manifest["game"], self.definition)
-                            garage = (self.progression.prepare(client.account_id)
-                                      if self.progression is not None else None)
-                            progress = self.server.accounts.get(client.account_id).progress
-                            # A newly created native Account needs full-sync
-                            # observers, including saved hangar selection.
-                            # prevRev=0 still means delta in client 11.21.
-                            full_sync = client.account_revision is None and not client.training_hangar_sync
-                            snapshot = account_snapshot(None if full_sync else previous,
-                                self.server.manifest["game"], progress, inventory, garage=garage,
-                                training_return=self.choosing_training_tank(client.account_id),
-                                bot_rules=self.garage_bot_rules(client.account_id),
-                                proving_ground=self.proving_ground_available,
-                                vehicle_locks=(locks := self.locked_vehicle_ids(client.account_id)),
-                                cleared_vehicle_locks=(client.vehicle_locks-locks
-                                                       if not full_sync else ()))
-                            if garage is not None:
-                                from .camouflage import unlocked_paints
-                                snapshot['unlocks'] = {
-                                    'fullUnlocks': unlocked_paints(Path(self.server.manifest['game'])),
-                                    'vehUnlocks': {},
-                                }
-                            response = account_sync_response(request_id, snapshot)
-                            client.vehicle_locks = locks
-                            client.account_revision = progress['revision']
-                            client.training_hangar_sync = False
-                            client.report_scan_at = time.monotonic()+1
+                            self._handle_account_sync(addr, client, request_id, previous)
+                            continue
                         elif command_id == 109 and self.progression is not None:
                             response = self.vehicle_ammo(client,kind,body,request_id)
                         elif command_id == 107 and self.progression is not None:
