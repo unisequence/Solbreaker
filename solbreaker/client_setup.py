@@ -9,7 +9,7 @@ import tempfile
 from .connection import REGIONS, atomic_write, connect_client
 from .managed_depot import MARKER, is_managed_source
 from .resource_copy import activate_no_replace, copy_resource_tree, resource_tree_facts
-from .resource_source import inspect_game
+from .resource_source import CLIENT_DEPOT_REQUIRED, inspect_game, lacks_client_resources
 from .setup_progress import report, report_copy
 
 
@@ -17,6 +17,8 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
     report('Проверяем версию и файлы игры…')
     facts = inspect_game(game)
     game = Path(facts['game'])
+    if lacks_client_resources(game):
+        raise ValueError(CLIENT_DEPOT_REQUIRED)
     destination = Path(destination).expanduser().absolute()
     profile = Path(profile).resolve(strict=True)
     if destination.exists() or destination.is_symlink():

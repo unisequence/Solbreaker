@@ -91,7 +91,7 @@ def descriptor_configuration(game, descriptor):
     return research, VehicleConfiguration(**tags), raw
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=4096)
 def _ap_shells(game, nation, name, turret, gun):
     """Loadable shot tags of one gun in declared order, resolved as the loader does."""
     root = _root(game)
@@ -129,6 +129,26 @@ def _ap_shells(game, nation, name, turret, gun):
     return tuple(found)
 
 
+@lru_cache(maxsize=2048)
+def _shell_refund_credits(game, compact_id):
+    """Full credit value of one shell compact descriptor, or 0 if removed from shells.xml."""
+    if type(compact_id) is not int or compact_id < 0 or compact_id & 0xF != SHELL_KIND:
+        return 0
+    nation = _nations(game).get((compact_id >> 4) & 0xF)
+    if nation is None:
+        return 0
+    ident = str(compact_id >> 8)
+    for shell in _shells(game, nation):
+        if (shell.findtext('id') or '').strip() == ident:
+            from .catalog import AMMO_EXCHANGE_RATE
+            from .tech_tree import _price
+            credits, gold = _price(shell)
+            if gold:
+                return gold * AMMO_EXCHANGE_RATE
+            return credits or 0
+    return 0
+
+
 class ProgressionService:
     def __init__(self, store, game, default_definition=None, *, grant_all=False):
         self.store = store
@@ -136,6 +156,7 @@ class ProgressionService:
         self.default_definition = default_definition
         self.grant_all = grant_all
         self._catalog_entries = None
+        self._reconciled_accounts = set()
         self.garage = GarageStore(store)
 
     # -- catalog helpers -----------------------------------------------
@@ -288,8 +309,18 @@ class ProgressionService:
             snapshot = self.garage.provision_catalog(account_id, self._catalog_entries)
         else:
             snapshot = self.garage.snapshot(account_id)
-        selected = self._owned_vehicle(snapshot,snapshot['selected_id'])
-        return self._normalize_ammunition(account_id,selected)
+        if account_id not in self._reconciled_accounts:
+            for vehicle in list(snapshot['vehicles']):
+                updated = self._reconcile_vehicle_ammunition(account_id, vehicle)
+                if updated is not None:
+                    snapshot = updated
+                    vehicle = self._owned_vehicle(snapshot, vehicle['id'])
+                updated = self._reconcile_vehicle_equipment(account_id, vehicle)
+                if updated is not None:
+                    snapshot = updated
+            self._reconciled_accounts.add(account_id)
+        selected = self._owned_vehicle(snapshot, snapshot['selected_id'])
+        return self._normalize_ammunition(account_id, selected)
 
     snapshot = prepare
 
@@ -310,17 +341,100 @@ class ProgressionService:
 
     def select(self, account_id, inventory_id, operation_id=None):
         vehicle = self._owned_vehicle(self.prepare(account_id), inventory_id)
-        self._normalize_ammunition(account_id,vehicle)
+        self._normalize_ammunition(account_id, vehicle)
         return self.garage.select_vehicle(account_id, inventory_id, operation_id=operation_id)
+
+    def _reconcile_vehicle_ammunition(self, account_id, vehicle):
+        """Migrate stale/overflow shells for one vehicle and refund their credit cost."""
+        from .tech_tree import load_ammo_layout
+        research, base_cfg, raw = descriptor_configuration(self.game, vehicle['descriptor'])
+        ids, capacity = load_ammo_layout(self.game, research.nation, research.name, base_cfg)
+        valid_tags = _ap_shells(self.game, research.nation, research.name,
+                                base_cfg.turret, base_cfg.gun)
+        default_tag = valid_tags[0] if valid_tags else self._shell_tag(
+            research.nation, research.nation_id, ids[0])
+        allowed = set(ids)
+        shells = vehicle.get('shells')
+        bad_shells = (
+            not isinstance(shells, list) or not shells or len(shells) % 2
+            or any(type(v) is not int or v < 0 for v in shells)
+            or len(set(shells[::2])) * 2 != len(shells)
+            or any(cd not in allowed for cd in shells[::2])
+            or sum(shells[1::2]) > capacity
+        )
+        saved_tag = (vehicle.get('configuration') or {}).get('shell')
+        tag_set = set(valid_tags) if valid_tags else {default_tag}
+        bad_config = bool(default_tag and saved_tag not in tag_set)
+        _, _, _, _, _, _, turret, gun, _ = _DESCRIPTOR.unpack(raw)
+        key = (item_cd('turret', turret, research.nation_id), item_cd('gun', gun, research.nation_id))
+        bad_layout = False
+        for entry in vehicle.get('ammo_layouts') or ():
+            if (entry.get('turret_cd'), entry.get('gun_cd')) == key:
+                eshells = entry.get('shells')
+                if (not isinstance(eshells, list) or len(eshells) % 2
+                        or any(type(v) is not int for v in eshells)
+                        or any(abs(cd) not in allowed for cd in eshells[::2])
+                        or any(n < 0 for n in eshells[1::2])
+                        or sum(eshells[1::2]) > capacity):
+                    bad_layout = True
+                    break
+        if not (bad_shells or bad_config or bad_layout):
+            return None
+        shell_cds = set(ids)
+        if isinstance(shells, list):
+            for cd in shells[::2]:
+                if type(cd) is int and cd >= 0:
+                    shell_cds.add(cd)
+        refund_prices = {cd: _shell_refund_credits(self.game, cd) for cd in shell_cds}
+        return self.garage.reconcile_ammunition(
+            account_id, vehicle['id'],
+            allowed_shells=ids, capacity=capacity,
+            default_shell_tag=default_tag,
+            valid_shell_tags=tag_set,
+            refund_prices=refund_prices,
+            layout_key=key)
+
+    def _reconcile_vehicle_equipment(self, account_id, vehicle):
+        """Migrate obsolete device tags if a vehicle's optDevicePreset changed across updates."""
+        loadout = vehicle.get('loadout')
+        if not loadout or not loadout.get('devices'):
+            return None
+        from .loadouts import OPTIONAL_DEVICE, load_catalog
+        catalog = load_catalog(self.game)
+        research = self.resolve_type(vehicle['type_cd'])
+        preset = catalog.equipment_slots(catalog.vehicle_preset(research.nation, research.name))
+        by_tag = {item.tag: item.ident for item in catalog.optional_devices}
+        by_id = {item.ident: item.tag for item in catalog.optional_devices}
+        devices = list(loadout['devices'])
+        unlocked = int(loadout.get('unlocked', 0))
+        changed = False
+        for slot in range(9):
+            tag = devices[slot]
+            if tag is None:
+                continue
+            ident = by_tag.get(tag)
+            if ident is None or ident not in preset[slot]:
+                replacement = None
+                if (unlocked >> slot) & 1:
+                    default_id = next((d for d in preset[slot] if d is not None), None)
+                    replacement = by_id.get(default_id) if default_id is not None else None
+                devices[slot] = replacement
+                changed = True
+        if not changed:
+            return None
+        return self.garage.reconcile_equipment(account_id, vehicle['id'], devices)
 
     def _normalize_ammunition(self, account_id, vehicle):
         # The native three-row editor requires explicit zero-count entries.
         # Resolve only this vehicle's installed gun; never build battle assets.
+        reconciled = self._reconcile_vehicle_ammunition(account_id, vehicle)
+        if reconciled is not None:
+            return reconciled
         from .tech_tree import load_ammo_layout
-        research, configuration, _ = self._configuration(vehicle['descriptor'],vehicle['shells'])
-        ids, capacity = load_ammo_layout(self.game,research.nation,research.name,configuration)
-        return self.garage.set_ammo_loadout(account_id,vehicle['id'],vehicle['shells'],
-                                           allowed_shells=ids,capacity=capacity)
+        research, configuration, _ = self._configuration(vehicle['descriptor'], vehicle['shells'])
+        ids, capacity = load_ammo_layout(self.game, research.nation, research.name, configuration)
+        return self.garage.set_ammo_loadout(account_id, vehicle['id'], vehicle['shells'],
+                                            allowed_shells=ids, capacity=capacity)
 
     def set_ammo(self, account_id, inventory_id, shell_cd, count, operation_id=None):
         """Set the owned vehicle's AP loadout quantity, bounded by its gun capacity."""

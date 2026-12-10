@@ -92,9 +92,30 @@ def device_vector(devices):
     return packed_blob(bytes(devices))
 
 
+def hit_marks_vector(marks):
+    """Vehicle property6 hitMarks: varlen count + 16-byte <QBIBBB entries.
+
+    Decoded by 0x177bd40 -> VehicleGameLogic::set_hitMarks (0x1841f60).
+    Fields: (segment u64, shot_result u8, shell_cd u32, armor_mm u8, angle u8, mat_kind u8).
+    """
+    marks = tuple(marks)
+    if len(marks) > 254:
+        raise ValueError('Too many vehicle hit marks')
+    body = bytearray([len(marks)])
+    for segment, shot_result, shell_cd, armor_mm, angle, mat_kind in marks:
+        body += struct.pack('<QBIBBB', segment, shot_result, shell_cd, armor_mm, angle, mat_kind)
+    return bytes(body)
+
+
+def hit_marks_message(entity_id, marks):
+    """Full Vehicle hitMarks snapshot (property6, message ID 158+6=164)."""
+    return b'\x12' + struct.pack('<I', entity_id) + variable8(164, hit_marks_vector(marks))
+
+
 def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_ID, team=1,
                    alias=0, direction=(0.,0.,0.), max_health=None, optional_devices=(),
-                   critical_devices=(), destroyed_devices=(), gun_angles=None, state_modifiers=()):
+                   critical_devices=(), destroyed_devices=(), gun_angles=None, state_modifiers=(),
+                   hit_marks=()):
     # Vehicle type 2, readCellProperties 0x177b710; publicInfo reader
     # 0x174a210 contains name, descriptor, team and prebattle ID.
     # VehicleGameLogic::MakeConfigFromVehicleCompactDescr reads +0x98.
@@ -107,7 +128,8 @@ def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_
         gun_angles = struct.pack('<H',(512 << 6) | 46)
     if not isinstance(gun_angles,bytes) or len(gun_angles)!=2:
         raise ValueError('Invalid gun angle encoding')
-    count = 6 + bool(optional_devices) + bool(critical_devices) + bool(destroyed_devices) + bool(state_modifiers)
+    count = (6 + bool(optional_devices) + bool(critical_devices) + bool(destroyed_devices)
+             + bool(state_modifiers) + bool(hit_marks))
     props = (bytes([count]) + b"\x01" + bytes([health>0]) + b"\x02" + gun_angles
              + b"\x03" + struct.pack("<h", health)
              + b"\x04\0\0" + b"\x05" + public_info
@@ -124,6 +146,8 @@ def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_
         props += b'\x09' + device_vector(destroyed_devices)
     if state_modifiers:
         props += b'\x07' + device_vector(state_modifiers)
+    if hit_marks:
+        props += b'\x06' + hit_marks_vector(hit_marks)
     body = b"\0" + struct.pack("<IH6f", entity_id, 2, *position, *direction) + props
     return b"\x0a" + struct.pack("<IB", entity_id, alias) + variable16(9, body)
 
@@ -721,7 +745,9 @@ def vehicle_spawn_parts(arena, vehicle, alias, *, pose=None, health=None, viewer
         # The client's particle tree is still being built for new entities.
         # Apply the boss aura at battle start or in the reconnect snapshot.
         state_modifiers=tuple(modifier for modifier in getattr(arena, 'state_modifiers', lambda _: ())(vehicle)
-                              if modifier not in (big_boss.BOSS_AURA_MODIFIER, big_boss.SUPPLY_AURA_MODIFIER)))
+                              if modifier not in (big_boss.BOSS_AURA_MODIFIER, big_boss.SUPPLY_AURA_MODIFIER)),
+        hit_marks=() if (viewer is not None and mad_games.concealed(vehicle, viewer.team))
+        else tuple(getattr(vehicle, 'hit_marks', ())))
     armor_state = movable_armor_states_message(vehicle, entity_id=entity)
     if armor_state:
         # Dynamic property16 is applied only after the Vehicle exists.
@@ -1194,6 +1220,10 @@ def aim_time_message(aiming, aim_factor, progress, *, remaining=None):
     return b'\x13' + variable8(96, b'\x03TFS1AIMT' + struct.pack('<I', tenths) + b'\0')
 
 
+def salvo_hud_message(duration_ms):
+    return b'\x13' + variable8(96, b'\x03TFS1SLVO' + struct.pack('<I', max(0, int(duration_ms))) + b'\0')
+
+
 # Detailed pose followed by gun and engine properties for the same entity.
 _WORLD_MOTION_ROW = struct.Struct('<BI6fBIB2sBIBBB')
 
@@ -1539,6 +1569,8 @@ def reconnect_message_parts(arena, player, *, refresh_period=True, kept_timed_fx
         parts.append(module_state_messages(entity, critical, destroyed))
         parts.append(state_modifiers_message(entity, _visible_modifiers(
             arena, player, vehicle, getattr(arena, 'state_modifiers', lambda _: ())(vehicle))))
+        if (marks := getattr(vehicle, 'hit_marks', ())) and not mad_games.concealed(vehicle, player.team):
+            parts.append(hit_marks_message(entity, marks))
         if vehicle is own:
             # A reconnect creates new TrackHealth extras; let property7
             # register them before the owner-only Avatar19 lookup by index.

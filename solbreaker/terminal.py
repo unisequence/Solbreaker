@@ -13,6 +13,7 @@ from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Rich
 from . import __version__
 from .build_info import COMPATIBILITY
 from .management import Manager, Settings, read_log
+from .resource_source import CLIENT_DEPOT_REQUIRED, lacks_client_resources
 from .steam_depot import SERVER_DEPOT_FOLDER, download_depot_qr
 
 
@@ -100,6 +101,7 @@ class Terminal(App):
                     yield Button('Играть', id='play', variant='primary')
                     yield Button('Подготовить карты', id='prepare-maps')
                     yield Button('Подготовить клиент', id='prepare-client')
+                yield Label(CLIENT_DEPOT_REQUIRED, id='client-depot-help', classes='help')
                 yield Static('', id='map-preparation', markup=False)
             with TabPane('Пути', id='paths-tab'):
                 with VerticalScroll():
@@ -141,6 +143,15 @@ class Terminal(App):
         settings = Settings(**values)
         self.manager.update_settings(settings)
         settings.save(self.config)
+
+    def on_input_changed(self, event: Input.Changed):
+        if event.input.id == 'field-game':
+            self.refresh_client_preparation(event.value.strip())
+
+    def refresh_client_preparation(self, game):
+        missing_ui = lacks_client_resources(game)
+        self.query_one('#prepare-client', Button).disabled = missing_ui
+        self.query_one('#client-depot-help', Label).display = missing_ui
 
     def on_button_pressed(self, event):
         action = event.button.id
@@ -209,9 +220,11 @@ class Terminal(App):
             start = self.query_one('#server', Button)
             stop = self.query_one('#stop', Button)
             prepare_maps = self.query_one('#prepare-maps', Button)
+            game = self.query_one('#field-game', Input).value.strip()
         except NoMatches:
             # The timer can fire while a modal is open or during screen teardown.
             return
+        self.refresh_client_preparation(game)
         status = self.manager.server_status()
         status_line.update('Solbreaker  /  '+status)
         owned = self.manager.server is not None and self.manager.server.running

@@ -7,6 +7,9 @@ from xml.etree import ElementTree as ET
 
 from .build_info import BUILD_SHA256, VERSION
 
+BASE_HEADER = 'UI/Screens3/Lobby/Common/Headers/BaseHeader.yaml.dvpl'
+CLIENT_DEPOT_REQUIRED = 'Для подготовки клиента выбери папку полной сборки игры с файлами интерфейса.'
+
 _VEHICLES = Path('Data/XML/item_defs/vehicles')
 _NAME = re.compile(r'[A-Za-z0-9_-]+')
 
@@ -46,6 +49,16 @@ def validate_vehicle_catalog(game):
                 raise VehicleCatalogError(path, unreadable=True) from error
             if not stat.S_ISREG(info.st_mode) or info.st_size < dvpl.FOOTER.size:
                 raise VehicleCatalogError(path, unreadable=True)
+
+
+def lacks_client_resources(game):
+    if not game:
+        return False
+    try:
+        game = Path(game).expanduser()
+        return (game/'wotblitz.exe').is_file() and not (game/'Data'/BASE_HEADER).is_file()
+    except (OSError, RuntimeError):
+        return False
 
 
 def inspect_game(game):

@@ -37,11 +37,19 @@ def pack_segment(kind, component, bounds, point, direction):
     # half a quantization cell for floating-point/mesh boundary disagreement.
     if any(p<a-s/510 or p>b+s/510 for p,a,b,s in zip(point,low,high,size)):
         return None
-    first=tuple(max(a,min(b,p)) for p,a,b in zip(point,low,high))
-    limits=[((b-p)/d if d>0 else (a-p)/d) for p,d,a,b in zip(first,direction,low,high) if abs(d)>1e-12]
-    distance=min(limits)
-    if distance<=0:return None
-    second=tuple(p+d*distance for p,d in zip(first,direction))
+    hit = tuple(max(a, min(b, p)) for p, a, b in zip(point, low, high))
+    # Pull the ray start back along -direction (up to 0.5m inside the AABB) so that
+    # u8 quantization never places `first` behind the armor triangle, letting the client's
+    # raycast hit the exterior surface and project the native penetration/ricochet decal.
+    d_len = math.hypot(*direction)
+    back_limits = [((p - a) / d if d > 0 else (b - p) / (-d)) for p, d, a, b in zip(hit, direction, low, high) if abs(d) > 1e-12]
+    back_dist = min(min(back_limits) if back_limits else 0.0, 0.5 / d_len)
+    first = tuple(max(a, min(b, p - d * back_dist)) for p, d, a, b in zip(hit, direction, low, high))
+    limits = [((b - p) / d if d > 0 else (a - p) / d) for p, d, a, b in zip(hit, direction, low, high) if abs(d) > 1e-12]
+    distance = min(limits)
+    if distance <= 0 and back_dist <= 0:
+        return None
+    second = tuple(max(a, min(b, p + d * max(distance, 0.0))) for p, d, a, b in zip(hit, direction, low, high))
     def quantize(p):return tuple(max(0,min(255,int((v-a)/s*255+.5))) for v,a,s in zip(p,low,size))
     a,b=quantize(first),quantize(second)
     if a==b:return None

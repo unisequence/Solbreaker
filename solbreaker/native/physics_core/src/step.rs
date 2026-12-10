@@ -2,9 +2,25 @@
 
 use crate::types::*;
 use rapier3d_f64::na::{Matrix3, Point3, Vector3};
+use rapier3d_f64::prelude::RigidBodyHandle;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use tfs_sim_core::Pose;
+
+struct TankSubstepWork {
+    eid: u32,
+    rb_handle: RigidBodyHandle,
+    pre_state: (Point3<f64>, Matrix3<f64>, Vector3<f64>, Vector3<f64>, bool),
+    origin_y: f64,
+    was_grounded: bool,
+    now_grounded: bool,
+    new_road: Option<Pose>,
+    steep_spinout: bool,
+    fall_witnesses: Vec<FallWitness>,
+    linear_impulse: Vector3<f64>,
+    torque_impulse: Vector3<f64>,
+}
 
 impl UnifiedWorld {
     pub fn step(&mut self, dt: f64, commands: &[UnifiedStepCommand]) -> Result<Vec<UnifiedStepResult>, String> {
@@ -42,7 +58,8 @@ impl UnifiedWorld {
         let mut step_ram_best: BTreeMap<(u32, u32), RamRecord> = BTreeMap::new();
 
         for _sub in 0..substeps {
-            self.refresh_queries();
+            // QueryPipeline is already updated at the end of the previous step()/command and
+            // by physics_pipeline.step(..., Some(&mut self.query_pipeline)) on each substep.
 
             // Update circular collision zone memberships if configured
             if self.collision_zone.is_some() {
@@ -65,30 +82,25 @@ impl UnifiedWorld {
                 }
             }
 
-            // Snapshot pre-substep rigid states for impact closing speeds
+            // Snapshot pre-substep rigid states & compute 16-station suspension/track impulses
+            // in parallel across tanks via Rayon, then apply deterministically in entity order.
             let mut pre_states: BTreeMap<u32, (Point3<f64>, Matrix3<f64>, Vector3<f64>, Vector3<f64>, bool)> =
                 BTreeMap::new();
 
             let entity_ids: Vec<u32> = self.tanks.keys().copied().collect();
-            for &eid in &entity_ids {
-                let (present, rb_handle, spec_mass, local_com, inertia_diag, max_slope, var_a, var_b, was_grounded) = {
-                    let t = &self.tanks[&eid];
-                    (
-                        t.present && !t.frozen,
-                        t.rb_handle,
-                        t.spec.mass,
-                        t.spec.local_com,
-                        t.spec.inertia_diag,
-                        t.spec.max_slope,
-                        t.spec.var_a,
-                        t.spec.var_b,
-                        t.grounded,
-                    )
-                };
-                if !present {
-                    continue;
+            let compute_tank = |&eid: &u32| -> Option<TankSubstepWork> {
+                let t = &self.tanks[&eid];
+                if !t.present || t.frozen {
+                    return None;
                 }
-
+                let rb_handle = t.rb_handle;
+                let spec_mass = t.spec.mass;
+                let local_com = t.spec.local_com;
+                let inertia_diag = t.spec.inertia_diag;
+                let max_slope = t.spec.max_slope;
+                let var_a = t.spec.var_a;
+                let var_b = t.spec.var_b;
+                let was_grounded = t.grounded;
                 let cmd = cmd_map.get(&eid).copied().unwrap_or(UnifiedStepCommand {
                     entity: eid,
                     flags: 0,
@@ -103,19 +115,21 @@ impl UnifiedWorld {
                 });
                 let piloted = (cmd.flags & CMD_PILOTED_FLIGHT) != 0;
 
-                let (iso, v_com, omega) = {
-                    let rb = &self.rigid_body_set[rb_handle];
-                    (*rb.position(), *rb.linvel(), *rb.angvel())
-                };
+                let rb = &self.rigid_body_set[rb_handle];
+                let iso = *rb.position();
+                let v_com = *rb.linvel();
+                let omega = *rb.angvel();
                 let origin = iso.translation.vector;
                 let rot_mat = *iso.rotation.to_rotation_matrix().matrix();
                 let com_world = Point3::from(origin + rot_mat * local_com.coords);
-                pre_states.insert(eid, (com_world, rot_mat, v_com, omega, was_grounded));
+                let pre_state = (com_world, rot_mat, v_com, omega, was_grounded);
 
-                if !was_grounded {
-                    let t_mut = self.tanks.get_mut(&eid).unwrap();
-                    t_mut.fall_peak_y = t_mut.fall_peak_y.max(origin.y);
-                }
+                let peak_y = if !was_grounded {
+                    t.fall_peak_y.max(origin.y)
+                } else {
+                    t.fall_peak_y
+                };
+                let episode = t.fall_episode;
 
                 let right = rot_mat.column(0).into_owned();
                 let up = rot_mat.column(1).into_owned();
@@ -131,6 +145,7 @@ impl UnifiedWorld {
                 let mut max_a = f64::NEG_INFINITY;
                 let mut min_b = f64::INFINITY;
                 let mut max_b = f64::NEG_INFINITY;
+                let mut local_witnesses: Vec<FallWitness> = Vec::new();
 
                 let omega_h = self.suspension_omega; // heave natural frequency
                 let static_sag = self.gravity / (omega_h * omega_h);
@@ -141,11 +156,7 @@ impl UnifiedWorld {
                 };
 
                 if !piloted && up.y > 0.22 {
-                    let stations = self.tanks[&eid].spec.stations.clone();
-                    let peak_y = self.tanks[&eid].fall_peak_y;
-                    let episode = self.tanks[&eid].fall_episode;
-
-                    for st in &stations {
+                    for st in &t.spec.stations {
                         let rel_origin = rot_mat * Vector3::new(st.a, st.p, st.b);
                         let p_world = origin + rel_origin;
                         let (ground_y, n_surf, _on_map) =
@@ -196,7 +207,7 @@ impl UnifiedWorld {
                             if !was_grounded && v_n < -1.5 && st.weight > 0.0 {
                                 let drop_h = (peak_y - origin.y).max(0.0);
                                 let local_n = rot_mat.transpose() * n_surf;
-                                self.fall_witnesses.push(FallWitness {
+                                local_witnesses.push(FallWitness {
                                     entity: eid,
                                     episode,
                                     local_point: [st.a, st.p, st.b],
@@ -231,8 +242,8 @@ impl UnifiedWorld {
                 };
 
                 // Update road reference pose
-                if contact_weight > 0.15 {
-                    let yaw_cur = self.tanks[&eid].pose.yaw;
+                let new_road = if contact_weight > 0.15 {
+                    let yaw_cur = t.pose.yaw;
                     let fwd_raw = Vector3::new(yaw_cur.sin(), 0.0, yaw_cur.cos());
                     let fwd_proj = fwd_raw - road_n * fwd_raw.dot(&road_n);
                     let (r_pitch, r_roll) = if fwd_proj.norm_squared() > 1e-8 {
@@ -245,15 +256,17 @@ impl UnifiedWorld {
                         (0.0, 0.0)
                     };
                     let road_y = road_y_accum / contact_weight;
-                    self.tanks.get_mut(&eid).unwrap().road = Pose {
+                    Some(Pose {
                         x: origin.x,
                         y: road_y,
                         z: origin.z,
                         yaw: yaw_cur,
                         pitch: r_pitch,
                         roll: r_roll,
-                    };
-                }
+                    })
+                } else {
+                    None
+                };
 
                 // Grounded state determination with clean hysteresis
                 let footprint_spans_center =
@@ -269,34 +282,16 @@ impl UnifiedWorld {
                     contact_weight >= 0.35 && aligned && vn_road <= 1.8 && footprint_spans_center
                 };
 
-                {
-                    let t_mut = self.tanks.get_mut(&eid).unwrap();
-                    if was_grounded && !now_grounded {
-                        t_mut.fall_episode += 1;
-                        t_mut.fall_peak_y = origin.y;
-                        t_mut.fall_gap_steps = 0;
-                    } else if !was_grounded && now_grounded {
-                        t_mut.sandbox_landing = false;
-                        if t_mut.restore_air_damping {
-                            t_mut.restore_air_damping = false;
-                            self.rigid_body_set[rb_handle].set_linear_damping(0.003);
-                        }
-                    }
-                    t_mut.grounded = now_grounded;
-                }
-
                 // Track Traction, Lateral Grip, Hill-Hold & Inertial Lean
                 let mut track_linear_impulse = Vector3::zeros();
                 let mut track_torque_impulse = Vector3::zeros();
+                let mut steep_spinout = false;
 
                 if now_grounded {
                     let traction_scale = (contact_weight / 0.50).clamp(0.55, 1.0);
-                    // `assets.max_slope` (~25 deg on heavy tanks) is Blitz's grip-reduction angle
-                    // already applied in `Arena`; hard cliff rejection only kicks in on true >38 deg cliffs.
                     let cliff_angle = max_slope.max(38.0_f64.to_radians());
                     let walkable = road_n.y >= cliff_angle.cos();
 
-                    // Gravity component tangent to the road plane:
                     let g_normal = road_n * gravity_vec.dot(&road_n);
                     let g_tangent = gravity_vec - g_normal;
 
@@ -306,19 +301,13 @@ impl UnifiedWorld {
                         (0.0, 0.0)
                     };
 
-                    // Project desired XZ velocity onto the 3D road tangent plane
                     let vy_des = -(road_n.x * vx_des + road_n.z * vz_des) / road_n.y.max(0.25);
                     let v_des = Vector3::new(vx_des, vy_des, vz_des);
 
-                    // Current tangential velocity of CoM on the road plane (free of pitch/roll pendulum swing!)
                     let v_curr_tan = v_com - road_n * v_com.dot(&road_n);
                     let has_drive = (cmd.flags & CMD_HAS_DRIVE) != 0;
 
-                    // On cliffs steeper than `cliff_angle` (>38 deg), tracks lose uphill traction
-                    // instead of hitting an artificial brake wall: standstill/slow crawls slide back
-                    // under real `g * sin(slope)`, while high-speed run-ups carry up on momentum.
                     let mut steep_downhill: Option<Vector3<f64>> = None;
-                    let mut steep_spinout = false;
                     if !walkable {
                         let horiz_n = Vector3::new(road_n.x, 0.0, road_n.z);
                         let hn_len = horiz_n.norm();
@@ -331,14 +320,12 @@ impl UnifiedWorld {
                                 || v_curr_tan.dot(&downhill_dir) < -0.05
                             {
                                 steep_spinout = true;
-                                self.tanks.get_mut(&eid).unwrap().last_contact_kind = 3;
                             }
                         }
                     }
 
                     let dv = v_des - v_curr_tan;
 
-                    // Decompose velocity correction into longitudinal (along hull fwd on road) and lateral
                     let fwd_road = (fwd - road_n * fwd.dot(&road_n))
                         .try_normalize(1e-6)
                         .unwrap_or(fwd);
@@ -376,15 +363,12 @@ impl UnifiedWorld {
                         }
                     }
 
-                    // Cancel Rapier's tangential slope gravity on walkable slopes (`Arena` already accounted
-                    // for `g * sin(pitch) * cos(pitch)` in `v_des`, and parked tanks hold on hills!)
                     if walkable {
                         dv_applied -= g_tangent * h;
                     }
 
                     track_linear_impulse = dv_applied * spec_mass;
 
-                    // Yaw torque around hull up (fast response so turn entry has zero lag)
                     let omega_up = omega.dot(&up);
                     let target_yaw_rate = if has_drive {
                         cmd.yaw_rate_cmd
@@ -396,12 +380,10 @@ impl UnifiedWorld {
                     let max_d_omega = 18.0 * traction_scale * h;
                     track_torque_impulse += up * (i_yy * d_omega_y.clamp(-max_d_omega, max_d_omega));
 
-                    // Inertial pitch (squat/dive) & roll lean torque matched to Blitz feel.
-                    // Scaled smoothly by full-footprint contact so an unloading track can never self-excite roll!
                     let lean_authority = ((contact_weight - 0.65) / 0.35).clamp(0.0, 1.0);
                     if lean_authority > 0.0 {
-                        let pitch_lean_target = (-cmd.effort[0] * 0.0056).clamp(-0.045, 0.045);
-                        let roll_lean_target = (-cmd.effort[1] * 0.0045).clamp(-0.042, 0.042);
+                        let pitch_lean_target = (-cmd.effort[0] * 0.0034).clamp(-0.026, 0.026);
+                        let roll_lean_target = (-cmd.effort[1] * 0.0026).clamp(-0.024, 0.024);
                         let k_pitch = spec_mass * omega_h * omega_h * var_b;
                         let k_roll = spec_mass * omega_h * omega_h * var_a;
                         let _ = self.angular_omega;
@@ -411,8 +393,6 @@ impl UnifiedWorld {
                             fwd * (k_roll * roll_lean_target * lean_authority * h);
                     }
                 } else if contact_weight > 0.05 && aligned && !piloted {
-                    // Partial track touchdown: firm lateral bite & yaw stabilization so
-                    // asymmetric landings and micro-hops track straight instead of kicking sideways.
                     let fwd_road = (fwd - road_n * fwd.dot(&road_n))
                         .try_normalize(1e-6)
                         .unwrap_or(fwd);
@@ -427,28 +407,84 @@ impl UnifiedWorld {
                     track_torque_impulse += up * (inertia_diag.y * d_omega_y);
                 }
 
-                // Apply combined suspension + track impulses to the 6DOF RigidBody
-                let rb_mut = &mut self.rigid_body_set[rb_handle];
-                rb_mut.apply_impulse(total_sus_impulse + track_linear_impulse, true);
-                rb_mut.apply_torque_impulse(total_sus_torque_impulse + track_torque_impulse, true);
+                Some(TankSubstepWork {
+                    eid,
+                    rb_handle,
+                    pre_state,
+                    origin_y: origin.y,
+                    was_grounded,
+                    now_grounded,
+                    new_road,
+                    steep_spinout,
+                    fall_witnesses: local_witnesses,
+                    linear_impulse: total_sus_impulse + track_linear_impulse,
+                    torque_impulse: total_sus_torque_impulse + track_torque_impulse,
+                })
+            };
+
+            let results: Vec<Option<TankSubstepWork>> = if entity_ids.len() >= 4 {
+                crate::physics_pool().install(|| entity_ids.par_iter().map(compute_tank).collect())
+            } else {
+                entity_ids.iter().map(compute_tank).collect()
+            };
+
+            for work in results.into_iter().flatten() {
+                pre_states.insert(work.eid, work.pre_state);
+                if !work.fall_witnesses.is_empty() {
+                    self.fall_witnesses.extend(work.fall_witnesses);
+                }
+                let mut restore_damping = false;
+                {
+                    let t_mut = self.tanks.get_mut(&work.eid).unwrap();
+                    if !work.was_grounded {
+                        t_mut.fall_peak_y = t_mut.fall_peak_y.max(work.origin_y);
+                    }
+                    if let Some(road) = work.new_road {
+                        t_mut.road = road;
+                    }
+                    if work.was_grounded && !work.now_grounded {
+                        t_mut.fall_episode += 1;
+                        t_mut.fall_peak_y = work.origin_y;
+                        t_mut.fall_gap_steps = 0;
+                    } else if !work.was_grounded && work.now_grounded {
+                        t_mut.sandbox_landing = false;
+                        if t_mut.restore_air_damping {
+                            t_mut.restore_air_damping = false;
+                            restore_damping = true;
+                        }
+                    }
+                    t_mut.grounded = work.now_grounded;
+                    if work.steep_spinout {
+                        t_mut.last_contact_kind = 3;
+                    }
+                }
+                let rb_mut = &mut self.rigid_body_set[work.rb_handle];
+                if restore_damping {
+                    rb_mut.set_linear_damping(0.003);
+                }
+                rb_mut.apply_impulse(work.linear_impulse, true);
+                rb_mut.apply_torque_impulse(work.torque_impulse, true);
             }
 
-            // Step the entire 6DOF Rapier world simultaneously
-            self.physics_pipeline.step(
-                &gravity_vec,
-                &self.integration_parameters,
-                &mut self.island_manager,
-                &mut self.broad_phase,
-                &mut self.narrow_phase,
-                &mut self.rigid_body_set,
-                &mut self.collider_set,
-                &mut self.impulse_joint_set,
-                &mut self.multibody_joint_set,
-                &mut self.ccd_solver,
-                Some(&mut self.query_pipeline),
-                &(),
-                &(),
-            );
+            // Step the entire 6DOF Rapier world simultaneously inside the bounded pool
+            // so rapier3d-f64/parallel never wakes an unbounded 16-thread global pool.
+            crate::physics_pool().install(|| {
+                self.physics_pipeline.step(
+                    &gravity_vec,
+                    &self.integration_parameters,
+                    &mut self.island_manager,
+                    &mut self.broad_phase,
+                    &mut self.narrow_phase,
+                    &mut self.rigid_body_set,
+                    &mut self.collider_set,
+                    &mut self.impulse_joint_set,
+                    &mut self.multibody_joint_set,
+                    &mut self.ccd_solver,
+                    Some(&mut self.query_pipeline),
+                    &(),
+                    &(),
+                );
+            });
 
             // Inspect post-substep contacts: wall glances, breakable props, fall impacts, and tank rams!
             for &eid in &entity_ids {

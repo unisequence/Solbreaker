@@ -26,4 +26,17 @@
 #define SB_SYM_IAT_GET_MODULE_HANDLE 0x036EF08Cu
 #define SB_SYM_IAT_GET_PROC_ADDRESS  0x036EF1C0u
 
+/* Tank chassis wheel animation / DAVA SkeletonComponent */
+#define SB_SYM_WHEELS_UPDATE_CALL    0x00876311u
+#define SB_SYM_WHEELS_UPDATE_FN      0x007C4E20u
+#define SB_SYM_ENTITY_GET_COMP       0x00D55CB0u
+#define SB_SYM_SKEL_COMP_TYPE_PTR    0x04671F74u
+
+/* Tank gun recoil / alternating twin-barrel recoil */
+#define SB_SYM_GUN_RECOIL_VT_PROC    0x03719DA4u
+#define SB_SYM_GUN_RECOIL_PROCESS    0x0082BD00u
+#define SB_SYM_GUN_RECOIL_LOOKUP     0x00821C80u
+#define SB_SYM_GUN_RECOIL_COMP_TYPE  0x04672F70u
+#define SB_SYM_TANK_PARTS_COMP_TYPE  0x04671AF8u
+
 #endif /* SOLBREAKER_SYMBOLS_H */

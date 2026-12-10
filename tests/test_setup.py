@@ -79,7 +79,7 @@ class SetupTests(unittest.TestCase):
         from solbreaker.bootstrap import prepare as prepare_server
         from solbreaker.build_info import VERSION
         from solbreaker.client_setup import prepare as prepare_client
-        from solbreaker.resource_source import VehicleCatalogError, inspect_game
+        from solbreaker.resource_source import CLIENT_DEPOT_REQUIRED, VehicleCatalogError, inspect_game
 
         game = self.game
         vehicle_root = game/'Data/XML/item_defs/vehicles'
@@ -102,6 +102,9 @@ class SetupTests(unittest.TestCase):
 
             (vehicle_root/'other/Oth99_Relic.xml.dvpl').write_bytes(dvpl.encode(b'<vehicle/>'))
             self.assertEqual(inspect_game(game)['game'], str(game))
+            with self.assertRaisesRegex(ValueError, CLIENT_DEPOT_REQUIRED):
+                prepare_client(game, client, state/'connection.json')
+            self.assertFalse(client.exists())
             listing.write_bytes(dvpl.encode(b'<broken'))
             with self.assertRaisesRegex(VehicleCatalogError, 'other/list.xml.dvpl'):
                 inspect_game(game)

@@ -221,6 +221,7 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
             result += w.arena_update(11, w.pb_blob(10, w.pb_blob(1, info)))
             result += w.arena_update(20, w.pb_blob(6, w.pb_int(1, entity)))
             result += w.state_modifiers_message(entity, w._visible_modifiers(arena, player, actor))
+            result += w.hit_marks_message(entity, tuple(getattr(actor, 'hit_marks', ())))
             if getattr(arena, 'sense_abilities', None) is not None:
                 result += w.vehicle_client_effects_message(arena, entity, w._sense_effects(arena, actor.entity_id))
             elif getattr(arena, 'boss_effects', None) is not None or getattr(arena, 'hell_effects', None) is not None:
@@ -400,7 +401,7 @@ _WEAPON_DAMAGE_KINDS = frozenset((
     'shot', 'missile_move', 'ammo', 'shell_selected', 'reload', 'pump_reload',
     'module_state', 'module_repair', 'state_modifiers', 'armor_states',
     'ram_detonated', 'ram_shockwave', 'ram_turret_created', 'ram_turret_restored',
-    'ram_turret_removed', 'explosion', 'impact', 'shot_end', 'splash',
+    'ram_turret_removed', 'explosion', 'impact', 'hit_marks', 'shot_end', 'splash',
     'feedback', 'fire_started', 'fire_stopped', 'damage_statistics', 'blocked_statistics',
     'assisted_statistics', 'health', 'killed',
 ))
@@ -502,20 +503,31 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
             result += w.stop_trace_message(d['shot'], d['point'], guided=d.get('guided', False))
         # HP hits are reported once, immediately before their health
         # update below. Blocked/external hits have no health event but
-        # still need the native hit/ricochet screen reaction.
-        if (kind != 'shot_end' and (event.target == player.vehicle_id or reflector_hit)
-                and event.target in arena.vehicles and actor is not None
+        # still need the native hit/ricochet screen reaction for the victim
+        # and armor decals/sparks for all visible observers.
+        if (kind != 'shot_end' and event.target in arena.vehicles and actor is not None
                 and event.actor != event.target and not d.get('applied_damage')
                 and d['result'].hit is not None):
-            outcome = d['result'].outcome
-            blocked_damage = d.get('blocked_damage', 0)
-            # The incoming HUD shows armor-block amounts for kind 1.
-            if event.target == player.vehicle_id and (track_blocked := d.get('track_blocked_damage')):
-                outcome = 'not_penetrated'
-                blocked_damage = track_blocked
-            result += w.received_damage_message(client_target, client_actor, 0,
-                outcome=outcome, blocked_damage=min(0xffff, blocked_damage),
-                hit_effect=d.get('hit_effect'), reflector_hit=reflector_hit)
+            victim = arena.vehicles[event.target]
+            is_victim_or_ref = (event.target == player.vehicle_id or reflector_hit)
+            if is_victim_or_ref:
+                outcome = d['result'].outcome
+                blocked_damage = d.get('blocked_damage', 0)
+                # The incoming HUD shows armor-block amounts for kind 1.
+                if event.target == player.vehicle_id and (track_blocked := d.get('track_blocked_damage')):
+                    outcome = 'not_penetrated'
+                    blocked_damage = track_blocked
+                result += w.received_damage_message(client_target, client_actor, 0,
+                    outcome=outcome, blocked_damage=min(0xffff, blocked_damage),
+                    hit_effect=d.get('hit_effect'), reflector_hit=reflector_hit)
+            elif d.get('hit_effect') is not None and not _event_target_hidden(d, victim, player.team):
+                result += w.received_damage_message(client_target, client_actor, 0,
+                    outcome=d['result'].outcome, blocked_damage=0,
+                    hit_effect=d['hit_effect'])
+    elif kind == 'hit_marks':
+        victim = arena.vehicles.get(event.target)
+        if not _event_target_hidden(d, victim, player.team):
+            result += w.hit_marks_message(client_target, d['marks'])
     elif kind in ('feedback', 'fire_started', 'fire_stopped'):
         victim = arena.vehicles.get(event.target)
         if kind == 'fire_started' and event.target == player.vehicle_id:
@@ -545,11 +557,16 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         hidden = _event_target_hidden(d, victim, player.team)
         if hidden and d['health'] > 0:
             return
-        # Private incoming hit notification. Send while the native vehicle
-        # is still alive, including a lethal hit; HP state follows below.
-        if (event.target == player.vehicle_id or reflector_hit) and d.get('received_damage'):
-            result += w.received_damage_message(client_target, client_actor, d['received_damage'],
-                                                hit_effect=d.get('hit_effect'), reflector_hit=reflector_hit)
+        # Incoming hit notification (screen reaction for victim; armor decals/sparks
+        # for all visible observers when impact geometry was encoded). Send while
+        # the native vehicle is still alive, including a lethal hit; HP follows below.
+        if d.get('received_damage'):
+            if event.target == player.vehicle_id or reflector_hit:
+                result += w.received_damage_message(client_target, client_actor, d['received_damage'],
+                                                    hit_effect=d.get('hit_effect'), reflector_hit=reflector_hit)
+            elif d.get('hit_effect') is not None and not hidden:
+                result += w.received_damage_message(client_target, client_actor, d['received_damage'],
+                                                    hit_effect=d['hit_effect'])
         result += w.vehicle_property(client_target, 3, struct.pack('<h', d['health']))
         healed = d.get('healed')
         result += w.health_changed(client_target, d['health'], 0 if hidden else client_actor,
@@ -581,7 +598,7 @@ _BOSS_SENSE_KINDS = frozenset((
     'boss_score', 'boss_picker', 'boss_health', 'max_health', 'boss_lives',
     'boss_role', 'boss_role_progress', 'boss_blast', 'bomber_blast', 'boss_role_effect',
     'supply_bonus', 'supply_pulse', 'sense_item', 'sense_item_notice', 'sense_respawn',
-    'consumable_state', 'provision_effect', 'gravity_jump',
+    'consumable_state', 'salvo_hud', 'provision_effect', 'gravity_jump',
     'boss_vehicle_effects', 'mad_vehicle_effects', 'uprising_mark_fx',
     'sense_timed_ability_fx', 'sense_cutscene', 'gravitrap', 'gravitrap_expired', 'gravitrap_visual_change',
     'hazard_warning',
@@ -630,6 +647,10 @@ def _handle_boss_and_sense(w, ctx, event, actor, own, client_actor, d):
         result += w.uprising_respawn_time_message(d['seconds'])
         if 'draw_ids' in d and not arena.finished_at:
             result += sense_draw_message(arena, d['draw_generation'], d['draw_ids'], d['seconds'])
+    elif kind == 'salvo_hud' and own:
+        # Drive the native-sprite SolSalvoArc right-of-reticle arc + charge sound in d3d11.dll.
+        dur_ms = int(round(d['total'] * 1000.0)) if d['state'] == ACTIVE else 0
+        result += w.salvo_hud_message(dur_ms)
     elif kind == 'consumable_state':
         if own:
             if getattr(arena, 'battle_mode', None) != 'sense_leakage':

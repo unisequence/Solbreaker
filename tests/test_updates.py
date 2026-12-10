@@ -62,6 +62,14 @@ class UpdateTests(unittest.TestCase):
                 candidate = updates.check_release(current, 'source')
             self.assertEqual(candidate.version if candidate else None, expected)
 
+    def test_linux_launcher_prefers_the_platform_name_even_if_the_alias_comes_first(self):
+        tag = 'v0.2.0'
+        payload = release(tag)
+        payload['assets'].extend(release(tag, kind='linux-x86_64')['assets'])
+        with patch.object(updates, 'request', return_value=io.BytesIO(json.dumps([payload]).encode())):
+            candidate = updates.check_release('0.1.0', 'source')
+        self.assertTrue(candidate.url.endswith('-linux-x86_64.zip'))
+
     def test_explicit_channel_overrides_release_type_and_never_downgrades(self):
         releases = [release('v0.3.0-rc.2', prerelease=True), release('v0.2.1')]
         for current, channel, expected in (

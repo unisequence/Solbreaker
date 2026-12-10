@@ -967,6 +967,16 @@ def _room_header(document):
     mode, = [node for node in _walk(header) if node.get('name') == 'ModeTxt']
     mode['bindings'] = [['UITextComponent.text', ROOM_RULES_CAPTION.replace(
         ROOM_MODE_VALUE, '(when roomHeaderMode < 0 -> 1, roomHeaderMode)')]]
+    level, = [node for node in _walk(header) if node.get('name') == 'LevelTxt']
+    level['components']['UITextComponent']['text'] = ''
+
+    notes, = [node for node in _walk(root) if node.get('name') == 'HorizContainer1']
+    notes['components']['LinearLayout']['dynamicSpacing'] = False
+    # Reserve separate widths for the label and text, including the row's padding and gap.
+    for name, share in (('DescLab', '0.25'), ('DescTxt', '0.75')):
+        child, = [node for node in notes['children'] if node.get('name') == name]
+        child['components']['SizePolicy'].update(
+            horizontalPolicy='Formula', horizontalFormula=f'max(0, (parent - 30) * {share})')
     return root, header
 
 
@@ -1003,7 +1013,7 @@ def patch_room(document):
     }
     header['children'].append(summary)
 
-BATTLE_SETTINGS_UI_VERSION = 78
+BATTLE_SETTINGS_UI_VERSION = 82
 
 
 def upgrade_form(lab, manifest, *, use_external_source=True):

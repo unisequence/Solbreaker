@@ -17,10 +17,10 @@ from . import dvpl, client_branding, client_provisions, client_recon, client_bot
 from .client_practice_picker import STRINGS as PRACTICE_PICKER_STRINGS
 from .consumables import GRAVITY_JUMP_SPEC
 from .localization import login_error_labels
+from .resource_source import BASE_HEADER
 from .profile import BOT_QUEUE_TITLES, PROVING_GROUND_DESCRIPTION, PROVING_GROUND_TITLE, SENSE_TITLE, SENSE_DESCRIPTION
 
 
-BASE_HEADER = "UI/Screens3/Lobby/Common/Headers/BaseHeader.yaml.dvpl"
 BASE_LOBBY = "UI/Screens3/BaseLobby.yaml.dvpl"
 BASE_LOBBY_ACTIONS = "UI/Screens3/BaseLobby.actions.dvpl"
 STATS_ITEM = "UI/Screens3/Lobby/StatsInfoPanelItem.yaml.dvpl"

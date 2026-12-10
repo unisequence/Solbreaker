@@ -53,6 +53,8 @@ C_SOURCES = (
     'core_patches.c',
     'recon_bridge.c',
     'battle_settings_bridge.c',
+    'wheel_steer.c',
+    'double_recoil.c',
 )
 C_HEADERS = (
     'win32_min.h',
@@ -64,6 +66,8 @@ C_HEADERS = (
     'core_patches.h',
     'recon_bridge.h',
     'battle_settings_bridge.h',
+    'wheel_steer.h',
+    'double_recoil.h',
     'symbols.h',
 )
 SANDBOX_SOURCE = NATIVE_DIR.parent / 'sandbox_client.c'

@@ -192,3 +192,78 @@ def steering_skid(previous, yaw, yaw_delta, speed, grip_step, terrain_turn_facto
     # misses the lateral demand that causes slip at high speed.
     return skid_velocity(previous, yaw + yaw_delta, speed,
                          grip_step * STEERING_GRIP_FACTOR * terrain_turn_factor)
+
+
+PIVOT_WHEELED_VEHICLE_NAMES = frozenset({
+    'GB122_Staghound_Mk_III',
+    'GB126_FSV_Scheme_A',
+    'GB125_Saladin',
+    'GB121_GSOR_1010_FB',
+    'GB123_GSOR_1006_v7',
+    'GB120_Concept_No_5',
+})
+
+WHEELED_VEHICLE_NAMES = frozenset({
+    'F109_AMD_Panhard_178B',
+    'F107_Hotchkiss_EBR',
+    'F110_Lynx_6x6',
+    'F106_Panhard_EBR_75_Mle1954',
+    'F100_Panhard_EBR_90',
+    'F108_Panhard_EBR_105',
+}) | PIVOT_WHEELED_VEHICLE_NAMES
+WHEELED_LATERAL_GRIP_FACTOR = 1.45
+
+
+def is_wheeled_vehicle(definition) -> bool:
+    """Return True if a VehicleDefinition belongs to a wheeled vehicle."""
+    if definition is None:
+        return False
+    name = getattr(definition, 'name', None)
+    if isinstance(name, str) and name in WHEELED_VEHICLE_NAMES:
+        return True
+    tags = getattr(definition, 'tags', ()) or ()
+    return 'wheeled' in tags
+
+
+def wheeled_can_pivot(definition) -> bool:
+    """Return True if a wheeled vehicle supports neutral-steering turn-in-place (UK wheeled MTs)."""
+    if definition is None:
+        return False
+    name = getattr(definition, 'name', None)
+    if isinstance(name, str) and name in PIVOT_WHEELED_VEHICLE_NAMES:
+        return True
+    tags = getattr(definition, 'tags', ()) or ()
+    return 'wheeled_pivot' in tags
+
+
+def wheeled_steering_scale(speed_mps: float, *, can_pivot: bool = False) -> float:
+    """Speed-dependent yaw rate multiplier for wheeled vehicles.
+
+    French wheeled LTs (can_pivot=False) prevent tracked-style neutral pivot
+    turns at 0 km/h (0.12 crawl-steer), ramp to agile 1.18x cornering at medium
+    speeds, and taper to 0.85x at 80-90 km/h.
+
+    British wheeled MTs (can_pivot=True) support neutral-steering turn-in-place
+    at 0 km/h (0.85x), peak gently at 0.95x at low/medium speed, and widen their
+    turning arc (0.75x) at high speed.
+    """
+    v = abs(float(speed_mps))
+    if not math.isfinite(v):
+        return 1.0
+    if can_pivot:
+        if v < 4.5:
+            return 0.85 + (v / 4.5) * 0.10
+        if v < 12.0:
+            return 0.95
+        if v < 18.0:
+            return 0.95 - ((v - 12.0) / 6.0) * 0.20
+        return 0.75
+    if v < 0.8:
+        return 0.12 + (v / 0.8) * 0.13
+    if v < 4.5:
+        return 0.25 + ((v - 0.8) / 3.7) * 0.93
+    if v < 14.0:
+        return 1.18
+    if v < 25.0:
+        return 1.18 - ((v - 14.0) / 11.0) * 0.33
+    return 0.85

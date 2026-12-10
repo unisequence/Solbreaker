@@ -85,6 +85,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define SBX2_HELD_MISSILE_VIEW (1u << 4)
 #define SBX2_HELD_FAST_RELOAD  (1u << 5)
 #define SBX2_HELD_GOD_MODE     (1u << 6)
+#define SBX2_HELD_SALVO        (1u << 7)
 
 #define SBX2_OP_STATE              0u
 #define SBX2_OP_SPAWN_TARGET       1u
@@ -329,6 +330,9 @@ typedef struct {
     float marker_dispersion;
     void *aim_time_label;
     uint32_t aim_tenths;
+    void *salvo_arc;
+    void *salvo_steps[55];
+    uint32_t salvo_start, salvo_duration, salvo_lit, salvo_playing, salvo_fx_playing, salvo_fx_fired;
     uint8_t stats[TANK_STAT_COUNT];
     TargetPicker picker;
     SetupEditor setup;
@@ -1090,6 +1094,70 @@ static void temporal_sound(uint32_t delta, uint32_t status) {
 #endif
 }
 
+__attribute__((section(".late_sandbox"), noinline))
+static void salvo_sound(uint32_t delta, Sandbox *s, uint32_t active) {
+    typedef uint8_t (*IsInit)(void);
+    typedef uint32_t (*Register)(uint64_t);
+    typedef uint32_t (*Post)(uint32_t, uint64_t, uint32_t, void *, void *, uint32_t, void *, uint32_t);
+    typedef uint32_t (*SetRtpc)(uint32_t, float, uint64_t, int32_t, uint32_t, uint8_t);
+    typedef void (*StopPlaying)(uint32_t, int32_t, uint32_t);
+    typedef uint32_t (*Unregister)(uint64_t);
+    const uint64_t obj = UINT64_C(0x53424f4c00007777);
+    const uint32_t ev_salvo_charge = 0x2b189320u; /* FNV1-32("salvo_charge_start") in reload.bnk */
+    const uint32_t ev_salvo_click  = 0xd5e3ff8cu; /* FNV1-32("salvo_charge_click") in reload.bnk */
+    const uint32_t rtpc_progress   = 0xde884346u; /* WoT PC ext_gun_rld_dual_charge_progress */
+    if (!s || !((IsInit)(0x2622a50u + delta))()) return;
+    if (s->salvo_playing) {
+        ((StopPlaying)(0x2628670u + delta))(s->salvo_playing, 0, 4);
+        ((Unregister)(0x2629000u + delta))(obj);
+        s->salvo_playing = 0;
+    }
+    if (active == 2u) {
+        /* Early cancel / teardown: hard-stop 05 (salvo_charge_fx) too.
+         * Normal shot completion (active == 0) lets 05 finish its 0.8-1.0s climax naturally,
+         * matching WoT PC dualgun_sounds.pyc. */
+        if (s->salvo_fx_playing) {
+            ((StopPlaying)(0x2628670u + delta))(s->salvo_fx_playing, 0, 4);
+            s->salvo_fx_playing = 0;
+        }
+        return;
+    }
+    if (active == 1u) {
+        if (s->salvo_fx_playing) {
+            ((StopPlaying)(0x2628670u + delta))(s->salvo_fx_playing, 0, 4);
+            s->salvo_fx_playing = 0;
+        }
+        if (((Register)(0x2625630u + delta))(obj) == 1u) {
+            ((SetRtpc)(0x2627980u + delta))(rtpc_progress, 0.0f, obj, 0, 0, 0);
+            ((Post)(0x2623660u + delta))(ev_salvo_click, obj, 0, 0, 0, 0, 0, 0);
+            s->salvo_playing = ((Post)(0x2623660u + delta))(ev_salvo_charge, obj, 0, 0, 0, 0, 0, 0);
+            if (!s->salvo_playing)
+                ((Unregister)(0x2629000u + delta))(obj);
+        }
+    }
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static uint32_t salvo_sound_cue(uint32_t delta, uint32_t event_id) {
+    typedef uint8_t (*IsInit)(void);
+    typedef uint32_t (*Register)(uint64_t);
+    typedef uint32_t (*Post)(uint32_t, uint64_t, uint32_t, void *, void *, uint32_t, void *, uint32_t);
+    const uint64_t obj = UINT64_C(0x53424f4c00007778);
+    if (!((IsInit)(0x2622a50u + delta))()) return 0;
+    ((Register)(0x2625630u + delta))(obj);
+    return ((Post)(0x2623660u + delta))(event_id, obj, 0, 0, 0, 0, 0, 0);
+}
+
+__attribute__((section(".late_sandbox"), noinline))
+static void salvo_sound_progress(uint32_t delta, Sandbox *s, float pct) {
+    typedef uint8_t (*IsInit)(void);
+    typedef uint32_t (*SetRtpc)(uint32_t, float, uint64_t, int32_t, uint32_t, uint8_t);
+    const uint64_t obj = UINT64_C(0x53424f4c00007777);
+    const uint32_t rtpc_progress = 0xde884346u;
+    if (!s || !s->salvo_playing || !((IsInit)(0x2622a50u + delta))()) return;
+    ((SetRtpc)(0x2627980u + delta))(rtpc_progress, pct, obj, 0, 0, 0);
+}
+
 /* The primary Wwise output gain multiplies the in-game volume settings. */
 __attribute__((section(".late_sandbox"), noinline))
 static void temporal_audio_gain(uint32_t delta, Sandbox *s, uint32_t percent) {
@@ -1483,6 +1551,35 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
         }
         return 1;
     }
+    if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x4f564c53u) {
+        Sandbox *s = state(delta, 0);
+        uint32_t dur_ms = first[2];
+        if (s && s->thread == thread_id()) {
+            if (dur_ms > 0u && dur_ms <= 10000u) {
+                s->salvo_start = clock_ms(delta);
+                s->salvo_duration = dur_ms;
+                s->salvo_lit = 0;
+                s->salvo_fx_fired = 0;
+                if (s->salvo_arc) boss_visible(s->salvo_arc, 1, delta);
+                for (unsigned i = 0; i < 55u; ++i)
+                    if (s->salvo_steps[i]) boss_visible(s->salvo_steps[i], 0, delta);
+                salvo_sound(delta, s, 1);
+            } else {
+                uint32_t now = clock_ms(delta);
+                int cancelled_early = s->salvo_duration && (now - s->salvo_start + 150u < s->salvo_duration);
+                if (s->salvo_duration || s->salvo_playing || s->salvo_fx_playing)
+                    salvo_sound(delta, s, cancelled_early ? 2u : 0u);
+                if (cancelled_early) salvo_sound_cue(delta, 0x5e45ab7au); /* salvo_charge_cancel */
+                s->salvo_duration = 0;
+                s->salvo_lit = 0;
+                s->salvo_fx_fired = 0;
+                if (s->salvo_arc) boss_visible(s->salvo_arc, 0, delta);
+                for (unsigned i = 0; i < 55u; ++i)
+                    if (s->salvo_steps[i]) boss_visible(s->salvo_steps[i], 0, delta);
+            }
+        }
+        return 1;
+    }
     if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x44495253u) {
         Sandbox *s = state(delta, 0);
         unsigned count = second && second_end >= second ? second_end-second : 0;
@@ -1812,6 +1909,10 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         __builtin_memset(s->supply_pulses, 0, sizeof(s->supply_pulses));
         __builtin_memset(s->abilities, 0, sizeof(s->abilities));
         s->aim_time_label = 0;
+        if (s->salvo_duration || s->salvo_playing || s->salvo_fx_playing) salvo_sound(delta, s, 2u);
+        s->salvo_arc = 0;
+        __builtin_memset(s->salvo_steps, 0, sizeof(s->salvo_steps));
+        s->salvo_start = s->salvo_duration = s->salvo_lit = s->salvo_playing = s->salvo_fx_playing = s->salvo_fx_fired = 0;
         s->temporal_panel = s->temporal_label = 0;
         s->recovery_panel = s->recovery_label = 0;
         __builtin_memset(s->recovery_rings, 0, sizeof(s->recovery_rings));
@@ -1906,6 +2007,7 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     uint32_t flags = s->toggles & (BOOST | FLIGHT | FAST_RELOAD | GOD_MODE);
     if ((flags & FLIGHT) && key(0x20) < 0) flags |= ASCEND;
     if ((flags & FLIGHT) && key(0x11) < 0) flags |= DESCEND;
+    uint16_t salvo_held = (key(0x58) < 0) ? SBX2_HELD_SALVO : 0; /* 'X': double-barrel salvo prep */
     Vector direction = {0, 0, 0};
     if ((s->toggles & MISSILE_VIEW) && s->shot && now-s->missile_tick < 350) {
         if (!__atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {
@@ -1926,14 +2028,14 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
         clear_view(s);
     }
     flags |= s->pending_actions;
-    uint32_t interval = (flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) ? 55 : 170;
-    if ((flags || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
+    uint32_t interval = ((flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) || salvo_held) ? 55 : 170;
+    if ((flags || salvo_held || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
         s->last_report = now ? now : 1;
         uint32_t consumed = 0;
         uint8_t op = flag_to_op_v2(flags, &consumed);
-        uint16_t held = pack_held_v2(flags);
+        uint16_t held = pack_held_v2(flags) | salvo_held;
         if (send_control_op(delta, s, op, held, direction, flags & MISSILE_VIEW ? s->shot : 0)) {
-            s->sent_flags = flags & ~ONE_SHOT_ACTIONS;
+            s->sent_flags = (flags & ~ONE_SHOT_ACTIONS) | (salvo_held ? 0x80000000u : 0u);
             s->pending_actions &= ~consumed;
         }
     }
@@ -2954,6 +3056,30 @@ void THISCALL sandbox_draw(void *scene) {
         uint32_t now = clock_ms(delta);
         temporal_audio_update(delta, s, now);
         temporal_update_hud(delta, s, now);
+    }
+    if (s && s->salvo_duration && s->salvo_arc && s->thread == thread_id()) {
+        uint32_t now = clock_ms(delta);
+        uint32_t elapsed = now - s->salvo_start;
+        float pct = elapsed >= s->salvo_duration ? 100.0f : (float)elapsed * 100.0f / (float)s->salvo_duration;
+        salvo_sound_progress(delta, s, pct);
+        if (!s->salvo_fx_fired && s->salvo_duration > 1050u && elapsed + 1050u >= s->salvo_duration) {
+            s->salvo_fx_fired = 1;
+            /* Match WoT PC gun_rld_dual_charge_FX action 239296037: 1000ms linear fade-out on 01
+             * as 05 (1.0s surge) starts and builds to its 0.8-1.0s climax. */
+            if (s->salvo_playing) {
+                typedef void (*StopPlaying)(uint32_t, int32_t, uint32_t);
+                ((StopPlaying)(0x2628670u + delta))(s->salvo_playing, 1000, 4);
+                s->salvo_playing = 0;
+            }
+            s->salvo_fx_playing = salvo_sound_cue(delta, 0x852434c6u); /* salvo_charge_fx (05) */
+        }
+        uint32_t lit = elapsed >= s->salvo_duration ? 55u : (elapsed * 55u) / s->salvo_duration + 1u;
+        if (lit > 55u) lit = 55u;
+        if (lit != s->salvo_lit) {
+            s->salvo_lit = lit;
+            for (unsigned i = 0; i < 55u; ++i)
+                if (s->salvo_steps[i]) boss_visible(s->salvo_steps[i], i < lit, delta);
+        }
     }
     if (s && s->owner && s->thread == thread_id() && (s->role_state || s->swap_token || s->picker.menu))
         boss_picker_update(delta, s);
@@ -4217,6 +4343,26 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
     }
     s->aim_time_label = find_control(root, "SolAimTime", delta);
     s->aim_tenths = 0;
+    s->salvo_arc = find_control(root, "SolSalvoArc", delta);
+    s->salvo_duration = s->salvo_lit = 0;
+    if (s->salvo_arc) {
+        boss_visible(s->salvo_arc, 0, delta);
+        for (unsigned i = 0; i < 55u; ++i) {
+            char name[8] = "Step0";
+            if (i < 10u) {
+                name[4] = (char)('0' + i);
+                name[5] = 0;
+            } else {
+                name[4] = (char)('0' + (i / 10u));
+                name[5] = (char)('0' + (i % 10u));
+                name[6] = 0;
+            }
+            s->salvo_steps[i] = find_control(s->salvo_arc, name, delta);
+            if (s->salvo_steps[i]) boss_visible(s->salvo_steps[i], 0, delta);
+        }
+    } else {
+        __builtin_memset(s->salvo_steps, 0, sizeof(s->salvo_steps));
+    }
     s->temporal_panel = find_control(root, "SolTimeHUD", delta);
     s->temporal_label = s->temporal_panel ? find_control(s->temporal_panel, "SolTimeValue", delta) : 0;
     s->temporal_hud = 0;

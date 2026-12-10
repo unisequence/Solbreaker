@@ -218,7 +218,7 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
         payloads['solbreaker/native/client_dll/d3d11.dll'] = content
     if depot_bundle is not None:
         binary = 'DepotDownloader.exe' if windows_native else 'DepotDownloader'
-        if server_only or set(depot_bundle) != DEPOT_NOTICES | {binary}:
+        if set(depot_bundle) != DEPOT_NOTICES | {binary}:
             raise ValueError('Invalid DepotDownloader bundle for this package')
         depot_payloads = {f'{DEPOT_BUNDLE}/{name}': content for name, content in depot_bundle.items()}
         validate_contents({GAME_CATALOG: payloads[GAME_CATALOG], **depot_payloads})

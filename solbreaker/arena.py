@@ -37,9 +37,10 @@ from .track_fall_damage import evaluate_track_fall
 from .landing_skid import MAX_DURATION as LANDING_MAX_DURATION, grip_fraction, touchdown_skid
 from .track_drive import (TrackDriveMotion, passive_track_step,
                           COAST_DRAG_RATE, BOTH_DRAG_RATE)
-from .mobility import (advance_speed, braking_acceleration, powered_acceleration,
-                       rolling_acceleration, skid_velocity, slope_grip_acceleration,
-                       steering_skid, terrain_at)
+from .mobility import (WHEELED_LATERAL_GRIP_FACTOR, advance_speed, braking_acceleration,
+                       is_wheeled_vehicle, powered_acceleration, rolling_acceleration,
+                       skid_velocity, slope_grip_acceleration, steering_skid, terrain_at,
+                       wheeled_can_pivot, wheeled_steering_scale)
 from .recon import ReconState
 from .bot_ai import BotDirector, TrainingBot
 from .bot_roster import vehicle_class
@@ -674,7 +675,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         vehicle_assets=entity_assets, tank_collisions=not self.sense_lobby,
                         gravity=2.5 if self.gravity_mode else CollisionWorld.GRAVITY,
                         large_battle=self.large_teams,
-                        collision_zone=proving_ground_rules.in_pvp if self.proving_ground else None)
+                        collision_zone=None)
                 self.building = True
                 if self.world.build_ready:
                     while not self.advance_build():
@@ -1063,6 +1064,33 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _publish_state_modifiers(self, vehicle):
         self.emit('state_modifiers', vehicle.entity_id, modifiers=self.state_modifiers(vehicle))
+
+    _MAX_HIT_MARKS = 15
+
+    def _record_hit_mark(self, target, segment, result, shell, direction, damage):
+        """Append a Vehicle property6 hitMark entry and return the capped snapshot."""
+        hit = result.hit
+        if result.outcome == 'ricochet':
+            shot_result = 0
+        elif result.outcome == 'penetrated':
+            shot_result = 3 if damage > 0 else 2
+        else:
+            shot_result = 1
+        shell_cd = int(shell.compact_id) & 0xffffffff
+        armor_mm = max(0, min(255, int(round(hit.thickness))))
+        dlen = math.hypot(*direction)
+        nlen = math.hypot(*hit.normal)
+        if dlen > 1e-9 and nlen > 1e-9:
+            cos_a = abs(sum(a * b for a, b in zip(direction, hit.normal)) / (dlen * nlen))
+            angle = max(0, min(90, int(round(math.degrees(math.acos(min(1.0, cos_a)))))))
+        else:
+            angle = 0
+        mat_kind = max(0, min(255, int(hit.material)))
+        entry = (segment, shot_result, shell_cd, armor_mm, angle, mat_kind)
+        target.hit_marks.append(entry)
+        if len(target.hit_marks) > self._MAX_HIT_MARKS:
+            del target.hit_marks[:-self._MAX_HIT_MARKS]
+        return tuple(target.hit_marks)
 
     def module_state(self, vehicle):
         """Immutable common-extra snapshots; module HP remains authoritative.
@@ -1654,6 +1682,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.burst_remaining = 0
             vehicle.burst_switch_shell = 0
             vehicle.duplet_pending = False
+            vehicle.salvo_burst_pending = False
+            vehicle.salvo_direction = None
             vehicle.reload_at = 0.
             vehicle.reload_kind = 'reload'
 
@@ -1664,6 +1694,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     # spare shell (ammo counts the magazine) into the clip: never free ammo.
     def _pump_segment(self, vehicle, start):
         start_pump_refill(vehicle, start, lambda nominal: self._reload_duration(vehicle, 'reload', nominal))
+        if vehicle.salvo_lock_pending and vehicle.pump_at:
+            vehicle.salvo_lock_pending = False
+            vehicle.pump_at += 3.5
+            vehicle.pump_total += 3.5
 
     def _emit_pump(self, vehicle, now):
         """Immutable refill snapshot; readyGun is loaded with no intershot pending."""
@@ -2207,10 +2241,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     }
 
     def _apply_sandbox_held(self, account_id, control):
+        self._sandbox_inputs[account_id] = (self.simulation_time, control)
         if not self.sandbox_enabled:
             return
         vehicle = self.vehicle_for(account_id)
-        self._sandbox_inputs[account_id] = (self.simulation_time, control)
         if vehicle.sandbox_reload_override is None:
             self._set_fast_reload(vehicle, bool(control.held & sandbox.FAST_RELOAD))
         was_god = vehicle.sandbox_god_mode
@@ -2263,7 +2297,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         self._damage_health(vehicle, vehicle.health, None, self.simulation_time,
                                             shell_hit=False, manual_respawn=True)
             return
-        if (not (self.sandbox_enabled or self.gravity_mode or self.big_boss_mode or self.mad_games_mode)
+        if (not (self.sandbox_enabled or self.gravity_mode or self.big_boss_mode or self.mad_games_mode
+                 or sandbox.salvo_report(self, account_id, control))
                 or control.token != sandbox.token(self)
                 or not player or not player.attached or not player.loaded
                 or not self.started or self.finished_at or not self.vehicle_for(account_id).alive):
@@ -2947,8 +2982,46 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle = self.vehicle_for(account_id)
         return self._fire_vehicle(vehicle, self.simulation_time)
 
-    def _fire_vehicle(self, vehicle, now):
+    _SALVO_PREP_TIME = 2.65
+    _SALVO_DELAY = 0.06
+
+    def _cancel_salvo(self, vehicle, now=None):
+        if vehicle.salvo_ready_at > 0.0:
+            vehicle.salvo_ready_at = 0.0
+            at = self.simulation_time if now is None else now
+            self.emit('salvo_hud', vehicle.entity_id, state=READY, remaining=0.0, total=0.0, at=at,
+                      equipment=self.equipment_state(vehicle, at))
+
+    def _step_double_barrel_salvo(self, now):
+        if self.sense_lobby or not self.started or self.finished_at:
+            return
+        for vehicle in self.vehicles.values():
+            if vehicle.account_id is None or vehicle.definition is None:
+                continue
+            if getattr(vehicle.definition, 'name', None) not in sandbox.DOUBLE_BARREL_TAGS:
+                continue
+            control = self._active_sandbox_control(vehicle, now)
+            held = bool(control and (control.held & sandbox.SALVO_HOLD))
+            can_charge = (
+                vehicle.alive and vehicle.clip >= 2 and vehicle.ammo >= 2
+                and not vehicle.reload_at and not vehicle.burst_pending
+                and not self.gun_destroyed(vehicle)
+            )
+            if held and can_charge:
+                if vehicle.salvo_ready_at <= 0.0:
+                    vehicle.salvo_ready_at = now + self._SALVO_PREP_TIME
+                    self.emit('salvo_hud', vehicle.entity_id, state=ACTIVE,
+                              remaining=self._SALVO_PREP_TIME, total=self._SALVO_PREP_TIME, at=now,
+                              equipment=self.equipment_state(vehicle, now))
+                elif now >= vehicle.salvo_ready_at:
+                    self._cancel_salvo(vehicle, now)
+                    self._fire_vehicle(vehicle, now, salvo=True)
+            else:
+                self._cancel_salvo(vehicle, now)
+
+    def _fire_vehicle(self, vehicle, now, *, salvo=False):
         """Fire at the current simulation step for a player or opt-in bot."""
+        self._cancel_salvo(vehicle, now)
         if self.sense_equipment is not None and self.sense_equipment.fire(self, vehicle, now):
             return
         if (self.sense_lobby or not self.started or self.finished_at or not vehicle.alive or vehicle.reload_at or vehicle.ammo<=0
@@ -2977,16 +3050,24 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 shot_effect = boost.shot_effect
         if self._is_boss(vehicle):
             shell = dataclasses.replace(shell, damage=shell.damage * big_boss.SHELL_DAMAGE)
-        origin,velocity,fired_shell = self._launch(vehicle,shell,now)
+        salvo_pair = bool(salvo and vehicle.clip >= 2 and vehicle.ammo >= 2)
+        origin,velocity,fired_shell = self._launch(vehicle,shell,now,keep_aim=salvo_pair)
         weapon = vehicle.definition.weapon if vehicle.definition else None
         following = (min(weapon.burst_count-1,vehicle.clip,vehicle.ammo)
                      if vehicle.burst_gun else 0)
+        if salvo and vehicle.clip >= 1 and vehicle.ammo >= 1:
+            following = max(following, 1)
+            vehicle.salvo_lock_pending = True
+            vehicle.salvo_burst_pending = True
+            speed = math.hypot(*velocity)
+            vehicle.salvo_direction = tuple(v / speed for v in velocity) if speed > 1e-6 else None
         vehicle.duplet_pending = (self.hell_effects is not None
                                   and self.hell_effects.has(vehicle.entity_id, uprising.DUPLET))
         if following or vehicle.duplet_pending:
             # Group the weapon's stock burst for native prediction. Duplet
             # adds one projectile with its own timing and firing effect.
-            delay = self._burst_duration(vehicle) if following else uprising.DUPLET_DELAY
+            delay = (self._SALVO_DELAY if salvo
+                     else (self._burst_duration(vehicle) if following else uprising.DUPLET_DELAY))
             vehicle.burst_shell,vehicle.burst_effect = shell,shot_effect
             vehicle.burst_remaining = following + vehicle.duplet_pending
             vehicle.pump_at = vehicle.pump_total = 0.
@@ -2994,10 +3075,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.reload_kind = 'interval'
             vehicle.reload_at = now+delay
             vehicle.reload_total = delay
-            # Native own-vehicle FX accepts the whole group on its first
-            # confirmation. Snapshot the actual size before later shots/switches.
+            # Server-initiated salvo has no local LMB prediction; use DUPLET_SHOOTING
+            # so the client plays full recoil, muzzle flash, and firing audio on shot 1.
+            first_count = uprising.DUPLET_SHOOTING if salvo else (following + 1)
             self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect,
-                            following+1)
+                            first_count)
             self.emit('ammo',vehicle.entity_id)
             self.emit('reload',vehicle.entity_id,delay=delay)
             return
@@ -3104,7 +3186,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return max(.5,braking*surface-abs(gravity*math.sin(pitch)*math.cos(pitch)))
         return braking*surface
 
-    def _launch(self, vehicle, shell, now, *, bonus=False):
+    def _launch(self, vehicle, shell, now, *, bonus=False, keep_aim=False,
+                anchor_direction=None, dispersion_scale=1.0):
         """Spend one round and spawn its projectile from the live pose."""
         if self.sense_match:
             shell = big_boss.sense_shell(shell, vehicle.consumables, now)
@@ -3138,10 +3221,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if self.proving_ground:
             self.proving_ground.fired(vehicle, self.next_shot)
         origin,barrel_direction = self.shot_ray(vehicle)
-        direction = disperse_shot(barrel_direction, self.shot_dispersion(vehicle, now), self.dispersion_rng,
+        base_direction = anchor_direction if anchor_direction is not None else barrel_direction
+        dispersion = self.shot_dispersion(vehicle, now) * dispersion_scale
+        direction = disperse_shot(base_direction, dispersion, self.dispersion_rng,
                                   vehicle.gun.aim_progress)
-        vehicle.gun.aim_progress = 0.
-        vehicle.last_shot_at = now
+        if not keep_aim:
+            vehicle.gun.aim_progress = 0.
+            vehicle.last_shot_at = now
         velocity = tuple(v*shell.speed for v in direction)
         self.projectiles[self.next_shot] = Projectile(self.next_shot,vehicle.entity_id,
             shell,origin,velocity,now,recon_tracking=self.recon is not None)
@@ -3238,8 +3324,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._reload_interrupted_gun(vehicle, now)
             return
         extra = vehicle.duplet_pending and vehicle.burst_remaining == 1
-        shooting_count = uprising.DUPLET_SHOOTING if extra else 0
-        origin,velocity,shell = self._launch(vehicle,shell,now,bonus=extra)
+        salvo_second = vehicle.salvo_burst_pending and vehicle.burst_remaining == 1
+        shooting_count = uprising.DUPLET_SHOOTING if (extra or salvo_second) else 0
+        origin,velocity,shell = self._launch(
+            vehicle,shell,now,bonus=extra,
+            anchor_direction=vehicle.salvo_direction if salvo_second else None,
+            dispersion_scale=0.35 if salvo_second else 1.0,
+        )
+        if salvo_second:
+            vehicle.salvo_direction = None
         vehicle.burst_remaining -= 1
         if vehicle.burst_remaining:
             delay = (uprising.DUPLET_DELAY if vehicle.duplet_pending and vehicle.burst_remaining == 1
@@ -3253,6 +3346,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         vehicle.burst_shell,vehicle.burst_effect = None,0
         vehicle.duplet_pending = False
+        vehicle.salvo_burst_pending = False
         if vehicle.pump_times:
             self._fire_pump(vehicle, weapon, now, shell, origin, velocity, shot_effect,
                             shooting_count=shooting_count, finished_group=True)
@@ -4170,6 +4264,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 and result.outcome in ('external', 'not_penetrated')):
             track_blocked = int(shell.damage + .5)
         hit_effect = None
+        hit_marks_snapshot = None
         state = (event.target_state if target_id == event.target and event.target_state is not None
                  else hit_state)
         if (target is not None and result.hit is not None and shell is not None
@@ -4181,6 +4276,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 segment = frames.encode(result.hit.part,result.hit.point,direction,state)
                 if segment is not None:
                     hit_effect = (shell.effect_index,segment)
+                    if direct:
+                        hit_marks_snapshot = self._record_hit_mark(
+                            target, segment, result, shell, direction, damage)
         self.emit('impact' if direct else 'splash',event.shooter,target_id or 0,shot=event.shot,point=event.point,
                   result=result,applied_damage=damage,at=event.at,**({'raw_damage':raw} if mitigated else {}),
                   **({'blocked_damage':blocked} if blocked else {}),
@@ -4188,6 +4286,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                   **({'hit_effect':hit_effect} if hit_effect is not None else {}),
                   **({'reflector_hit':True} if reflected and hit_effect is not None else {}),
                   **({'guided':True} if direct and shell and shell.missile is not None else {}))
+        if hit_marks_snapshot is not None:
+            self.emit('hit_marks', event.shooter, target.entity_id, marks=hit_marks_snapshot)
         if mitigated and damage and he and anti_he_factor != 1:
             # Semantic FX only: no timer or invulnerability; wire framing is root-owned.
             self.emit('provision_effect',target.entity_id,event.shooter,shot=event.shot,ident=ANTI_HE_PROVISION,
@@ -4378,7 +4478,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             target.death_at = at
             target.submerged_since = None
             self._set_hazard_warning(target, None)
-            if self.proving_ground and target.account_id is not None and proving_ground_rules.in_pvp(target.pose.position):
+            if self.proving_ground and target.account_id is not None:
                 self.proving_ground.arena_deaths.add(target.entity_id)
                 if enemy and shooter.account_id is not None:
                     self.proving_ground.score[shooter.team] += 1
@@ -5005,7 +5105,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             # Engine/brake forces act along the road. `speed` is horizontal,
             # while engine power and the stock speed cap describe surface speed.
             acceleration *= surface_cos
-            track_yaw_delta = turn*turn_rate*dt
+            wheeled = is_wheeled_vehicle(vehicle.definition)
+            effective_turn_rate = (
+                turn_rate * wheeled_steering_scale(vehicle.speed, can_pivot=wheeled_can_pivot(vehicle.definition))
+                if wheeled else turn_rate
+            )
+            track_yaw_delta = turn*effective_turn_rate*dt
             yaw_delta = track_yaw_delta
             if ground_motion_active and track_motion is None:
                 damped_ground_yaw_rate = (ground_motion.yaw_rate *
@@ -5090,6 +5195,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 (math.sin(vehicle.pose.yaw)*previous_speed,
                  math.cos(vehicle.pose.yaw)*previous_speed))
             grip = self.world.GROUND_LATERAL_GRIP * sandbox.stat_bonus(vehicle, sandbox.STAT_GRIP, maximum=3.)
+            if is_wheeled_vehicle(vehicle.definition):
+                grip *= WHEELED_LATERAL_GRIP_FACTOR
             if (self.mad_games_mode or self.range_abilities or self.sense_match) and mad_games.active(
                     vehicle, mad_games.HIGH_OCTANE, self.simulation_time):
                 grip *= mad_games.HIGH_OCTANE_LATERAL_GRIP
@@ -5434,6 +5541,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     getattr(self.world, 'experimental_ground_impacts', False)):
                 self.world.begin_ground_step()
             flying, piloted = self._sandbox_frame(now, dt) if self.sandbox_enabled else ((), ())
+            self._step_double_barrel_salvo(now)
             loop_entity = None
             if self.proving_ground:
                 loop_entity = self._advance_proving_loop(now, dt, flying)

@@ -9,7 +9,7 @@
 Для Linux x86-64 — `Solbreaker-<версия>-server-linux-x86_64.zip` с четырьмя
 готовыми библиотеками физики (нужны glibc 2.39+, CPython 3.11 с `venv` и
 доступ к PyPI для первой установки зависимостей; например, подходит Debian 13).
-Если нужна другая версия Python или старее glibc — бери `source.zip` и собирай
+Если нужна другая версия Python или старее glibc — бери `Solbreaker-*-linux-x86_64.zip` и собирай
 библиотеки по инструкции для Linux.
 
 ### Выборочная загрузка ресурсов из Steam
@@ -21,11 +21,11 @@
 параметры техники, данные карт и EXE для проверки сборки. Для запуска игры
 на другом ПК нужна полная совместимая сборка.
 
-Выполни в PowerShell из папки комплекта с `DepotDownloader.exe` в текущей папке.
+Выполни в PowerShell из папки серверного комплекта.
 
 ```powershell
 .\runtime\python\python.exe tools\server_depot.py filelist --output server-files.txt
-.\DepotDownloader.exe -app 444200 -depot 444202 -manifest 7369903689024228557 -filelist server-files.txt -dir server-resources -username ТВОЙ_ЛОГИН
+.\tools\depotdownloader\DepotDownloader.exe -app 444200 -depot 444202 -manifest 7369903689024228557 -filelist server-files.txt -dir server-resources -username ТВОЙ_ЛОГИН
 .\runtime\python\python.exe tools\server_depot.py verify server-resources
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Game .\server-resources
 .\tools\start-server.cmd
@@ -36,7 +36,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Game .\serv
 установки сохрани папку `server-resources` на месте. Для управления из
 терминала открой `launch-tui.cmd`.
 
-На Linux используй `./DepotDownloader` с теми же аргументами загрузки и
+На Linux используй `./tools/depotdownloader/DepotDownloader` с теми же аргументами загрузки и
 `python3 tools/server_depot.py` для списка и проверки. Затем из каталога
 серверного комплекта выполни:
 

@@ -388,14 +388,14 @@ impl UnifiedWorld {
         // Note: breakable colliders have membership GROUP_BREAKABLE (in GROUP_STATIC_RAY) and filter GROUP_TANK_*.
         // QueryPipeline checks `(col.membership & q.filter) != 0 && (q.membership & col.filter) != 0`,
         // so use predicate instead of InteractionGroups to match all active static colliders!
-        let pred = |handle: ColliderHandle, collider: &Collider| {
-            collider.is_enabled()
-                && self.collider_to_body_id.contains_key(&handle)
-                && !self.collider_to_entity.contains_key(&handle)
-        };
-        let pred_filter = QueryFilter::default().predicate(&pred);
         let _ = filter;
-        for (inp, out) in inputs.iter().zip(outputs.iter_mut()) {
+        let cast_one = |inp: &UnifiedRayInput, out: &mut UnifiedRayOutput| {
+            let pred = |handle: ColliderHandle, collider: &Collider| {
+                collider.is_enabled()
+                    && self.collider_to_body_id.contains_key(&handle)
+                    && !self.collider_to_entity.contains_key(&handle)
+            };
+            let pred_filter = QueryFilter::default().predicate(&pred);
             let start = Point3::new(inp.start[0], inp.start[1], inp.start[2]);
             let delta = Vector3::new(
                 inp.end[0] - inp.start[0],
@@ -411,7 +411,7 @@ impl UnifiedWorld {
                     point: [0.0; 3],
                     normal: [0.0; 3],
                 };
-                continue;
+                return;
             }
             let ray = Ray::new(start, delta / dist);
             if let Some((handle, hit)) = self.query_pipeline.cast_ray_and_get_normal(
@@ -439,6 +439,19 @@ impl UnifiedWorld {
                     point: [0.0; 3],
                     normal: [0.0; 3],
                 };
+            }
+        };
+        if inputs.len() >= 16 {
+            use rayon::prelude::*;
+            crate::physics_pool().install(|| {
+                inputs
+                    .par_iter()
+                    .zip(outputs.par_iter_mut())
+                    .for_each(|(inp, out)| cast_one(inp, out));
+            });
+        } else {
+            for (inp, out) in inputs.iter().zip(outputs.iter_mut()) {
+                cast_one(inp, out);
             }
         }
     }

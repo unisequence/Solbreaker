@@ -144,33 +144,28 @@ class ProvingGroundTests(TestCase):
             arena._spawn_practice_target(first)
             self.assertEqual(arena._owned_targets(first), {owned_a})
 
-    def test_shell_terminates_at_first_boundary_even_when_both_endpoints_are_outside(self):
+    def test_shell_crosses_the_former_duel_boundary_in_either_direction(self):
         ground = rules.ProvingGround()
         ground.pvp_shots.add(12)
-        # One integration substep crosses both sides of the 250 m diameter.
         shell = Shell(1, 100., 150., (100., 100.), 0., 1., 50000., 0., 1500.)
-        tests = [(11, (120.,10.,-295.), (50000.,0.,0.), 175.),
-                 (12, (300.,10.,-295.), (50000.,0.,0.), 425.),
-                 (11, (176.,10.,-295.), (50000.,0.,0.), 176.)]
-        for shot, origin, velocity, expected in tests:
+        for shot, origin, velocity, boundary in (
+                (11, (120., 10., -295.), (50000., 0., 0.), 425.),
+                (12, (300., 10., -295.), (50000., 0., 0.), 425.),
+                (13, (480., 10., -295.), (-50000., 0., 0.), 175.)):
             projectile = Projectile(shot, 200, shell, origin, velocity, 1.)
             impact = advance(projectile, None, {}, {}, 1./60., None, segment_limit=ground.shot_limit)
-            self.assertAlmostEqual(impact.point[0], expected)
-            self.assertFalse(impact.collision)
-            self.assertIsNone(impact.obstacle)
-        self.assertIsNone(ground.shot_limit(11, (120.,0.,-170.), (400.,0.,0.)))
-        self.assertIsNone(ground.shot_limit(12, (300.,0.,-295.), (0.,10.,0.)))
+            self.assertIsNone(impact)
+            self.assertGreater((projectile.position[0] - boundary) * velocity[0], 0.)
 
     def test_cross_zone_projectiles_ram_kills_and_respawn(self):
-        arena = self.room([1,2])
+        arena = self.room([1, 2])
         a, b = arena.vehicle_for(1), arena.vehicle_for(2)
         a.pose = Pose((300., 0., -295.), 0.)
-        self.assertFalse(arena.proving_ground.can_hit(a,b))
-        self.assertEqual(arena._damage_health(b, 100, a.entity_id, 1., shell_hit=False, kinetic=True), 0)
-        b.pose = Pose((300., 0., -300.), 0.)
-        self.assertFalse(arena.proving_ground.can_hit(a,b,17))
-        arena.proving_ground.pvp_shots.add(17)
-        self.assertTrue(arena.proving_ground.can_hit(a,b,17))
+        self.assertTrue(rules.in_pvp(a.pose.position))
+        self.assertFalse(rules.in_pvp(b.pose.position))
+        self.assertTrue(arena.proving_ground.can_hit(a, b, 17))
+        self.assertGreater(arena._damage_health(b, 100, a.entity_id, 1.,
+                                               shell_hit=False, kinetic=True), 0)
         killed = arena._damage_health(b, b.health, a.entity_id, 1., shell_hit=True)
         self.assertGreater(killed, 0)
         self.assertEqual(arena.proving_ground.score, {1:1, 2:0})

@@ -306,7 +306,8 @@ def native_inventory(game, vehicles):
         state = {}
         for slot in range(9):
             tag = loadout['devices'][slot]
-            selected = (preset[slot].index(tags[OPTIONAL_DEVICE][tag].ident) if tag else 0)
+            item = tags[OPTIONAL_DEVICE].get(tag) if tag else None
+            selected = (preset[slot].index(item.ident) if item is not None and item.ident in preset[slot] else 0)
             state.setdefault(slot // 3, {})[slot % 3] = (
                 selected if loadout['unlocked'] >> slot & 1 else -1)
         states[vehicle['type_cd']] = state

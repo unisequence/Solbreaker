@@ -153,8 +153,12 @@ def swept_turret(part):
     half = _vector(part.half_extents, 3, 'Invalid turret proxy dimensions')
     if np.any(half <= 0.):
         raise ValueError('Invalid turret proxy dimensions')
-    radius = math.hypot(abs(float(center[0]))+float(half[0]),
-                        abs(float(center[2]))+float(half[2]))
+    # Use the larger horizontal half-extent (plus slight offset allowance capped to half-extent)
+    # instead of the full AABB corner diagonal hypot(abs(cx)+hx, abs(cz)+hz), which inflates
+    # long/rear-offset turrets (e.g. Obj. 705A, Concept No. 5, EBR) into 6-8 m cylinders wider than the hull.
+    rx = min(abs(float(center[0])) + float(half[0]), float(half[0]) * 1.15)
+    rz = min(abs(float(center[2])) + float(half[2]), float(half[2]) * 1.15)
+    radius = max(rx, rz)
     length = float(half[1])*2.
     if not (math.isfinite(radius) and radius > 0. and math.isfinite(length) and length > 0.):
         raise ValueError('Invalid swept turret proxy')

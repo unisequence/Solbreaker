@@ -68,7 +68,7 @@ sudo apt install python3 python3-venv python3-dev build-essential pkg-config cur
 ```
 
 Install Rust via [rustup](https://rust-lang.org/tools/install/) if needed,
-extract `source.zip`, enter `Solbreaker` and run:
+extract `Solbreaker-*-linux-x86_64.zip`, enter `Solbreaker` and run:
 
 ```sh
 ./launch-gui.sh

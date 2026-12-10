@@ -113,17 +113,19 @@ def check_release(current, kind, *, channel=None):
             continue
         candidates.append((version, tag, release['assets']))
     for version, tag, assets in sorted(candidates, key=lambda candidate: candidate[0], reverse=True):
-        filename = f'Solbreaker-{tag[1:]}-{kind}.zip'
-        for asset in assets:
-            if asset['name'] != filename or asset['state'] != 'uploaded':
-                continue
-            digest = asset.get('digest') or ''
-            size = asset['size']
-            url = f'https://github.com/{REPOSITORY}/releases/download/{tag}/{filename}'
-            if (asset['browser_download_url'] != url or not 0 < size <= MAX_DOWNLOAD
-                    or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest)):
-                raise ValueError(f'Invalid GitHub asset metadata for {filename}')
-            return Release(str(version), url, size, digest.removeprefix('sha256:'))
+        suffixes = ('linux-x86_64', 'source') if kind == 'source' else (kind,)
+        for suffix in suffixes:
+            filename = f'Solbreaker-{tag[1:]}-{suffix}.zip'
+            for asset in assets:
+                if asset['name'] != filename or asset['state'] != 'uploaded':
+                    continue
+                digest = asset.get('digest') or ''
+                size = asset['size']
+                url = f'https://github.com/{REPOSITORY}/releases/download/{tag}/{filename}'
+                if (asset['browser_download_url'] != url or not 0 < size <= MAX_DOWNLOAD
+                        or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest)):
+                    raise ValueError(f'Invalid GitHub asset metadata for {filename}')
+                return Release(str(version), url, size, digest.removeprefix('sha256:'))
     return None
 
 

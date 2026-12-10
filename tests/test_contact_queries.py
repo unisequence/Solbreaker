@@ -119,11 +119,16 @@ class ContactQueriesTests(unittest.TestCase):
         self.assertEqual(set(calls), {self.wall, self.other})
 
     def test_world_filter_matches_without_accelerator(self):
+        from solbreaker import collision
         from solbreaker.collision import CollisionWorld, Pose
+
+        # The runtime uses Rapier. Supply the optional Bullet backend to exercise both legacy paths.
+        self.enterContext(patch.object(collision, 'bullet', bullet, create=True))
+        self.enterContext(patch.object(collision, '_contact_queries', _contact_queries))
         world = SimpleNamespace(primary_id=10, bodies=self.vehicles, cid=self.cid,
             SKIN=self.skin, SUSPENSION_TRAVEL=.2, map_bodies=self.maps,
             body_entities={body: entity for entity, body in self.vehicles.items()},
-            track_links={10: (0, 1)}, breakable_bodies={},
+            track_links={10: (0, 1)}, breakable_bodies={}, _unified_physics=None,
             _compressed_track_contact=lambda *args: False)
         world.set_pose = lambda body, pose: bullet.resetBasePositionAndOrientation(
             body, pose.position, bullet.getQuaternionFromEuler([0., pose.yaw, 0.]),

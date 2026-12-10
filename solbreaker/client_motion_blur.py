@@ -68,13 +68,16 @@ def battle_framebuffer(source):
         badge_current = badge == _supplier_badge()
         ability_hud = next((node for node in root['children'] if node.get('name') == 'SolRangeAbilities'), None)
         bonus_current = ability_hud == _range_ability_hud()
+        salvo_hud = next((node for node in root['children'] if node.get('name') == 'SolSalvoArc'), None)
+        salvo_current = salvo_hud == _salvo_arc_hud()
         if supplier is not None:
             artwork, = (node['components']['Background'] for node in supplier['children']
                         if node.get('path', '').endswith('/icon'))
             artwork_current = artwork['sprite'] == '~res:/SolbreakerSupply/role'
-            if (artwork_current and badge_current and bonus_current and old_passives == passive_hud
+            if (artwork_current and badge_current and bonus_current and salvo_current
+                    and old_passives == passive_hud
                     and old_vote == vote_hud and old_draw == draw_hud
-                    and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam'} <= names):
+                    and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam', 'SolSalvoArc'} <= names):
                 return source
             artwork['sprite'] = '~res:/SolbreakerSupply/role'
             if ability_hud is None:
@@ -95,6 +98,9 @@ def battle_framebuffer(source):
             root['children'].insert(-1, _supply_pulse_hud())
         if 'SolSupplierTeam' not in names:
             root['children'].insert(-1, _supplier_team_hud())
+        if not salvo_current:
+            root['children'][:] = [node for node in root['children'] if node.get('name') != 'SolSalvoArc']
+            root['children'].insert(-1, _salvo_arc_hud())
         return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
     patch_boss_screen(document)
     patch_hud(root)
@@ -103,6 +109,7 @@ def battle_framebuffer(source):
     root['children'].insert(-1, _supplier_badge())
     root['children'].insert(-1, _supply_pulse_hud())
     root['children'].insert(-1, _supplier_team_hud())
+    root['children'].insert(-1, _salvo_arc_hud())
     root['children'].insert(-1, {
         'class': 'UIStaticText', 'name': 'SolAimTime', 'input': False, 'visible': False,
         'size': [64., 26.],
@@ -118,6 +125,64 @@ def battle_framebuffer(source):
     scene, = (node for node in _walk(root) if node.get('class') == 'UI3DView' and node.get('name') == 'Scene')
     scene['components'].setdefault('SceneComponent', {})['drawToFramebuffer'] = True
     return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
+
+
+def _salvo_arc_hud():
+    """Right-of-reticle twin-barrel salvo charge arc using native Tungsten Rounds sprites."""
+    steps = []
+    for idx in range(55):
+        # 55 clipped 2px bands stacked bottom-to-top covering the 110px lower-right arc smoothly.
+        band_y = (54 - idx) * 2.0
+        steps.append({
+            'class': 'UIControl',
+            'name': f'Step{idx}',
+            'position': [110.0, 110.0 + band_y],
+            'size': [110.0, 2.0],
+            'visible': False,
+            'input': False,
+            'components': {'ClipContent': {}},
+            'children': [{
+                'class': 'UIControl',
+                'name': 'Line',
+                'position': [0.0, -band_y],
+                'size': [110.0, 110.0],
+                'input': False,
+                'components': {
+                    'Background': {
+                        'drawType': 'DRAW_SCALE_TO_RECT',
+                        'sprite': '~res:/Gfx/Battle/HUD/aim/polish-consumable/bg_progress-line',
+                        'color': [1.0, 0.45, 0.12, 0.95],
+                    },
+                },
+            }],
+        })
+    return {
+        'class': 'UIControl',
+        'name': 'SolSalvoArc',
+        'size': [220.0, 220.0],
+        'visible': False,
+        'input': False,
+        'components': {
+            'Anchor': {'hCenterAnchorEnabled': True, 'vCenterAnchorEnabled': True},
+        },
+        'children': [
+            {
+                'class': 'UIControl',
+                'name': 'Bg',
+                'position': [110.0, 110.0],
+                'size': [110.0, 110.0],
+                'input': False,
+                'components': {
+                    'Background': {
+                        'drawType': 'DRAW_SCALE_TO_RECT',
+                        'sprite': '~res:/Gfx/Battle/HUD/aim/polish-consumable/bg_default',
+                        'color': [1.0, 1.0, 1.0, 0.75],
+                    },
+                },
+            },
+            *steps,
+        ],
+    }
 
 
 def motion_blur_shader(source):

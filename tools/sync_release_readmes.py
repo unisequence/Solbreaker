@@ -20,10 +20,10 @@ def latest_release(pages):
             if release['draft'] or not match:
                 continue
             version = tag[1:]
-            required = {'SHA256SUMS', f'Solbreaker-{version}-source.zip',
-                        f'Solbreaker-{version}-windows-x64.zip'}
+            required = {'SHA256SUMS', f'Solbreaker-{version}-windows-x64.zip'}
+            linux = {f'Solbreaker-{version}-linux-x86_64.zip', f'Solbreaker-{version}-source.zip'}
             uploaded = {asset['name'] for asset in release['assets'] if asset['state'] == 'uploaded'}
-            if required <= uploaded:
+            if required <= uploaded and linux & uploaded:
                 major, minor, patch, stage, build = match.groups()
                 order = (int(major), int(minor), int(patch), STAGE[stage], int(build or 0))
                 candidates.append((order, tag))

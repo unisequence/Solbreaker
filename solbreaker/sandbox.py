@@ -31,7 +31,9 @@ DESCEND = 1 << 3
 MISSILE_VIEW = 1 << 4
 FAST_RELOAD = 1 << 5
 GOD_MODE = 1 << 6
-HELD_MASK = BOOST | FLIGHT | ASCEND | DESCEND | MISSILE_VIEW | FAST_RELOAD | GOD_MODE
+SALVO_HOLD = 1 << 7
+DOUBLE_BARREL_TAGS = frozenset(('R170_IS_2_II', 'R171_IS_3_II', 'R169_ST_II'))
+HELD_MASK = BOOST | FLIGHT | ASCEND | DESCEND | MISSILE_VIEW | FAST_RELOAD | GOD_MODE | SALVO_HOLD
 
 # Discrete one-shot command opcodes (`op: u8`).
 (
@@ -183,6 +185,21 @@ def vehicle_arena_id(arena, entity):
     return entity
 
 
+def _salvo_vehicle(arena, account_id):
+    player = getattr(arena, 'players', {}).get(account_id)
+    if player is None:
+        return False
+    vehicle = arena.vehicles.get(player.vehicle_id)
+    return getattr(getattr(vehicle, 'definition', None), 'name', None) in DOUBLE_BARREL_TAGS
+
+
+def salvo_report(arena, account_id, control):
+    """Allow only the double-barrel held bit (or its release) in regular battles."""
+    return (control.op == OP_STATE and control.held in (0, SALVO_HOLD)
+            and not (control.arg or control.x or control.y or control.z)
+            and _salvo_vehicle(arena, account_id))
+
+
 def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim=False):
     # Avatar method 37 carries two vectors. The patched client consumes this
     # sentinel before the native method sees it.
@@ -214,7 +231,9 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     if target_ai_available(arena, account_id):
         capabilities |= CAP_TARGET_AI
     capabilities |= notice | smooth
-    second = b'\1' + struct.pack('<I', capabilities) if capabilities else b'\0'
+    # A missing capability word enables legacy sandbox keys on the client.
+    explicit_flags = capabilities or _salvo_vehicle(arena, account_id)
+    second = b'\1' + struct.pack('<I', capabilities) if explicit_flags else b'\0'
     return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second)
 
 
@@ -430,7 +449,8 @@ def receive(endpoint, addr, client, arena, body, now):
         return True
     if control.op == OP_TIME_STOP and not getattr(arena, 'time_stop_enabled', False):
         return True
-    if not (sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability):
+    if not (sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability
+            or salvo_report(arena, client.account_id, control)):
         return True
     previous = client.sandbox_input
     current = token(arena)
@@ -457,7 +477,7 @@ def receive(endpoint, addr, client, arena, body, now):
                       OP_TANK_STATS, OP_PRACTICE_MENU, OP_USE_ABILITY, OP_ITEM_TRIGGER)
     held = previous[3] if control.op in _STATELESS_OPS else control.held
     client.sandbox_input = (current, control.sequence, now, held)
-    if (held ^ previous[3]) & (BOOST | FLIGHT | MISSILE_VIEW | FAST_RELOAD | GOD_MODE):
+    if (held ^ previous[3]) & (BOOST | FLIGHT | MISSILE_VIEW | FAST_RELOAD | GOD_MODE | SALVO_HOLD):
         endpoint.server.event('sandbox_controls', account_id=client.account_id,
                               arena_id=arena.result_id, flags=held)
     if getattr(arena, 'owner_backed', False):

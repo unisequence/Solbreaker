@@ -107,11 +107,12 @@ jobs:
           .venv/bin/python -c 'from tools.setup_state import verify_native; verify_native()'
           .venv/bin/python -c 'from solbreaker import _contact_queries; assert _contact_queries.API_VERSION == 2'
           ./start-server.sh --version
+          ./tools/depotdownloader/DepotDownloader --version | grep -F 'DepotDownloader v3.4.0'
           .venv/bin/python -m unittest tests.test_terminal
       - name: Test DepotDownloader in the Linux launcher bundle
         working-directory: ${{ runner.temp }}
         run: |
-          unzip "solbreaker-release/Solbreaker-${GITHUB_REF_NAME#v}-source.zip" -d launcher
+          unzip "solbreaker-release/Solbreaker-${GITHUB_REF_NAME#v}-linux-x86_64.zip" -d launcher
           launcher/Solbreaker/tools/depotdownloader/DepotDownloader --version | grep -F 'DepotDownloader v3.4.0'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -159,6 +160,10 @@ jobs:
           $dedicated = Join-Path $env:RUNNER_TEMP dedicated
           Expand-Archive -LiteralPath $serverArchives[0].FullName -DestinationPath $dedicated
           Set-Location (Join-Path $dedicated Solbreaker)
+          $depotVersion = & ./tools/depotdownloader/DepotDownloader.exe --version
+          if ($LASTEXITCODE -ne 0 -or ($depotVersion -join "`n") -notmatch 'DepotDownloader v3\.4\.0') {
+            throw 'Dedicated server DepotDownloader did not report version 3.4.0'
+          }
           $serverVersion = & ./tools/start-server.cmd -Version
           if ($LASTEXITCODE -ne 0 -or $serverVersion -ne $version) { throw 'Dedicated server version mismatch' }
           foreach ($profile in @('server', 'tui')) {
@@ -206,7 +211,8 @@ jobs:
           cd "$RUNNER_TEMP/solbreaker-release"
           sha256sum --check SHA256SUMS
           gh release create "$GITHUB_REF_NAME" "${options[@]}" \
-            "Solbreaker-$version-source.zip" "Solbreaker-$version-windows-x64.zip" \
+            "Solbreaker-$version-linux-x86_64.zip" "Solbreaker-$version-source.zip" \
+            "Solbreaker-$version-windows-x64.zip" \
             "Solbreaker-$version-server-windows-x64.zip" \
             "Solbreaker-$version-server-linux-x86_64.zip" SHA256SUMS
 

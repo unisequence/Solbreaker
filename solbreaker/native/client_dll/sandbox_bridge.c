@@ -222,6 +222,17 @@ int sb_sandbox_bridge_install(void) {
     sb_patch_bytes(zoom_rva, zoom_after, sizeof(zoom_after));
     sb_patch_bytes(gfx_rva, gfx_after, sizeof(gfx_after));
 
+    /* Lift Blitz 11.21 hardcoded 30 MB (0x01E00000) data.wotreplay limit to 128 MB (0x08000000)
+     * so 15v15 and long proving-ground replays do not fail with Replay Error 125. */
+    static const uint8_t rpl_before[4] = { 0x00, 0x00, 0xE0, 0x01 };
+    static const uint8_t rpl_after[4]  = { 0x00, 0x00, 0x00, 0x08 };
+    uint32_t rpl_body_rva = 0x13FFB73u - SB_LINKED_IMAGE_BASE;
+    uint32_t rpl_hdr_rva  = 0x13FFBF6u - SB_LINKED_IMAGE_BASE;
+    if (sb_verify_bytes(rpl_body_rva, rpl_before, 4))
+        sb_patch_bytes(rpl_body_rva, rpl_after, 4);
+    if (sb_verify_bytes(rpl_hdr_rva, rpl_before, 4))
+        sb_patch_bytes(rpl_hdr_rva, rpl_after, 4);
+
     int calls_ok = 0, slots_ok = 0, jmps_ok = 0;
     for (size_t i = 0; i < sizeof(k_calls) / sizeof(k_calls[0]); i++) {
         uint32_t rva = k_calls[i].va - SB_LINKED_IMAGE_BASE;

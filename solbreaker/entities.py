@@ -60,6 +60,10 @@ class Vehicle:
     burst_remaining: int = 0
     burst_switch_shell: int = 0  # Apply a type change after the accepted group ends.
     duplet_pending: bool = False  # Uprising adds one shot after the normal group.
+    salvo_ready_at: float = 0.0   # Twin-barrel MMB salvo charge completion timestamp.
+    salvo_lock_pending: bool = False  # Extra reload lock applied after twin-barrel salvo.
+    salvo_burst_pending: bool = False  # Second shell of twin-barrel salvo uses unpredicted shot FX.
+    salvo_direction: tuple[float, float, float] | None = None  # Shot-1 direction anchoring salvo shot 2.
     speed: float = 0.
     engine_mode: tuple[int, int] = (1, 0)
     flags: int = 0
@@ -78,6 +82,7 @@ class Vehicle:
     damage_received: int = 0
     hits_received: int = 0
     piercings_received: int = 0
+    hit_marks: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
     killer: int = 0
     distance: float = 0.
     death_at: float = 0.

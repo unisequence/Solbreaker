@@ -618,6 +618,54 @@
             "sha256": "a1906cb8116869178c64b6bab52623bbc8b4ceed7b30bfc3c9aa0f6e67f6438e"
           }
         ]
+      },
+      {
+        "name": "pillow",
+        "version": "13.0.0",
+        "requires_python": ">=3.11",
+        "source": "https://pypi.org/pypi/pillow/13.0.0/json",
+        "files": [
+          {
+            "filename": "pillow-13.0.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "sha256": "a625df9a2a5597fa5e5266e01aefc82604bb85d291e3547981e863560d75da6c"
+          },
+          {
+            "filename": "pillow-13.0.0-cp311-cp311-win_amd64.whl",
+            "sha256": "d7710eb676e9bb68965cb045be0d333b4c0d7f9dfbaa7fbf121385b1588683d3"
+          },
+          {
+            "filename": "pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"
+          },
+          {
+            "filename": "pillow-13.0.0-cp312-cp312-win_amd64.whl",
+            "sha256": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b"
+          },
+          {
+            "filename": "pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "sha256": "5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582"
+          },
+          {
+            "filename": "pillow-13.0.0-cp313-cp313-win_amd64.whl",
+            "sha256": "9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42"
+          },
+          {
+            "filename": "pillow-13.0.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "sha256": "e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d"
+          },
+          {
+            "filename": "pillow-13.0.0-cp314-cp314-win_amd64.whl",
+            "sha256": "f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a"
+          },
+          {
+            "filename": "pillow-13.0.0-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "sha256": "8f36aa77f74b14a2103622b196402c71330e4e7cf4122ee45c854e9a01e0eecf"
+          },
+          {
+            "filename": "pillow-13.0.0-cp315-cp315-win_amd64.whl",
+            "sha256": "d4737f50d23ddd11d6685faacbb9252887dde0bc7997127757247983d74399d6"
+          }
+        ]
       }
     ],
     "tui": [

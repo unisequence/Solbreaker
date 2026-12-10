@@ -182,9 +182,9 @@ class ArenaOwnerService:
                 client.load_grace_until = time.monotonic() + self.endpoint.ENTITY_LOAD_GRACE
             step_budget = self.endpoint.SIMULATION_BUDGET
             if arena.large_teams:
-                # The deadline includes queued inputs. Give a large arena
-                # more of its 16.7 ms interval to start a step after a burst.
-                step_budget = max(step_budget, .016)
+                # The deadline includes queued inputs and IPC turnaround. Give a large arena
+                # enough headroom so a 10-12 ms tick doesn't trip deadline into 0/2-step sawtooth.
+                step_budget = max(step_budget, .028)
             job.transport.start_ticker(SIMULATION_INTERVAL, step_budget=step_budget)
             for addr, client in job.selected:
                 self.endpoint.send(addr, client, b'\x04\0')

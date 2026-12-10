@@ -155,30 +155,36 @@ def build(tag, output, native_archive, linux_native=None, windows_physics=None,
         native = stage_windows(work, native_archive, rebuilt_crates=rebuilt_crates,
                                rebuilt_contact=windows_contact is not None)
         depot = stage_depot(work)
-        source = work/f'Solbreaker-{version}-source.zip'
+        launcher = work/f'Solbreaker-{version}-linux-x86_64.zip'
         windows = work/f'Solbreaker-{version}-windows-x64.zip'
         server = work/f'Solbreaker-{version}-server-windows-x64.zip'
-        package(source, client_dll=client_dll, depot_bundle=depot['linux-x64'])
+        package(launcher, client_dll=client_dll, depot_bundle=depot['linux-x64'])
         windows_inputs = dict(windows_native=native,
                               windows_runtime=work, windows_physics=windows_physics,
                               windows_armor=windows_armor, windows_contact=windows_contact)
         package(windows, **windows_inputs, client_dll=client_dll, depot_bundle=depot['windows-x64'])
-        package(server, **windows_inputs, server_only=True)
-        archives = [(source, 'source'), (windows, 'windows-x64'), (server, 'server-windows-x64')]
+        package(server, **windows_inputs, depot_bundle=depot['windows-x64'], server_only=True)
+        archives = [(launcher, 'source'), (windows, 'windows-x64'), (server, 'server-windows-x64')]
         if linux_native:
             linux = work/f'Solbreaker-{version}-server-linux-x86_64.zip'
-            package(linux, linux_native=linux_native, linux_contact=linux_contact, server_only=True)
+            package(linux, linux_native=linux_native, linux_contact=linux_contact,
+                    depot_bundle=depot['linux-x64'], server_only=True)
             archives.append((linux, 'server-linux-x86_64'))
         for archive, kind in archives:
             if archive.stat().st_size > updates.MAX_DOWNLOAD:
                 raise ValueError(f'Archive exceeds updater limit: {archive.name}')
             updates.unpack(archive, work/kind, kind)
+        # Existing Linux launchers discover updates by the old asset name.
+        alias = f'Solbreaker-{version}-source.zip'
         checksums = work/updates.CHECKSUMS
-        checksums.write_text(''.join(f'{sha256(path)}  {path.name}\n' for path, _ in archives),
+        digests = {path.name: sha256(path) for path, _ in archives}
+        digests[alias] = digests[launcher.name]
+        checksums.write_text(''.join(f'{digest}  {name}\n' for name, digest in digests.items()),
                              encoding='ascii', newline='\n')
         output.mkdir()
         for path in [*(archive for archive, _ in archives), checksums]:
             shutil.copyfile(path, output/path.name)
+        shutil.copyfile(launcher, output/alias)
 
 
 if __name__ == '__main__':

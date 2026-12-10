@@ -145,24 +145,8 @@ class ProvingGround:
             self.series.setdefault(shooter.entity_id, RangeSeries()).fire(shot)
 
     def shot_limit(self, shot, start, delta):
-        """First entry/exit of the duel circle in this actual ballistic substep."""
-        x, z = start[0] - PVP_CENTER[0], start[2] - PVP_CENTER[1]
-        dx, dz = delta[0], delta[2]
-        offset = x*x + z*z - PVP_RADIUS**2
-        inside = shot in self.pvp_shots
-        if abs(offset) > 1e-8 and (offset < 0) != inside:
-            # The muzzle may already extend beyond the shooter's boundary.
-            return 0.
-        length_sq = dx*dx + dz*dz
-        if length_sq < 1e-18:
-            return None
-        projection = x*dx + z*dz
-        discriminant = projection*projection - length_sq*offset
-        if discriminant <= 0.:
-            return None  # Tangential contact does not enter the other region.
-        root = math.sqrt(discriminant)
-        fraction = (-projection + (root if inside else -root)) / length_sq
-        return float(fraction) if 0. <= fraction <= 1. else None
+        """PvP and target shooting are open across the whole proving ground."""
+        return None
 
     def finish_frame(self, projectiles):
         self.pvp_shots.intersection_update(projectiles)
@@ -189,11 +173,8 @@ class ProvingGround:
     def can_hit(self, shooter, target, shot=None):
         if shooter is None or target is None:
             return True
-        in_arena = in_pvp(shooter.pose.position)
-        if in_pvp(target.pose.position) != in_arena or (shot is not None and (shot in self.pvp_shots) != in_arena):
-            return False
         if shooter.account_id is None:
             return self.owners.get(shooter.entity_id) == target.entity_id
         if target.account_id is None:
             return self.owners.get(target.entity_id) == shooter.entity_id
-        return shooter.team != target.team and in_arena
+        return shooter.team != target.team

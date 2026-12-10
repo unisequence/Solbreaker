@@ -782,6 +782,107 @@ class GarageStore:
                 ctx.project(vehicle['descriptor'], shells)
         return self._run(account_id, operation_id, request, action)
 
+    def reconcile_ammunition(self, account_id, inventory_id, *, allowed_shells, capacity,
+                             default_shell_tag, valid_shell_tags, refund_prices, layout_key):
+        """Strip obsolete/overflow shells after XML updates and refund their credit cost."""
+        _int(inventory_id, 'inventory_id', low=1)
+        _int(capacity, 'capacity')
+        allowed = self._shell_ids(allowed_shells, 'allowed_shells', 32)
+        turret_cd, gun_cd = _layout_key(layout_key)
+        valid_tags = set(valid_shell_tags or ())
+        if default_shell_tag:
+            valid_tags.add(default_shell_tag)
+        prices = {int(cd): _int(price, 'refund price') for cd, price in (refund_prices or {}).items()}
+
+        def action(ctx):
+            self._require(ctx)
+            vehicle = self._vehicle(ctx, inventory_id)
+            current = json.loads(vehicle['shells'])
+            try:
+                loaded = _counts(current)
+            except ValueError:
+                loaded = {}
+            refund = 0
+            for cd, count in loaded.items():
+                if cd not in allowed and count > 0:
+                    refund += count * prices.get(cd, 0)
+            kept = {}
+            room = capacity
+            for cd in allowed:
+                have = loaded.get(cd, 0)
+                keep = min(have, room)
+                if have > keep:
+                    refund += (have - keep) * prices.get(cd, 0)
+                kept[cd] = keep
+                room -= keep
+            shells = [v for cd in allowed for v in (cd, kept[cd])]
+
+            config = json.loads(vehicle['configuration'])
+            new_config = dict(config)
+            if default_shell_tag and new_config.get('shell') not in valid_tags:
+                new_config['shell'] = default_shell_tag
+
+            prefs = self._prefs(ctx.account_id, inventory_id)
+            if prefs is not None:
+                new_free = {cd: min(n, kept.get(cd, 0)) for cd, n in prefs['free'].items()
+                            if cd in allowed and min(n, kept.get(cd, 0)) > 0}
+                new_layouts = []
+                layouts_changed = False
+                for entry in prefs['layouts']:
+                    if (entry['turret_cd'], entry['gun_cd']) == (turret_cd, gun_cd):
+                        eshells = entry.get('shells', [])
+                        if (not isinstance(eshells, list) or len(eshells) % 2
+                                or any(type(v) is not int for v in eshells)
+                                or any(abs(cd) not in allowed for cd in eshells[::2])
+                                or any(n < 0 for n in eshells[1::2])
+                                or sum(eshells[1::2]) > capacity):
+                            layouts_changed = True
+                            continue
+                    new_layouts.append(entry)
+                if layouts_changed or new_free != prefs['free']:
+                    self._save_prefs(ctx.account_id, inventory_id,
+                                     dict(prefs, layouts=new_layouts, free=new_free))
+                    ctx.changed = True
+
+            if refund > 0:
+                credits = min(ctx.progress['credits'] + refund, MAX_INT)
+                if credits != ctx.progress['credits']:
+                    ctx.progress['credits'] = credits
+                    ctx.changed = True
+
+            if shells != current or new_config != config:
+                self.db.execute(
+                    'UPDATE garage_vehicles SET shells=?,configuration=? '
+                    'WHERE account_id=? AND inventory_id=?',
+                    (_dump(shells), _dump(new_config), ctx.account_id, inventory_id))
+                ctx.changed = True
+                selected = self.db.execute(
+                    'SELECT selected_id FROM garage_profiles WHERE account_id=?',
+                    (ctx.account_id,)).fetchone()[0]
+                if selected == inventory_id:
+                    ctx.project(vehicle['descriptor'], shells)
+
+        return self._run(account_id, None, {}, action)
+
+    def reconcile_equipment(self, account_id, inventory_id, devices):
+        """Replace obsolete device tags after optDevicePreset changes while keeping unlocked slots."""
+        _int(inventory_id, 'inventory_id', low=1)
+        if not isinstance(devices, (list, tuple)) or len(devices) != LOADOUT_SIZES['devices']:
+            raise ValueError('devices must have exactly 9 entries')
+
+        def action(ctx):
+            self._require(ctx)
+            self._vehicle(ctx, inventory_id)
+            current = self._loadout(ctx.account_id, inventory_id)
+            new_devices = list(devices)
+            if new_devices == current['devices']:
+                return
+            current['devices'] = new_devices
+            self._save_loadout(ctx.account_id, inventory_id, current)
+            ctx.changed = True
+
+        return self._run(account_id, None, {}, action)
+
     def exchange_ammo_loadout(self, account_id, inventory_id, signed_pairs, *, allowed_shells, capacity,
                               prices, layout_key, expected_descriptor, operation_id=None):
         """Buy/unload shells to reach signed target counts and store them as the desired layout.

@@ -11,7 +11,7 @@ import tomllib
 from unittest.mock import patch
 import zipfile
 
-from tools.package_source import FILES, FOLDERS, GAME_CATALOG, LINUX_LIBRARIES, SOURCE_CRATES, WHEEL, WINDOWS_LIBRARIES, package
+from tools.package_source import DEPOT_BUNDLE, DEPOT_NOTICES, FILES, FOLDERS, GAME_CATALOG, LINUX_LIBRARIES, SOURCE_CRATES, WHEEL, WINDOWS_LIBRARIES, package
 from solbreaker.resource_copy import copy_resource_tree, resource_tree_facts
 
 
@@ -133,12 +133,19 @@ class PackagingTests(unittest.TestCase):
             contact.write_bytes(shared_object + b'contacts')
             output = root/'linux.zip'
             with patch('tools.package_source.ROOT', root):
-                package(output, linux_native=native, linux_contact=contact, server_only=True)
+                depot = {name: b'notice' for name in DEPOT_NOTICES}
+                depot['DepotDownloader'] = b'downloader'
+                package(output, linux_native=native, linux_contact=contact,
+                        depot_bundle=depot, server_only=True)
                 with self.assertRaisesRegex(ValueError, 'dedicated Linux libraries'):
                     package(root/'source.zip', linux_contact=contact)
             with zipfile.ZipFile(output) as archive:
                 path = 'solbreaker/_contact_queries.abi3.so'
                 self.assertEqual(archive.read('Solbreaker/'+path), contact.read_bytes())
+                for name, content in depot.items():
+                    entry = archive.getinfo(f'Solbreaker/{DEPOT_BUNDLE}/{name}')
+                    self.assertEqual(archive.read(entry), content)
+                    self.assertEqual(bool(entry.external_attr >> 16 & 0o100), name == 'DepotDownloader')
                 checksums = archive.read('Solbreaker/SHA256SUMS').decode()
                 self.assertIn(hashlib.sha256(contact.read_bytes()).hexdigest() + '  ' + path, checksums)
 

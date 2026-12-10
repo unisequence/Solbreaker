@@ -1734,8 +1734,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
             rate = feed+(relative-frequency*c*dt)*decay
             return float(result),float(rate)
         longitudinal,lateral,throttle = self._drive_efforts.get(entity,(0.,0.,0.))
-        pitch_lean = max(-.045,min(.045,-longitudinal*.004))
-        roll_lean = max(-.045,min(.045,-lateral*.004))
+        pitch_lean = max(-.026,min(.026,-longitudinal*.0024))
+        roll_lean = max(-.024,min(.024,-lateral*.0024))
         old_lp,old_lr,old_vp,old_vr = self._lean_states.get(entity,(0.,0.,0.,0.))
         lp,lvp = step(old_lp,pitch_lean,old_vp,frequency=self.SUSPENSION_ANGULAR_OMEGA)
         lr,lvr = step(old_lr,roll_lean,old_vr,frequency=self.SUSPENSION_ANGULAR_OMEGA)

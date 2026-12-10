@@ -1007,6 +1007,39 @@ class SandboxTests(TestCase):
             sandbox.receive(endpoint, address, client, arena, report(token, sequence, sandbox.BOOST), stamp)
         endpoint.owner_service.sandbox.assert_called_once()
 
+    def test_regular_battle_accepts_only_salvo_input_for_double_barrel_vehicle(self):
+        arena = Arena([dict(id=1, nickname='Pilot')], b'',
+                      SimpleNamespace(height=lambda x, z: 0.), now=1.)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.)
+        vehicle = arena.vehicle_for(1)
+        vehicle.definition = SimpleNamespace(name='R169_ST_II')
+        client = SimpleNamespace(reconnect_replay=False, battle_spawned=True, sandbox_input=None,
+                                 reliable_window_used=0, account_id=1)
+        endpoint = Mock()
+        address = ('127.0.0.1', 1234)
+        sandbox.receive(endpoint, address, client, arena, report(0), 1.)
+        sent = endpoint.send.call_args.args[2]
+        self.assertTrue(sent.endswith(b'\1'+bytes(4)))
+        token = sandbox.token(arena)
+        sandbox.receive(endpoint, address, client, arena,
+                        report(token, flags=sandbox.SALVO_HOLD | sandbox.GOD_MODE), 1.1)
+        endpoint.queue_arena_input.assert_not_called()
+        sandbox.receive(endpoint, address, client, arena,
+                        report(token, flags=sandbox.SALVO_HOLD), 1.2)
+        accepted = endpoint.queue_arena_input.call_args.args[3].arguments[0]
+        arena.sandbox_control(1, accepted)
+        self.assertEqual(arena._active_sandbox_control(vehicle, arena.simulation_time).held, sandbox.SALVO_HOLD)
+        self.assertFalse(vehicle.sandbox_god_mode)
+        sandbox.receive(endpoint, address, client, arena, report(token, sequence=2), 1.3)
+        released = endpoint.queue_arena_input.call_args.args[3].arguments[0]
+        arena.sandbox_control(1, released)
+        self.assertEqual(arena._active_sandbox_control(vehicle, arena.simulation_time).held, 0)
+        vehicle.definition = SimpleNamespace(name='not_a_double_barrel_tank')
+        sandbox.receive(endpoint, address, client, arena,
+                        report(token, sequence=3, flags=sandbox.SALVO_HOLD), 1.4)
+        self.assertEqual(endpoint.queue_arena_input.call_count, 2)
+
     def test_owner_enables_boost_and_expires_lost_controls(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)
         arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)

@@ -138,9 +138,6 @@ class _ArenaPracticeMixin:
             _, point = self.aim_hit(player_vehicle)
         elif player_vehicle.gun.local:
             point = tuple(a+b for a,b in zip(point, player_vehicle.pose.position))
-        if self.proving_ground and not proving_ground_rules.in_range(point):
-            self.emit('practice_feedback', player_vehicle.entity_id, notice=sandbox.MENU_MISS)
-            return
         x, _, z = point
         yaw = player_vehicle.pose.yaw
         if controls.practice_return_fire:

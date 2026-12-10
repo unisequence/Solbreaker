@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0-rc.4
+
+- Added an importer for 18 WoT PC vehicles from four branches: French EBRs,
+  British wheeled mediums, Object 705A, and Soviet double-barrel heavies. The
+  importer can fetch the required Steam packages into a separate cache. The
+  release archives contain no WoT PC game resources.
+- Fixed holding X to fire a double-barrel salvo in standard battles.
+- Bundled DepotDownloader 3.4.0 with both dedicated server archives. The TUI
+  disables client preparation when a server-only depot is selected.
+- Renamed the Linux launcher ZIP to `Solbreaker-*-linux-x86_64.zip`. The
+  `*-source.zip` asset remains available for earlier launchers.
+- Fixed the description overlapping other text in the training-room header.
+
 ## 0.6.0-rc.3
 
 - Added terminal QR depot download (`DepotDownloader -qr` with a server-only `-filelist` downloading ~1 GB instead of ~20.8 GB) via `python -m solbreaker download-depot` and the new **Скачать сборку (QR)** button in `launch-tui`.

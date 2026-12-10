@@ -6,6 +6,8 @@
 #include "recon_bridge.h"
 #include "sandbox_bridge.h"
 #include "shader_pack.h"
+#include "wheel_steer.h"
+#include "double_recoil.h"
 #include "win32_min.h"
 
 /* Freestanding MSVC i386 runtime support symbols (zero CRT dependency). */
@@ -87,6 +89,8 @@ BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
                 sb_core_patches_install();
                 sb_recon_bridge_install();
                 sb_battle_settings_install();
+                sb_wheel_steer_install();
+                sb_double_recoil_install();
             }
             if (dx11_shaders_enabled()) {
                 sb_shader_pack_init(g_client_dir);
