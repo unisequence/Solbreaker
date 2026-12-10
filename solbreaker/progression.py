@@ -6,14 +6,17 @@ fields; callers decide who may mutate and when.
 """
 from dataclasses import asdict, replace
 from functools import lru_cache
+import asyncio
 from pathlib import Path
 import struct
+import time
 import xml.etree.ElementTree as ET
 
 from .dvpl import read
 from .garage import GarageStore
-from .tech_tree import load_inventory_catalog, load_inventory_vehicle, load_tech_tree, lookup_vehicle
-from .vehicle_data import VehicleConfiguration, load_ammunition, load_vehicle, overlay, resolve_gun
+from .tech_tree import (_resolve, load_ammo_layout, load_inventory_catalog, load_inventory_vehicle,
+                        load_tech_tree, lookup_vehicle)
+from .vehicle_data import VehicleConfiguration, load_ammunition, load_vehicle, overlay
 
 KINDS = dict(vehicle=1, chassis=2, turret=3, gun=4, engine=5, fuel_tank=6, radio=7)
 SHELL_KIND = 10
@@ -100,22 +103,11 @@ def _ap_shells(game, nation, name, turret, gun):
     local_turret = vehicle.find('turrets0/' + turret)
     if local_turret is None:
         raise ValueError(f'Incompatible vehicle component: turret/{turret}')
-    catalogs = {}
-
-    def resolve(kind, local):
-        shared = None
-        if (local.text or '').strip() == 'shared':
-            if kind not in catalogs:
-                catalogs[kind] = ET.fromstring(read(root / nation / 'components' / (kind + '.xml.dvpl')))
-            shared = catalogs[kind].find('shared/' + local.tag)
-            if shared is None:
-                raise ValueError(f'Missing shared component: {kind}/{local.tag}')
-        return resolve_gun(shared, local) if kind == 'guns' else overlay(shared, local)
-    node = resolve('turrets', local_turret)
+    node = _resolve(Path(game), nation, 'turrets', local_turret)
     local_gun = node.find('guns/' + gun)
     if local_gun is None:
         return ()
-    resolved = resolve('guns', local_gun)
+    resolved = _resolve(Path(game), nation, 'guns', local_gun)
     shots = resolved.find('shots')
     found = []
     for shot in (shots if shots is not None else ()):
@@ -127,6 +119,17 @@ def _ap_shells(game, nation, name, turret, gun):
         if source.findtext('kind') in _LOADABLE_KINDS:
             found.append(shot.tag)
     return tuple(found)
+
+
+@lru_cache(maxsize=4096)
+def _ammo_rules(game, descriptor):
+    research, configuration, raw = descriptor_configuration(game, descriptor)
+    ids, capacity = load_ammo_layout(game, research.nation, research.name, configuration)
+    valid_tags = _ap_shells(game, research.nation, research.name, configuration.turret, configuration.gun)
+    _, _, _, _, _, _, turret, gun, _ = _DESCRIPTOR.unpack(raw)
+    layout_key = (item_cd('turret', turret, research.nation_id),
+                  item_cd('gun', gun, research.nation_id))
+    return research, ids, capacity, valid_tags, layout_key
 
 
 @lru_cache(maxsize=2048)
@@ -296,21 +299,36 @@ class ProgressionService:
         return vehicle, self._decode(vehicle['descriptor'], vehicle['shells'])
 
     # -- state ---------------------------------------------------------
-    def prepare(self, account_id):
+    def _load_catalog(self):
+        if self._catalog_entries is None:
+            self._catalog_entries = tuple(dict(type_cd=v.type_cd, inventory=v.inventory,
+                configuration=asdict(v.configuration), researched=v.researched)
+                for v in load_inventory_catalog(self.game))
+        return self._catalog_entries
+
+    def warm_catalog(self):
+        if self.grant_all:
+            for entry in self._load_catalog():
+                _ammo_rules(self.game, entry['inventory']['descriptor'])
+
+    def needs_reconciliation(self, account_id):
+        return account_id not in self._reconciled_accounts
+
+    def _prepare_steps(self, account_id):
         inventory = self.store.inventory(account_id, self.game, self.default_definition)
         if not self.garage._initialized(account_id):
             definition = self._decode(inventory['descriptor'], inventory['shells'])
             self.garage.ensure(account_id, researched=_installed_cds(definition))
         if self.grant_all:
-            if self._catalog_entries is None:
-                self._catalog_entries = tuple(dict(type_cd=v.type_cd, inventory=v.inventory,
-                    configuration=asdict(v.configuration), researched=v.researched)
-                    for v in load_inventory_catalog(self.game))
-            snapshot = self.garage.provision_catalog(account_id, self._catalog_entries)
+            snapshot = self.garage.provision_catalog(account_id, self._load_catalog())
         else:
             snapshot = self.garage.snapshot(account_id)
-        if account_id not in self._reconciled_accounts:
+        if self.needs_reconciliation(account_id):
             for vehicle in list(snapshot['vehicles']):
+                if not self.needs_reconciliation(account_id):
+                    # Another garage request finished the migration while login yielded.
+                    snapshot = self.garage.snapshot(account_id)
+                    break
                 updated = self._reconcile_vehicle_ammunition(account_id, vehicle)
                 if updated is not None:
                     snapshot = updated
@@ -318,9 +336,24 @@ class ProgressionService:
                 updated = self._reconcile_vehicle_equipment(account_id, vehicle)
                 if updated is not None:
                     snapshot = updated
+                # Every garage write has committed before we let the loop run.
+                yield None
             self._reconciled_accounts.add(account_id)
         selected = self._owned_vehicle(snapshot, snapshot['selected_id'])
-        return self._normalize_ammunition(account_id, selected)
+        yield self._normalize_ammunition(account_id, selected)
+
+    def prepare(self, account_id):
+        for snapshot in self._prepare_steps(account_id):
+            pass
+        return snapshot
+
+    async def prepare_login(self, account_id):
+        deadline = time.monotonic() + .004
+        for snapshot in self._prepare_steps(account_id):
+            if snapshot is None and time.monotonic() >= deadline:
+                await asyncio.sleep(0)
+                deadline = time.monotonic() + .004
+        return snapshot
 
     snapshot = prepare
 
@@ -346,11 +379,7 @@ class ProgressionService:
 
     def _reconcile_vehicle_ammunition(self, account_id, vehicle):
         """Migrate stale/overflow shells for one vehicle and refund their credit cost."""
-        from .tech_tree import load_ammo_layout
-        research, base_cfg, raw = descriptor_configuration(self.game, vehicle['descriptor'])
-        ids, capacity = load_ammo_layout(self.game, research.nation, research.name, base_cfg)
-        valid_tags = _ap_shells(self.game, research.nation, research.name,
-                                base_cfg.turret, base_cfg.gun)
+        research, ids, capacity, valid_tags, key = _ammo_rules(self.game, vehicle['descriptor'])
         default_tag = valid_tags[0] if valid_tags else self._shell_tag(
             research.nation, research.nation_id, ids[0])
         allowed = set(ids)
@@ -365,8 +394,6 @@ class ProgressionService:
         saved_tag = (vehicle.get('configuration') or {}).get('shell')
         tag_set = set(valid_tags) if valid_tags else {default_tag}
         bad_config = bool(default_tag and saved_tag not in tag_set)
-        _, _, _, _, _, _, turret, gun, _ = _DESCRIPTOR.unpack(raw)
-        key = (item_cd('turret', turret, research.nation_id), item_cd('gun', gun, research.nation_id))
         bad_layout = False
         for entry in vehicle.get('ammo_layouts') or ():
             if (entry.get('turret_cd'), entry.get('gun_cd')) == key:

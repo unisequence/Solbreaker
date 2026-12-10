@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0-rc.6
+
+- Fixed a hang on “Synchronizing data” on slower servers. The server loads the
+  vehicle catalog at startup and keeps processing UDP while it checks the
+  player's garage for outdated ammunition and equipment.
+
 ## 0.6.0-rc.5
 
 - The launcher now requires all 18 WoT PC vehicles before Play. Install them

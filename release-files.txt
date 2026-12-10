@@ -634,6 +634,7 @@ solbreaker/wot_pc_import.py
 start-server.ps1
 start-server.sh
 tests/__init__.py
+tests/test_account_sync.py
 tests/test_ammo_migration.py
 tests/test_ammo_resupply.py
 tests/test_arena_input_queue.py
