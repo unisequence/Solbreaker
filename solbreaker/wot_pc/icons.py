@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..connection import atomic_write
 from .blitz_xml import _materialize_dir
 
 
@@ -178,9 +179,7 @@ def render_tank_icons(
     ):
         buf = io.BytesIO()
         img.save(buf, format='WEBP', lossless=True)
-        if path.is_symlink():
-            path.unlink()
-        path.write_bytes(dvpl.encode(buf.getvalue()))
+        atomic_write(path, dvpl.encode(buf.getvalue()), replace_symlink=True)
         written[key] = path
     return written
 

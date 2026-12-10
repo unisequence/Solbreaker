@@ -1,10 +1,12 @@
 """Unit tests for WoT PC -> Blitz 11.21 SC2/SCG importer."""
-import hashlib
+from contextlib import nullcontext
+import os
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 import numpy as np
 
@@ -82,36 +84,123 @@ class TestWotPcImporter(unittest.TestCase):
 
 
 class TestSteamPackages(unittest.TestCase):
-    def test_selective_download_and_verification(self):
+    @staticmethod
+    def write_package(path):
+        with ZipFile(path, 'w') as archive:
+            archive.writestr('asset', b'fixture')
+
+    def test_steam_uses_current_manifest_validates_cache_and_accepts_new_part_numbers(self):
         from solbreaker.wot_pc import depot
 
-        data = {'cached.pkg': b'cached', 'required.pkg': b'required'}
-        catalog = {name: (len(raw), hashlib.sha1(raw).hexdigest())
-                   for name, raw in data.items()}
-
-        with tempfile.TemporaryDirectory() as temporary, patch.object(depot, 'PACKAGES', catalog):
+        with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary).resolve()
             packages = cache/depot.PACKAGE_PATH
             packages.mkdir(parents=True)
-            (packages/'cached.pkg').write_bytes(data['cached.pkg'])
+            self.write_package(packages/'scripts.pkg')
 
-            def download(command, *, check):
-                filelist = Path(command[command.index('-filelist') + 1])
-                self.assertEqual(filelist.read_text().splitlines(), ['ru/res/packages/required.pkg'])
-                self.assertEqual(command[command.index('-manifest') + 1], str(depot.MANIFEST))
-                self.assertIn('-qr', command)
-                (packages/'required.pkg').write_bytes(data['required.pkg'])
-                return subprocess.CompletedProcess(command, 0)
+            def download(argv):
+                patterns = Path(argv[argv.index('-filelist') + 1]).read_text().splitlines()
+                self.assertIn('regex:^ru/res/packages/vehicles_level_06(?:-part\\d+)?\\.pkg$', patterns)
+                self.assertNotIn('-manifest', argv)
+                self.assertIn('-validate', argv)
+                self.assertIn('-qr', argv)
+                self.assertTrue((packages/'scripts.pkg').is_file())
+                for family in set(depot.PACKAGE_GROUPS)-{'scripts'}:
+                    self.write_package(packages/f'{family}-part27.pkg')
+                return 0
 
-            with patch.object(depot.subprocess, 'run', side_effect=download) as run:
-                self.assertEqual(depot.download_packages(cache, downloader='DepotDownloader'), packages)
-                self.assertEqual(depot.download_packages(cache), packages)
-                run.assert_called_once()
+            self.assertEqual(depot.download_packages(cache, downloader='DepotDownloader',
+                                                    run_command=download), packages)
 
-            (packages/'required.pkg').write_bytes(b'wrong')
-            with patch.object(depot.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
-                with self.assertRaisesRegex(ValueError, 'required.pkg'):
-                    depot.download_packages(cache, downloader='DepotDownloader')
+    def test_downloader_never_validates_through_a_hardlink_to_installed_packages(self):
+        from solbreaker.wot_pc import depot
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original = root/'scripts.pkg'
+            self.write_package(original)
+            cache = root/'cache'
+            packages = cache/depot.PACKAGE_PATH
+            packages.mkdir(parents=True)
+            os.link(original, packages/'scripts.pkg')
+            runner = Mock()
+            with self.assertRaisesRegex(ValueError, 'Linked path'):
+                depot.download_packages(cache, downloader='DepotDownloader', run_command=runner)
+            runner.assert_not_called()
+
+    def test_incomplete_or_corrupt_current_packages_do_not_reach_the_importer(self):
+        from solbreaker.wot_pc import depot
+
+        with tempfile.TemporaryDirectory() as temporary:
+            packages = Path(temporary)/depot.PACKAGE_PATH
+            packages.mkdir(parents=True)
+            for family in set(depot.PACKAGE_GROUPS)-{'scripts'}:
+                self.write_package(packages/f'{family}.pkg')
+            (packages/'scripts.pkg').write_bytes(b'incomplete')
+            with self.assertRaisesRegex(ValueError, 'scripts'):
+                depot.download_packages(temporary, downloader='DepotDownloader',
+                                        run_command=lambda _: 0)
+
+
+class RequiredWotPcAssetsTests(unittest.TestCase):
+    def setUp(self):
+        from solbreaker.wot_pc import required
+
+        self.required = required
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.lab = Path(folder.name)
+        self.data = self.lab/'client/Data'
+        (self.lab/'WoT').mkdir()
+        self.spec = SimpleNamespace(nation='usa', nation_dir='American', tag='testTank', vehicle_id=123)
+        self.install = Mock(side_effect=self.write_assets)
+        self.enterContext(patch.object(required, 'branches', return_value={'test': (
+            {self.spec.tag: self.spec}, self.install)}))
+        self.enterContext(patch.object(required, 'ensure_lab', return_value=(self.lab, {})))
+        self.enterContext(patch.object(required, 'client_configuration_access', return_value=nullcontext()))
+        self.enterContext(patch.object(required, 'require_executable_idle'))
+
+    def write_assets(self, *args):
+        listing = self.data/'XML/item_defs/vehicles/usa/list.xml.dvpl'
+        listing.parent.mkdir(parents=True, exist_ok=True)
+        listing.write_bytes(dvpl.encode(b'<list><testTank><id>123</id></testTank></list>'))
+        for name in self.required._vehicle_files(self.spec):
+            resource = self.data/name
+            resource.parent.mkdir(parents=True, exist_ok=True)
+            resource.write_bytes(dvpl.encode(b'asset'))
+        return [{'tag': self.spec.tag}]
+
+    def test_incomplete_files_block_launch_and_completed_import_is_reused(self):
+        self.assertFalse(self.required.assets_ready(self.lab))
+        self.required.install_required(self.lab, packages=self.lab/'WoT', report=lambda _: None)
+        self.assertTrue(self.required.assets_ready(self.lab))
+        with patch('solbreaker.wot_pc.depot.download_packages') as download:
+            self.required.install_required(self.lab)
+            download.assert_not_called()
+        self.install.assert_called_once()
+        (self.data/self.required._vehicle_files(self.spec)[-1]).unlink()
+        self.assertFalse(self.required.assets_ready(self.lab))
+
+    def test_partial_import_never_unlocks_play(self):
+        self.install.side_effect = None
+        self.install.return_value = []
+        with self.assertRaisesRegex(ValueError, 'отсутствуют танки'):
+            self.required.install_required(self.lab, packages=self.lab/'WoT', report=lambda _: None)
+        self.assertFalse(self.required.assets_ready(self.lab))
+
+    def test_catalog_update_preserves_hardlinked_original(self):
+        from solbreaker.wot_pc.blitz_xml import register_shell
+
+        folder = self.data/'XML/item_defs/vehicles/usa/components'
+        folder.mkdir(parents=True)
+        original = self.lab/'original.dvpl'
+        content = dvpl.encode(b'<shells><Donor><id>1</id><damage><armor>25</armor></damage></Donor></shells>')
+        original.write_bytes(content)
+        local = folder/'shells.xml.dvpl'
+        os.link(original, local)
+        register_shell(self.lab/'client', 'usa', 'Custom', 2, 'Donor', damage_armor=50)
+        self.assertEqual(original.read_bytes(), content)
+        self.assertIn(b'<Custom>', dvpl.read(local))
 
 
 if __name__ == '__main__':

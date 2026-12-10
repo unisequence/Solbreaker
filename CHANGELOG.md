@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0-rc.5
+
+- The launcher now requires all 18 WoT PC vehicles before Play. Install them
+  from Steam or select `ru/res/packages` from an existing WoT PC installation.
+  Clients with all vehicles installed can launch immediately.
+- Steam downloads use the current public depot manifest and validate cached
+  chunks. The importer accepts changing package part numbers.
+
 ## 0.6.0-rc.4
 
 - Added an importer for 18 WoT PC vehicles from four branches: French EBRs,

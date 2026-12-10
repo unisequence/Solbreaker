@@ -483,6 +483,9 @@ class Manager:
             lab = Path(required(self.settings.client, 'папку клиента'))
             if not (lab/'manifest.json').is_file() or not (lab/'client/wotblitz.exe').is_file():
                 raise ValueError('Сначала подготовь отдельный игровой клиент')
+            from .wot_pc.required import REQUIRED_MESSAGE, assets_ready
+            if not assets_ready(lab):
+                raise ValueError(REQUIRED_MESSAGE)
             local = self.settings.local_connection
             if local and self.server_status() in ('Сервер остановлен', 'Ошибка запуска сервера'):
                 self.run('server')

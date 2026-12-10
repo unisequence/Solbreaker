@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..connection import atomic_write
 from .. import dvpl
 from .bigworld import (
     PackagePool,
@@ -368,8 +369,8 @@ def install_tracked_vehicle(
         )
         vis_dir = client_dir / f'Data/3d/Tanks/{spec.nation_dir}'
         vis_sc2, vis_scg = _build_tank_sc2_from_template(donor_sc2, donor_scg, spec.tag, vis_nodes, muzzle_dava_map=muzzle_map)
-        (vis_dir / f'{spec.tag}.sc2.dvpl').write_bytes(dvpl.encode(vis_sc2))
-        (vis_dir / f'{spec.tag}.scg.dvpl').write_bytes(dvpl.encode(vis_scg))
+        atomic_write(vis_dir / f'{spec.tag}.sc2.dvpl', dvpl.encode(vis_sc2), replace_symlink=True)
+        atomic_write(vis_dir / f'{spec.tag}.scg.dvpl', dvpl.encode(vis_scg), replace_symlink=True)
 
         build_and_write_collision(pool, client_dir, spec.nation, spec.tag, meta, spec.stock)
         icon_stem = f'{spec.nation}-{spec.tag}'

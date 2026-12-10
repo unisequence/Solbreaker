@@ -1374,12 +1374,32 @@ class Window(QMainWindow):
             self.language_picker.setEnabled(False)
             self.wizard.open()
 
-    def wizard_closed(self):
+    def wizard_closed(self, result):
         if self.wizard is not None:
             self.wizard.deleteLater()
             self.wizard = None
         self.refresh_server_choices()
         self.refresh_status()
+        if result == QDialog.Accepted:
+            self.require_wot_pc_assets()
+
+    def require_wot_pc_assets(self):
+        settings = self.manager.settings
+        if not prepared_client(settings):
+            return True
+        from .wot_pc.required import REQUIRED_MESSAGE, assets_ready
+        lab = Path(settings.client).expanduser().resolve()
+        if assets_ready(lab):
+            return True
+        if self.manager.busy:
+            self.error(tr('Дождись завершения текущей операции.'))
+            return False
+        from .desktop_wot_pc import RequiredAssetsDialog
+        if RequiredAssetsDialog(self, lab).exec() == QDialog.Accepted:
+            return True
+        self.manager.notice = REQUIRED_MESSAGE
+        self.poll()
+        return False
 
     def primary_action(self):
         game, client, server = self.launch_requirements()
@@ -1389,7 +1409,8 @@ class Window(QMainWindow):
             self.start_wizard(reuse_client=game and client)
 
     def play(self):
-        self.execute('play', play_mode='local' if self.own.isChecked() else 'remote')
+        if self.require_wot_pc_assets():
+            self.execute('play', play_mode='local' if self.own.isChecked() else 'remote')
 
     def replay_directory(self):
         lab = Path(self.manager.settings.client).expanduser()
@@ -1401,6 +1422,8 @@ class Window(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, tr('Открыть реплей…'),
             str(directory if directory.is_dir() else Path.home()), tr('Реплеи Blitz (*.wotbreplay)'))
         if not path or not self.save(play_mode='local' if self.own.isChecked() else 'remote'):
+            return
+        if not self.require_wot_pc_assets():
             return
         try:
             self.manager.run('play', replay=path)
@@ -1788,4 +1811,5 @@ def run(config):
     app.setFont(QFont('Segoe UI' if sys.platform == 'win32' else 'DejaVu Sans', 10))
     window = Window(config)
     window.show()
+    QTimer.singleShot(0, window.require_wot_pc_assets)
     return app.exec()

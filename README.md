@@ -39,6 +39,10 @@ the in-memory [`d3d11.dll`](docs/CLIENT_PATCHES.md) proxy next to the stock
    server you can click **Prepare maps** first; the launcher shows progress and
    you can launch the game while preparation finishes in the background.
 
+If the client is missing the WoT PC tanks, the launcher opens the installer
+before Play. Download the packages through Steam or select `ru/res/packages`
+from an existing WoT PC installation. The size depends on the current Steam depot.
+
 The Windows archive bundles a private Python runtime, GUI/TUI dependencies and
 all five native DLLs (four Rust simulation libraries plus `d3d11.dll`). No
 separate Python, Rust or WSL install is required. Use `launch-tui.cmd` for the

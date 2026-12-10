@@ -72,6 +72,7 @@ class ManagementTests(unittest.TestCase):
             server = Mock(running=True, started=False)
             with (patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
                   patch('solbreaker.management.Job', return_value=server),
+                  patch('solbreaker.wot_pc.required.assets_ready', return_value=True),
                   patch('solbreaker.management.subprocess.Popen') as play):
                 manager.run('play', replay=replay)
                 play.assert_not_called()
@@ -81,6 +82,18 @@ class ManagementTests(unittest.TestCase):
             argv = play.call_args.args[0]
             self.assertEqual(argv[argv.index('--replay')+1], replay)
             self.assertIsNone(manager._pending_play)
+
+    def test_play_blocks_before_starting_the_local_server_if_tanks_are_missing(self):
+        with TemporaryDirectory() as temporary:
+            lab = Path(temporary)
+            (lab/'client').mkdir()
+            (lab/'manifest.json').touch()
+            (lab/'client/wotblitz.exe').touch()
+            manager = Manager(Settings(client=str(lab), play_mode='local'))
+            with patch('solbreaker.management.Job') as server:
+                with self.assertRaisesRegex(ValueError, 'установи танки из ББ'):
+                    manager.run('play')
+                server.assert_not_called()
 
     def test_windows_server_uses_selected_state_and_owned_stdin(self):
         settings = Settings(state='/tmp/custom data')

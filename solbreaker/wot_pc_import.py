@@ -33,16 +33,9 @@ from .wot_pc import (
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .wot_pc.branches.uk_wheeled import install_uk_wheeled_branch
-    from .wot_pc.branches.ussr_705a import install_ussr_705a_branch
-    from .wot_pc.branches.ussr_double import install_ussr_double_branch
+    from .wot_pc.required import branches
 
-    installers = {
-        'ebr': install_ebr_branch,
-        'uk-wheeled': install_uk_wheeled_branch,
-        'ussr-705a': install_ussr_705a_branch,
-        'ussr-double': install_ussr_double_branch,
-    }
+    installers = {key: installer for key, (_, installer) in branches().items()}
     parser = argparse.ArgumentParser(
         description='Import WoT PC vehicles into a separate Blitz 11.21 lab client.',
     )

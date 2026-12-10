@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from ..connection import atomic_write
+
 
 def _materialize_dir(path: Path) -> Path:
     """If path (or any parent under Data/) is a symlinked directory, turn it into a real dir of child symlinks."""
@@ -59,9 +61,7 @@ def register_shell(
         arm = ET.SubElement(dmg, 'armor')
     arm.text = str(damage_armor)
     root.append(cloned)
-    if path.is_symlink():
-        path.unlink()
-    path.write_bytes(dvpl.encode(ET.tostring(root, encoding='utf-8')))
+    atomic_write(path, dvpl.encode(ET.tostring(root, encoding='utf-8')), replace_symlink=True)
 
 
 def register_component(
@@ -144,9 +144,7 @@ def register_component(
                 new_shots.append(base_sh)
         shared_el.append(cloned)
 
-    if path.is_symlink():
-        path.unlink()
-    path.write_bytes(dvpl.encode(ET.tostring(root, encoding='utf-8')))
+    atomic_write(path, dvpl.encode(ET.tostring(root, encoding='utf-8')), replace_symlink=True)
 
 
 def register_tech_tree_entries(
@@ -204,9 +202,7 @@ def register_tech_tree_entries(
         cleaned.append(f'        position: [{tier}, {row}]')
 
     out_text = '\n'.join(cleaned) + '\n'
-    if path.is_symlink():
-        path.unlink()
-    path.write_bytes(dvpl.encode(out_text.encode('utf-8')))
+    atomic_write(path, dvpl.encode(out_text.encode('utf-8')), replace_symlink=True)
 
 
 def _sub(parent: ET.Element, tag: str, text: str | None = None) -> ET.Element:

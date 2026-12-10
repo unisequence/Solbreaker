@@ -121,6 +121,7 @@ class ClientRepairs(unittest.TestCase):
         (catalog/'usa/list.xml.dvpl').write_bytes(dvpl.encode(b'<list><tank/></list>'))
         (catalog/'usa/tank.xml.dvpl').write_bytes(dvpl.encode(b'<tank/>'))
         with (patch('solbreaker.client_patch.BUILD_SHA256', digest(image)),
+              patch('solbreaker.wot_pc.required.assets_ready', return_value=True),
               patch('solbreaker.management_tasks.require_executable_idle'),
               patch('solbreaker.client_motion_blur.install_motion_blur'),
               patch('solbreaker.client_ui.install_server_name'),

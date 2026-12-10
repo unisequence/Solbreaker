@@ -44,6 +44,24 @@ class ExportPath(ModalScreen):
             self.dismiss(value)
 
 
+class RequiredAssetsPrompt(ModalScreen):
+    CSS = ExportPath.CSS.replace('ExportPath', 'RequiredAssetsPrompt')
+
+    def compose(self):
+        with VerticalScroll(id='export-dialog'):
+            yield Label('Для запуска игры установи танки из ББ.')
+            yield Label('Первая загрузка занимает около 22 ГБ. Если ББ уже установлен, укажи его папку ru/res/packages.')
+            yield Input(placeholder='Папка пакетов ББ', id='wot-pc-packages')
+            with Horizontal():
+                yield Button('Установить', id='install', variant='primary')
+                yield Button('Закрыть', id='cancel')
+
+    def on_button_pressed(self, event):
+        event.stop()
+        packages = self.query_one('#wot-pc-packages', Input).value.strip()
+        self.dismiss(packages if event.button.id == 'install' else None)
+
+
 class Terminal(App):
     TITLE = f'Solbreaker {__version__}'
     SUB_TITLE = COMPATIBILITY
@@ -132,6 +150,7 @@ class Terminal(App):
         self.set_interval(.25, self.poll)
         self.set_interval(1.5, self.refresh_status)
         self.refresh_status()
+        self.call_after_refresh(self.require_wot_pc_assets)
 
     def save_settings(self):
         values = asdict(self.manager.settings)
@@ -167,11 +186,50 @@ class Terminal(App):
                 if action == 'save':
                     self.manager.notice = 'Настройки сохранены'
                 else:
-                    self.manager.run(action)
+                    if action != 'play' or not self.require_wot_pc_assets(resume=True):
+                        self.manager.run(action)
                     if action not in ('play', 'prepare-maps'):
                         self.query_one(TabbedContent).active = 'log-tab'
         except (OSError, ValueError) as error:
             self.notify(str(error), severity='error', timeout=8)
+        self.poll()
+
+    def require_wot_pc_assets(self, *, resume=False):
+        if not self.manager.settings.client:
+            return False
+        lab = Path(self.manager.settings.client).expanduser().resolve()
+        if not (lab/'manifest.json').is_file() or not (lab/'client/wotblitz.exe').is_file():
+            return False
+        from .wot_pc.required import assets_ready
+        if assets_ready(lab):
+            return False
+        self.push_screen(RequiredAssetsPrompt(), lambda packages: self.install_wot_pc_assets(lab, packages, resume))
+        return True
+
+    def install_wot_pc_assets(self, lab, packages, resume):
+        from .wot_pc.required import REQUIRED_MESSAGE, install_required
+        if packages is None:
+            self.manager.notice = REQUIRED_MESSAGE
+            self.poll()
+            return
+        try:
+            with self.suspend():
+                try:
+                    install_required(lab, packages=Path(packages) if packages else None,
+                                     report=lambda message: print(message, flush=True))
+                except (OSError, ValueError, KeyboardInterrupt) as error:
+                    print(str(error) or 'Установка остановлена.', flush=True)
+                    try:
+                        input('Нажми Enter, чтобы вернуться в TUI…')
+                    except EOFError:
+                        pass
+                    raise
+            self.manager.notice = 'Танки из ББ установлены'
+            if resume:
+                self.manager.run('play')
+        except (OSError, ValueError, KeyboardInterrupt) as error:
+            self.manager.notice = str(error) or REQUIRED_MESSAGE
+            self.notify(self.manager.notice, severity='error')
         self.poll()
 
     def export_profile(self, path):

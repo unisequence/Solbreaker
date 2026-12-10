@@ -213,7 +213,8 @@ class DesktopTests(unittest.TestCase):
         self.window.manager.update_settings(replace(settings, play_mode='remote', connection=str(remote)))
         self.window.remote.setChecked(True)
 
-        with patch.object(self.window.manager, 'run') as run:
+        with (patch.object(self.window.manager, 'run') as run,
+              patch('solbreaker.wot_pc.required.assets_ready', return_value=True)):
             for mode, radio in (('local', self.window.own), ('remote', self.window.remote)):
                 radio.setChecked(True)
                 self.assertEqual(self.window.play_button.text(), 'Играть')
@@ -252,12 +253,27 @@ class DesktopTests(unittest.TestCase):
         self.window.refresh_status()
         with (patch('solbreaker.desktop.QFileDialog.getOpenFileName', return_value=(str(replay), '')),
               patch.object(self.window.manager, 'run') as run,
+              patch('solbreaker.wot_pc.required.assets_ready', return_value=True),
               patch('solbreaker.desktop.QDesktopServices.openUrl', return_value=True) as open_url):
             self.window.open_replay_button.click()
             self.window.replay_folder_button.click()
         run.assert_called_once_with('play', replay=str(replay))
         self.assertTrue(replays.is_dir())
         self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(replays))
+
+    def test_play_opens_required_import_until_it_completes(self):
+        from unittest.mock import patch
+        from solbreaker.desktop_wot_pc import RequiredAssetsDialog
+
+        self.install_client_fixture()
+        with (patch.object(self.window.manager, 'run') as run,
+              patch.object(RequiredAssetsDialog, 'exec', side_effect=[
+                  RequiredAssetsDialog.Rejected, RequiredAssetsDialog.Accepted]) as dialog):
+            self.window.play()
+            run.assert_not_called()
+            self.window.play()
+            self.assertEqual(dialog.call_count, 2)
+            run.assert_called_once_with('play')
 
     def test_installed_client_opens_setup_at_the_missing_server_step(self):
         from unittest.mock import patch

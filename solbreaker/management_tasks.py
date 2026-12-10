@@ -117,6 +117,9 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             raise ValueError('Выбери существующий файл .wotbreplay')
     with client_configuration_access(lab):
         lab, manifest = ensure_lab(lab)
+        from .wot_pc.required import REQUIRED_MESSAGE, assets_ready
+        if not assets_ready(lab):
+            raise ValueError(REQUIRED_MESSAGE)
         executable = lab/'client/wotblitz.exe'
         require_executable_idle(executable)
         with executable.open('rb') as source:

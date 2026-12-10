@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from ..connection import atomic_write
 from .. import dvpl
 from .bigworld import (
     PackagePool,
@@ -276,15 +277,15 @@ def export_pbr_maps(
             raise FileNotFoundError(f'No {key} _AM.dds texture found for {tag}')
         am = pool.read(f'{pref}_AM.dds')
         albedo_rgba[key] = np.asarray(Image.open(io.BytesIO(am)).convert('RGBA'), dtype=np.uint8)
-        (tex_dir / f'{tag}_{key}.dx11.dds.dvpl').write_bytes(dvpl.encode(am))
-        (pbr_dir / f'{tag}_{key}_BC.dx11.dds.dvpl').write_bytes(dvpl.encode(_dxt1_to_bc1_srgb(am)))
+        atomic_write(tex_dir / f'{tag}_{key}.dx11.dds.dvpl', dvpl.encode(am), replace_symlink=True)
+        atomic_write(pbr_dir / f'{tag}_{key}_BC.dx11.dds.dvpl', dvpl.encode(_dxt1_to_bc1_srgb(am)), replace_symlink=True)
 
         if pool.exists(f'{pref}_ANM.dds'):
             nm = _dxt5nm_force_red(pool.read(f'{pref}_ANM.dds'))
         else:
             nm = _make_solid_dds(255, 128, 0, 128)
             fallback_maps.append(f'{key}_ANM')
-        (pbr_dir / f'{tag}_{key}_NM.dx11.dds.dvpl').write_bytes(dvpl.encode(nm))
+        atomic_write(pbr_dir / f'{tag}_{key}_NM.dx11.dds.dvpl', dvpl.encode(nm), replace_symlink=True)
 
         if pool.exists(f'{pref}_GMM.dds'):
             gmm = np.asarray(Image.open(io.BytesIO(pool.read(f'{pref}_GMM.dds'))).convert('RGBA'), dtype=np.uint8)
@@ -297,7 +298,7 @@ def export_pbr_maps(
         else:
             rm_dds = _make_solid_dds(255, 20, 0, 180)
             fallback_maps.append(f'{key}_GMM')
-        (pbr_dir / f'{tag}_{key}_RM.dx11.dds.dvpl').write_bytes(dvpl.encode(rm_dds))
+        atomic_write(pbr_dir / f'{tag}_{key}_RM.dx11.dds.dvpl', dvpl.encode(rm_dds), replace_symlink=True)
 
         is_paintable = not any(tok in key for tok in ('chassis', 'track'))
         if pool.exists(f'{pref}_AO.dds'):
@@ -332,14 +333,13 @@ def export_pbr_maps(
             mask_dds = _make_solid_dds(255, 0, 0, 255 if is_paintable else 0)
             if record_ao_fallback:
                 fallback_maps.append(f'{key}_AO')
-        (pbr_dir / f'{tag}_{key}_MISC.dx11.dds.dvpl').write_bytes(dvpl.encode(misc_dds))
-        (pbr_dir / f'{tag}_{key}_MASK.dx11.dds.dvpl').write_bytes(dvpl.encode(mask_dds))
+        atomic_write(pbr_dir / f'{tag}_{key}_MISC.dx11.dds.dvpl', dvpl.encode(misc_dds), replace_symlink=True)
+        atomic_write(pbr_dir / f'{tag}_{key}_MASK.dx11.dds.dvpl', dvpl.encode(mask_dds), replace_symlink=True)
 
-    (pbr_dir / 'F108_EBR_flat_MASK.dx11.dds.dvpl').write_bytes(dvpl.encode(_make_solid_dds(255, 0, 0, 0)))
-    (pbr_dir / 'F108_EBR_invisible.dx11.dds.dvpl').write_bytes(dvpl.encode(_make_solid_dds(0, 0, 0, 0)))
-    (cm_dir / f'{tag}_CM.dx11.pvr.dvpl').write_bytes(
-        dvpl.encode(_make_pvr_l8(hull_camo_l8 if hull_camo_l8 is not None else np.full((256, 256), 255, dtype=np.uint8)))
-    )
+    atomic_write(pbr_dir / 'F108_EBR_flat_MASK.dx11.dds.dvpl', dvpl.encode(_make_solid_dds(255, 0, 0, 0)), replace_symlink=True)
+    atomic_write(pbr_dir / 'F108_EBR_invisible.dx11.dds.dvpl', dvpl.encode(_make_solid_dds(0, 0, 0, 0)), replace_symlink=True)
+    camouflage = hull_camo_l8 if hull_camo_l8 is not None else np.full((256, 256), 255, dtype=np.uint8)
+    atomic_write(cm_dir / f'{tag}_CM.dx11.pvr.dvpl', dvpl.encode(_make_pvr_l8(camouflage)), replace_symlink=True)
     return albedo_rgba, fallback_maps
 
 
@@ -1087,8 +1087,8 @@ def build_and_write_collision(
         coll_nodes.append({'name': 'gun_03', 'positions': sg_pos, 'normals': sg_nrm, 'uvs': sg_uvs, 'indices': sg_tris, 'mat_name': 'armor_1', 'armor_id': 1})
     coll_sc2, coll_scg = _build_sc2_scg(f'{nation}-{tag}', coll_nodes, flat_root=True, collision_mode=True)
     coll_dir = client_dir / 'Data/3d/Tanks/CollisionMeshes'
-    (coll_dir / f'{nation}-{tag}.sc2.dvpl').write_bytes(dvpl.encode(coll_sc2))
-    (coll_dir / f'{nation}-{tag}.scg.dvpl').write_bytes(dvpl.encode(coll_scg))
+    atomic_write(coll_dir / f'{nation}-{tag}.sc2.dvpl', dvpl.encode(coll_sc2), replace_symlink=True)
+    atomic_write(coll_dir / f'{nation}-{tag}.scg.dvpl', dvpl.encode(coll_scg), replace_symlink=True)
 
 
 def write_parameters_yaml(
@@ -1396,9 +1396,7 @@ hitMarks: {{}}
     cylinderZScale: 0.070422
 {detached_block}{mechanics_line}{collision_block}
 '''
-    (client_dir / f'Data/3d/Tanks/Parameters/{nation}/{tag}.yaml.dvpl').write_bytes(
-        dvpl.encode(params_yaml.encode('utf-8'))
-    )
+    atomic_write(client_dir / f'Data/3d/Tanks/Parameters/{nation}/{tag}.yaml.dvpl', dvpl.encode(params_yaml.encode('utf-8')), replace_symlink=True)
 
 
 def ensure_unlock_vehicle(xml_path: Path, target_tag: str, cost: int) -> None:
@@ -1419,9 +1417,7 @@ def ensure_unlock_vehicle(xml_path: Path, target_tag: str, cost: int) -> None:
         v_el.text = target_tag
         c_el = ET.SubElement(v_el, 'cost')
         c_el.text = str(cost)
-        if xml_path.is_symlink():
-            xml_path.unlink()
-        xml_path.write_bytes(dvpl.encode(ET.tostring(root, encoding='utf-8')))
+        atomic_write(xml_path, dvpl.encode(ET.tostring(root, encoding='utf-8')), replace_symlink=True)
 
     nation = xml_path.parent.name
     parent_tag = xml_path.name[:-len('.xml.dvpl')] if xml_path.name.endswith('.xml.dvpl') else xml_path.stem
@@ -1446,9 +1442,7 @@ def ensure_unlock_vehicle(xml_path: Path, target_tag: str, cost: int) -> None:
             nl = '\r\n' if '\r\n' in text else '\n'
             trimmed = text.rstrip('\r\n')
             addition = f'{nl}    "{key}":{nl}        position: [{col}, {row}]{nl}'
-            if tt_yaml.is_symlink():
-                tt_yaml.unlink()
-            tt_yaml.write_bytes(dvpl.encode((trimmed + addition).encode('utf-8')))
+            atomic_write(tt_yaml, dvpl.encode((trimmed + addition).encode('utf-8')), replace_symlink=True)
 
 
 def _strings_namespace(nation: str) -> str:
@@ -1501,9 +1495,7 @@ def ensure_string_localization(
                 val = v.replace("'", "''")
                 out_lines.append(f"{k}: '{val}'")
         new_txt = '\n'.join(out_lines) + '\n'
-        if p.is_symlink():
-            p.unlink()
-        p.write_bytes(dvpl.encode(new_txt.encode('utf-8')))
+        atomic_write(p, dvpl.encode(new_txt.encode('utf-8')), replace_symlink=True)
 
 
 def _prepare_custom_shots(
@@ -1813,9 +1805,7 @@ def register_vehicle_and_modules(
         emblem_default=spec.emblem_default,
     )
     veh_xml_path = client_dir / f'Data/XML/item_defs/vehicles/{nation}/{spec.tag}.xml.dvpl'
-    if veh_xml_path.is_symlink():
-        veh_xml_path.unlink()
-    veh_xml_path.write_bytes(dvpl.encode(ET.tostring(veh_xml, encoding='utf-8')))
+    atomic_write(veh_xml_path, dvpl.encode(ET.tostring(veh_xml, encoding='utf-8')), replace_symlink=True)
 
     list_path = client_dir / f'Data/XML/item_defs/vehicles/{nation}/list.xml.dvpl'
     list_root = ET.fromstring(dvpl.read(list_path))
@@ -1843,9 +1833,7 @@ def register_vehicle_and_modules(
         ET.SubElement(price_el, 'gold')
     ET.SubElement(entry, 'tags').text = spec.vehicle_class
     ET.SubElement(entry, 'level').text = str(spec.tier)
-    if list_path.is_symlink():
-        list_path.unlink()
-    list_path.write_bytes(dvpl.encode(ET.tostring(list_root, encoding='utf-8')))
+    atomic_write(list_path, dvpl.encode(ET.tostring(list_root, encoding='utf-8')), replace_symlink=True)
 
     if spec.tree_row is not None:
         register_tech_tree_entries(client_dir, nation, {spec.tag: (spec.tier, spec.tree_row)})

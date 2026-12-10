@@ -400,6 +400,7 @@ solbreaker/dava_scene.py
 solbreaker/desktop.py
 solbreaker/desktop_depot.py
 solbreaker/desktop_i18n.py
+solbreaker/desktop_wot_pc.py
 solbreaker/destructibles.py
 solbreaker/dev_map.py
 solbreaker/diagnostics.py
@@ -620,6 +621,7 @@ solbreaker/wot_pc/ebr.py
 solbreaker/wot_pc/icons.py
 solbreaker/wot_pc/manifest.py
 solbreaker/wot_pc/pipeline.py
+solbreaker/wot_pc/required.py
 solbreaker/wot_pc/sc2_patcher.py
 solbreaker/wot_pc/spg.py
 solbreaker/wot_pc/textures.py

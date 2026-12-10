@@ -8,6 +8,22 @@ import re
 from PySide6.QtWidgets import QApplication
 
 ENGLISH = {
+    'Танки из ББ — Solbreaker': 'WoT PC tanks — Solbreaker',
+    'Установи танки из ББ': 'Install WoT PC tanks',
+    'Для запуска игры установи танки из ББ.': 'Install the WoT PC tanks before launching the game.',
+    'Они нужны для запуска игры. Первая загрузка занимает около 22 ГБ. Если ББ уже установлен, выбери его папку ru/res/packages.':
+        'These tanks are required to play. The initial download is approximately 22 GB. If WoT PC is already installed, select its ru/res/packages folder.',
+    'Выбрать пакеты ББ': 'Select WoT PC packages',
+    'Скачать и установить': 'Download and install',
+    'Укажи существующую папку ru/res/packages из установки ББ.':
+        'Select an existing ru/res/packages folder from the WoT PC installation.',
+    'Кеш пакетов ББ должен находиться внутри папки клиента.':
+        'The WoT PC package cache must stay within the client folder.',
+    'Проверяем кеш пакетов ББ…': 'Checking the WoT PC package cache…',
+    'Скачиваем пакеты ББ — {percent:.1f}%': 'Downloading WoT PC packages — {percent:.1f}%',
+    'Установка остановлена.': 'Installation stopped.',
+    'Останавливаем установку…': 'Stopping installation…',
+    'Установка танков ББ не завершена. Повтори попытку.': 'WoT PC tanks installation is incomplete. Try again.',
     'В папке установки есть файл или ссылка, мешающие обновлению. Распакуй новую версию в отдельную папку и укажи прежние пути к клиенту и данным в параметрах.':
         'A file or link in the installation folder blocks the update. Extract the new release to a separate folder and select your existing client and data folders in Settings.',
     'Подготовленный клиент отсутствует или был изменён. Проверь путь к клиенту или подготовь новую копию через лаунчер.':
