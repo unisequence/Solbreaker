@@ -506,6 +506,36 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.test_home_fits_without_scrolling_and_uses_one_primary_action()
 
+    def test_setup_verifies_manually_selected_steam_download_before_preparation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from solbreaker.desktop import SetupWizard
+        from solbreaker.managed_depot import RECEIPT, location, read_record, record_download
+        from solbreaker.management import command
+
+        source = self.root.resolve()/'Steam/steamapps/content/app_444200/depot_444202'
+        source.mkdir(parents=True)
+        wizard = SetupWizard(self.window, local=True)
+        self.addCleanup(wizard.deleteLater)
+        wizard.fields['game'].setText(str(source))
+        receipt = self.config.with_name(RECEIPT)
+        with patch.object(wizard, 'start_next'):
+            wizard.prepare()
+            self.assertEqual(wizard.pending, ['verify-depot'])
+            args = command(wizard.pending[0], wizard.setup_settings, depot=wizard.depot_job)
+            self.assertEqual(args[-5:], ['verify', '--receipt', str(receipt), '--source', str(source)])
+
+            record_download(dict(game=str(source), tree_fingerprint='a'*64), receipt)
+            wizard.job = SimpleNamespace(action='verify-depot', returncode=0, resource_error='', failure_notice='')
+            try:
+                wizard.update_job([])
+                self.assertEqual(wizard.pending, ['stage-depot', 'prepare-server', 'prepare-client', 'cleanup-depot'])
+                _, resources = wizard.depot_job
+                self.assertEqual(resources, location(read_record(receipt), self.root/'client'))
+                self.assertEqual(wizard.setup_settings.game, str(resources))
+            finally:
+                wizard.unlock_depot()
+
     def test_english_selection_survives_reopening_and_old_config_defaults_to_russian(self):
         from solbreaker.desktop import Window
         from solbreaker.management import Settings

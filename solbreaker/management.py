@@ -62,15 +62,23 @@ DIAGNOSTIC_MESSAGES = (
 )
 
 
-def has_prepared_copy(path):
-    from .resource_source import is_prepared_copy
+def _has_client_resources(path, *, allow_links=False):
+    from .resource_source import is_prepared_copy, is_prepared_linked_client
+
+    if not path:
+        return False
     lab = Path(path).expanduser()
     try:
         document = json.loads((lab/'manifest.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
-    return (isinstance(document, dict) and is_prepared_copy(document)
+    return (isinstance(document, dict)
+            and (is_prepared_copy(document) or (allow_links and is_prepared_linked_client(document)))
             and (lab/'client/wotblitz.exe').is_file() and (lab/'client/Data/maps.yaml.dvpl').is_file())
+
+
+def has_prepared_copy(path):
+    return _has_client_resources(path)
 
 
 def friendly_error(detail):
@@ -235,12 +243,14 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         if options.get('cold'):
             args.append('--cold')
         return args
-    if action in ('stage-depot', 'cleanup-depot'):
-        receipt, resources = depot
-        phase = 'stage' if action == 'stage-depot' else 'cleanup'
-        args = cli + ['manage-depot', phase, '--receipt', str(receipt), '--resources', str(resources),
-                      '--client', required(settings.client, 'папку клиента')]
-        if action == 'cleanup-depot' and settings.local_connection:
+    if action in ('verify-depot', 'stage-depot', 'cleanup-depot'):
+        receipt, path = depot
+        args = cli + ['manage-depot', action.removesuffix('-depot'), '--receipt', str(receipt)]
+        if action == 'verify-depot':
+            return args + ['--source', str(path)]
+        args += ['--resources', str(path), '--client', required(settings.client, 'папку клиента')]
+        if action == 'cleanup-depot' and (
+                settings.local_connection or settings.local_profile_path.with_name('manifest.json').is_file()):
             args += ['--state', required(settings.state, 'папку данных сервера')]
         return args
     if action == 'lan':
@@ -291,6 +301,8 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
             return args + (['-Sandbox'] if settings.sandbox else [])
         args = ['bash', str(PROJECT/'start-server.sh'), '--state', state,
                 '--log-file', str(Path(state)/'server.log'), '--stop-on-stdin']
+        if _has_client_resources(settings.client, allow_links=True):
+            args += ['--resource-client', str(Path(settings.client).expanduser().absolute())]
         return args + (['--sandbox'] if settings.sandbox else [])
     if action == 'play':
         args = cli + ['launch-client', '--lab', client]

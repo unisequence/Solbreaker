@@ -544,30 +544,28 @@ class SetupWizard(QDialog):
         settings = self.settings()
         client = document(Path(settings.client).expanduser()/'manifest.json')
         standalone = has_prepared_copy(settings.client)
-        if (client and not standalone
-                and Path(client.get('game', '')).resolve() != Path(settings.game).expanduser().resolve()):
-            raise ValueError(tr('Этот клиент создан из другой папки игры. Выбери новую папку для клиента.'))
         installed = prepared_client(settings)
         if self.first_step and not installed:
             raise ValueError(tr('Сначала подготовь клиент Solbreaker.'))
         self.pending = []
         self.setup_settings = settings
-        self.depot_job = None if standalone else self.prepare_depot(settings, installed)
-        if self.depot_job is not None:
-            _, resources = self.depot_job
-            if Path(settings.game).expanduser().resolve() != resources:
-                self.pending.append('stage-depot')
-                self.setup_settings = replace(settings, game=str(resources))
-        if 'stage-depot' not in self.pending:
-            self.save_setup_settings()
-        if self.local and not prepared_server(settings):
-            self.pending.append('prepare-server')
-        if not installed:
-            self.pending.append('prepare-client')
-        elif not connection_matches(settings, self.local):
-            self.pending.append('connect')
-        if self.depot_job is not None:
-            self.pending.append('cleanup-depot')
+        self.depot_job = None
+        if installed or not client:
+            self.prepare_depot(settings, client, standalone)
+        if (client and not standalone and self.depot_job is None
+                and Path(client.get('game', '')).resolve() != Path(settings.game).expanduser().resolve()):
+            raise ValueError(tr('Этот клиент создан из другой папки игры. Выбери новую папку для клиента.'))
+        if 'verify-depot' not in self.pending:
+            if 'stage-depot' not in self.pending:
+                self.save_setup_settings()
+            if self.local and not prepared_server(settings):
+                self.pending.append('prepare-server')
+            if not installed:
+                self.pending.append('prepare-client')
+            elif not connection_matches(settings, self.local):
+                self.pending.append('connect')
+            if self.depot_job is not None:
+                self.pending.append('cleanup-depot')
         self.failed = False
         self.next.setEnabled(False)
         self.back.setEnabled(False)
@@ -575,29 +573,38 @@ class SetupWizard(QDialog):
         self.progress.setVisible(bool(self.pending))
         self.start_next()
 
-    def prepare_depot(self, settings, installed):
-        from .managed_depot import RECEIPT, location, read_record
+    def prepare_depot(self, settings, client, standalone):
+        from .managed_depot import RECEIPT, is_download, location, read_record
+        from .resource_source import is_prepared_linked_client
+
         receipt = self.window.config.parent/RECEIPT
-        record = read_record(receipt)
-        if record is None:
-            return None
-        source = Path(record['source'])
-        resources = location(record, Path(settings.client), windows=sys.platform == 'win32')
         game = Path(settings.game).expanduser().resolve()
-        server_game = document(settings.local_profile_path.with_name('manifest.json')).get('game')
-        if isinstance(server_game, str) and Path(server_game).expanduser().resolve() == source:
-            return None
-        if game == source:
-            if installed:
-                return None
-        elif game != resources:
-            return None
+        original = (Path(client.get('source_game') or client.get('game', '')).expanduser().resolve()
+                    if client else None)
+        reusable = standalone or is_prepared_linked_client(client)
+        record = read_record(receipt)
+        resources = None
+        if record is not None:
+            resources = location(record, Path(settings.client))
+            if game not in (Path(record['source']), resources):
+                record = None
+        if record is None:
+            if game.is_dir() and is_download(game) and (not client or (reusable and original == game)):
+                self.depot_job = receipt, game
+                self.pending.append('verify-depot')
+            return
+        source = Path(record['source'])
+        if client and original != resources and not (reusable and original == source):
+            return
         lock = QLockFile(str(source.with_suffix('.lock')))
         lock.setStaleLockTime(0)
         if not lock.tryLock(0):
             raise ValueError(tr('Скачанный депот сейчас используется.'))
         self.depot_lock = lock
-        return receipt, resources
+        self.depot_job = receipt, resources
+        if game != resources:
+            self.pending.append('stage-depot')
+            self.setup_settings = replace(settings, game=str(resources))
 
     def save_setup_settings(self):
         self.window.manager.update_settings(self.setup_settings)
@@ -623,13 +630,14 @@ class SetupWizard(QDialog):
             return
         action = self.pending.pop(0)
         self.progress.setRange(0, 0)
-        self.activity.setText({'stage-depot': tr('Подготавливаем общее хранилище ресурсов…'),
+        self.activity.setText({'verify-depot': tr('Проверяем версию и комплектность файлов…'),
+                               'stage-depot': tr('Подготавливаем общее хранилище ресурсов…'),
                                'cleanup-depot': tr('Удаляем временную папку загрузки…'),
                                'prepare-server': tr('Подготавливаем свой сервер…'),
                                'prepare-client': tr('Создаём отдельный клиент Solbreaker…'),
                                'connect': tr('Сохраняем подключение к серверу…')}[action])
         try:
-            if action in ('stage-depot', 'cleanup-depot'):
+            if action in ('verify-depot', 'stage-depot', 'cleanup-depot'):
                 self.window.manager.run(action, depot=self.depot_job)
             else:
                 self.window.manager.run(action)
@@ -663,6 +671,9 @@ class SetupWizard(QDialog):
             self.job = None
             if result == 0 or action == 'cleanup-depot':
                 try:
+                    if action == 'verify-depot':
+                        self.prepare()
+                        return
                     if action == 'stage-depot':
                         self.fields['game'].setText(self.setup_settings.game)
                         self.save_setup_settings()

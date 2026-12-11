@@ -26,7 +26,7 @@ def main(argv=None):
     serve.add_argument('--stop-on-stdin', action='store_true', help=argparse.SUPPRESS)
     serve.add_argument('--sandbox', action='store_true', help='Allow sandbox controls in every battle')
     serve.add_argument('--state', type=Path, default=Path('data'))
-    serve.add_argument('--resource-client', type=Path, help='prepared full client to use for server resources')
+    serve.add_argument('--resource-client', type=Path, help='prepared client to use for server resources')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
     benchmark = commands.add_parser('benchmark', help='Measure local server stability under scripted load')
@@ -78,10 +78,11 @@ def main(argv=None):
     prepare_client.add_argument('--proton', type=Path)
     prepare_client.add_argument('--steam', type=Path)
     depot = commands.add_parser('manage-depot', help=argparse.SUPPRESS)
-    depot.add_argument('phase', choices=('stage', 'cleanup'))
+    depot.add_argument('phase', choices=('verify', 'stage', 'cleanup'))
     depot.add_argument('--receipt', type=Path, required=True)
-    depot.add_argument('--resources', type=Path, required=True)
-    depot.add_argument('--client', type=Path, required=True)
+    depot.add_argument('--source', type=Path)
+    depot.add_argument('--resources', type=Path)
+    depot.add_argument('--client', type=Path)
     depot.add_argument('--state', type=Path)
     connect = commands.add_parser('connect-client', help='Import a public server profile into an idle prepared client')
     connect.add_argument('--lab', type=Path, required=True)
@@ -210,6 +211,26 @@ def main(argv=None):
             result = restore_stock_exe_from_depot(lab_path, manifest)
         elif args.command == 'manage-depot':
             from . import managed_depot
+            if args.phase == 'verify':
+                from .setup_progress import report
+                from .steam_depot import verify_depot
+
+                if args.source is None or not managed_depot.is_download(args.source):
+                    raise ValueError('Укажи папку временной загрузки Steam.')
+                last_percent = -1
+
+                def progress(completed, total):
+                    nonlocal last_percent
+                    percent = 100*completed//total
+                    if percent > last_percent:
+                        last_percent = percent
+                        report('Проверяем версию и комплектность файлов…', completed=completed, total=total)
+
+                if not managed_depot.record_download(verify_depot(args.source, progress=progress), args.receipt):
+                    raise ValueError('Результат проверки скачанного депота не найден.')
+                return
+            if args.resources is None or args.client is None:
+                depot.error('--resources and --client are required for stage and cleanup')
             record = managed_depot.read_record(args.receipt)
             if record is None:
                 raise ValueError('Результат проверки скачанного депота не найден.')

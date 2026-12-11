@@ -1,5 +1,4 @@
 """Download the pinned Steam depot and verify it for the first-run wizard."""
-import json
 from pathlib import Path
 import re
 import shutil
@@ -12,7 +11,6 @@ from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QVBoxLayout, QWidget
 
 from .build_info import STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
-from .connection import atomic_write
 from .desktop import button, document, label
 from .desktop_i18n import tr
 from .management import friendly_error
@@ -172,13 +170,9 @@ class DepotDialog(QDialog):
         self.change_folder.setVisible(available)
         return available
 
-    def remember_download(self, folder):
-        self.resume_parent = folder
-        if self.resume_file:
-            self.resume_file.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(self.resume_file, (json.dumps({'folder': str(folder)})+'\n').encode())
-
     def download_to(self, parent):
+        from .managed_depot import directory_identity, download_directory
+
         if self.downloader is not None or (self.worker and self.worker.isRunning()):
             return
         executable = bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
@@ -186,12 +180,14 @@ class DepotDialog(QDialog):
             executable, _ = QFileDialog.getOpenFileName(self, tr('Выбери исполняемый файл DepotDownloader'))
         if not executable:
             return
-        parent = parent.resolve()
+        parent = parent.expanduser().absolute()
         if parent.name == DEPOT_FOLDER:
             parent = parent.parent
         target = parent/DEPOT_FOLDER
-        if target.resolve() != target:
-            self.status.setText(tr('Выбери папку без символической ссылки на каталог загрузки.'))
+        try:
+            directory_identity(parent)
+        except (OSError, ValueError) as error:
+            self.status.setText(tr(str(error)))
             return
         lock = QLockFile(str(target.with_suffix('.lock')))
         lock.setStaleLockTime(0)
@@ -200,13 +196,14 @@ class DepotDialog(QDialog):
             return
         try:
             self.downloader_session = TemporaryDirectory(prefix='solbreaker-depot-')
-            self.remember_download(parent)
-        except OSError as error:
+            resuming = download_directory(parent, self.resume_file)
+            self.resume_parent = parent
+        except (OSError, ValueError) as error:
             lock.unlock()
             if self.downloader_session is not None:
                 self.downloader_session.cleanup()
                 self.downloader_session = None
-            self.status.setText(str(error))
+            self.status.setText(tr(str(error)))
             return
         self.download_lock = lock
         self.invalidate()
@@ -233,7 +230,7 @@ class DepotDialog(QDialog):
         process.errorOccurred.connect(self.download_process_error)
         arguments = ['-app', str(STEAM_APP), '-depot', str(STEAM_DEPOT),
                      '-manifest', str(STEAM_MANIFEST), '-qr', '-dir', str(target)]
-        if target.is_dir():
+        if resuming:
             arguments.append('-validate')
         process.start(str(Path(executable).resolve()), arguments)
 
@@ -378,14 +375,6 @@ class DepotDialog(QDialog):
             super().reject()
         elif self.worker.result:
             self.selected_game = self.worker.result['game']
-            if self.resume_parent is not None and Path(self.selected_game) == self.resume_parent/DEPOT_FOLDER:
-                self.resume_parent = None
-                if self.resume_file:
-                    try:
-                        self.resume_file.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                self.refresh_resume()
             self.progress.setRange(0, 1000)
             self.progress.setValue(1000)
             self.status.setText(tr('Сборка проверена. Все {files} файлов совпали.').format(files=self.worker.result['files']))
@@ -400,8 +389,11 @@ class DepotDialog(QDialog):
                 from .managed_depot import RECEIPT, record_download
                 try:
                     record_download(self.worker.result, self.resume_file.with_name(RECEIPT))
-                except OSError as error:
-                    self.status.setText(str(error))
+                    if self.resume_parent is not None and Path(self.selected_game) == self.resume_parent/DEPOT_FOLDER:
+                        self.resume_file.unlink(missing_ok=True)
+                        self.resume_parent = None
+                except (OSError, ValueError) as error:
+                    self.status.setText(tr(str(error)))
                     return
             super().accept()
 

@@ -1,62 +1,136 @@
 """Adopt a verified launcher download and retire its temporary directory."""
+from contextlib import nullcontext
 import gzip
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import sys
 import tempfile
 
-from .build_info import STEAM_MANIFEST
+from .build_info import STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
+from .client_lock import client_configuration_access
 from .connection import atomic_write, ensure_lab
 from .resource_copy import activate_no_replace, resource_tree_facts, copy_resource_tree
-from .resource_source import inspect_game, validate_snapshot
+from .resource_source import (
+    inspect_game, is_prepared_copy, is_prepared_linked_client, prepared_server_resources,
+)
+from .storage import account_access
 from .steam_depot import CATALOG, DEPOT_FOLDER
 
 METADATA = '.DepotDownloader'
 RECEIPT = 'verified-depot.json'
+RESUME = 'depot-download.json'
 MARKER = '.solbreaker-managed-depot.json'
 
 
+def _steam_console_path(path):
+    parts = ('steamapps', 'content', f'app_{STEAM_APP}', f'depot_{STEAM_DEPOT}')
+    return tuple(part.casefold() for part in path.parts[-4:]) == parts
+
+
 def is_download(path):
-    return path.name == DEPOT_FOLDER and (path/METADATA/'depot.config').is_file()
+    return (_steam_console_path(path)
+            or (path.name == DEPOT_FOLDER and (path/METADATA/'depot.config').is_file()))
+
+
+def directory_identity(path):
+    """Identify a directory only when each component is a real directory."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('Ожидался абсолютный путь к папке загрузки.')
+    for component in (*reversed(path.parents), path):
+        info = component.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise ValueError('Папка загрузки и её родительские папки должны быть без ссылок.')
+    return [info.st_dev, info.st_ino] if info.st_ino else None
+
+
+def _read_metadata(path):
+    try:
+        info = path.lstat()
+        if (stat.S_ISREG(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
+                and info.st_nlink == 1 and info.st_size <= 16384):
+            entry = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(entry, dict):
+                return entry
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _valid_identity(identity):
+    return (isinstance(identity, list) and len(identity) == 2
+            and all(type(value) is int and value >= 0 for value in identity) and identity[1] > 0)
+
+
+def download_directory(parent, resume_file):
+    """Reserve a new download or reopen one recorded by this launcher."""
+    directory_identity(parent)
+    target = parent/DEPOT_FOLDER
+    previous = _read_metadata(resume_file) if resume_file else {}
+    try:
+        target.mkdir(mode=0o700)
+    except FileExistsError:
+        identity = directory_identity(target)
+        if previous.get('folder') != str(parent) or ('directory' in previous
+                                                       and previous['directory'] != identity):
+            raise ValueError('Папка загрузки уже существует. Выбери другое место или укажи скачанную сборку.')
+        return True
+    if resume_file is not None:
+        identity = directory_identity(target)
+        record = {'folder': str(parent)}
+        if identity:
+            record['directory'] = identity
+        resume_file.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(resume_file, (json.dumps(record)+'\n').encode())
+    return False
 
 
 def record_download(result, receipt):
-    if not is_download(Path(result['game'])) or not result.get('tree_fingerprint'):
-        return
+    source = Path(result['game'])
+    if not is_download(source) or not result.get('tree_fingerprint'):
+        return False
     receipt.parent.mkdir(parents=True, exist_ok=True)
     record = {'source': result['game'], 'fingerprint': result['tree_fingerprint']}
+    previous = _read_metadata(receipt.with_name(RESUME))
+    owner = previous.get('directory')
+    if (source.name == DEPOT_FOLDER and previous.get('folder') == str(source.parent)
+            and _valid_identity(owner) and directory_identity(source) == owner):
+        record['directory'] = owner
     atomic_write(receipt, (json.dumps(record)+'\n').encode())
+    return True
 
 
 def read_record(receipt):
-    if not receipt.is_file() or receipt.is_symlink() or receipt.stat().st_size > 16384:
-        return None
     try:
-        record = json.loads(receipt.read_text(encoding='utf-8'))
+        record = _read_metadata(receipt)
         source = Path(record['source'])
         fingerprint = record['fingerprint']
-        if source.is_absolute() and source.name == DEPOT_FOLDER and re.fullmatch(r'[a-f0-9]{64}', fingerprint):
+        if (source.is_absolute() and '..' not in source.parts
+                and (source.name == DEPOT_FOLDER or _steam_console_path(source))
+                and re.fullmatch(r'[a-f0-9]{64}', fingerprint)
+                and ('directory' not in record
+                     or (source.name == DEPOT_FOLDER and _valid_identity(record['directory'])))):
             return record
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
 
 
-def location(record, client, *, windows):
+def location(record, client):
     source = Path(record['source'])
-    parent = client.expanduser().resolve().parent if windows else source.parent
-    return parent/'.solbreaker-resources'/f'{STEAM_MANIFEST}-{record["fingerprint"][:16]}'
+    relative = Path('.solbreaker-resources')/f'{STEAM_MANIFEST}-{record["fingerprint"][:16]}'
+    resources = client.expanduser().resolve().parent/relative
+    old_location = source.parent/relative
+    if not resources.exists() and _marker(old_location) == record:
+        return old_location
+    return resources
 
 
 def _marker(path):
-    item = path/MARKER
-    if not item.is_file() or item.is_symlink() or item.stat().st_size > 16384:
-        return None
-    try:
-        return json.loads(item.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
+    return _read_metadata(path/MARKER)
 
 
 def is_managed_source(path):
@@ -78,16 +152,23 @@ def _only_depot_files(path, *, complete):
         raise ValueError('В папке депота есть лишние или отсутствуют игровые файлы.')
 
 
+def _separate(source, *paths):
+    if any(path.is_relative_to(source) or source.is_relative_to(path) for path in paths):
+        raise ValueError('Папка загрузки должна быть отдельно от клиента, сервера и хранилища.')
+
+
 def stage(record, destination):
     source = Path(record['source'])
-    if destination.resolve() != destination or source.resolve(strict=True) != source:
-        raise ValueError('Папки депота и хранилища должны находиться на диске без ссылок.')
+    _separate(source, destination)
+    if destination.resolve() != destination:
+        raise ValueError('Хранилище ресурсов должно находиться на диске без ссылок.')
     if destination.exists():
         if _marker(destination) != record:
             raise ValueError('Папка ресурсов уже занята.')
         inspect_game(destination)
         return
-    if not is_download(source) or _tree(source) != record['fingerprint']:
+    if (source.resolve(strict=True) != source or not is_download(source)
+            or _tree(source) != record['fingerprint']):
         raise ValueError('Депот изменился. Проверь скачанные файлы ещё раз.')
     _only_depot_files(source, complete=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -101,28 +182,138 @@ def stage(record, destination):
         activate_no_replace(built, destination)
 
 
+def _bind_local_server(state, client, client_manifest, game, source, destination):
+    state, server = ensure_lab(state)
+    if not any(Path(server.get(key, server['game'])).resolve() in (source, destination, game)
+               for key in ('game', 'source_game')):
+        return
+    if server.get('client_only') or (server['version'], server['exe_sha256']) != (
+            client_manifest['version'], client_manifest['exe_sha256']):
+        raise ValueError('Сборка подготовленного клиента не соответствует локальному серверу.')
+    if state.is_relative_to(client) or client.is_relative_to(state):
+        raise ValueError('Папки клиента и сервера должны быть отдельными.')
+    if server.get('resource_client') and Path(server['resource_client']).resolve() != client:
+        raise ValueError('Локальный сервер использует другой подготовленный клиент.')
+    current = dict(server, game=str(destination), resource_client=str(client))
+    current.pop('source_game', None)
+    if current != server:
+        atomic_write(state/'manifest.json', (json.dumps(current, indent=2)+'\n').encode())
+
+
+def _move_client_source(client, manifest, source, destination):
+    if is_prepared_linked_client(manifest):
+        from .platform_runtime import require_executable_idle
+
+        require_executable_idle(client/'client/wotblitz.exe')
+
+        def scan_failed(error):
+            raise error
+
+        # A relink interrupted midway still works while both trees exist.
+        redirects = []
+        for base, directories, files in os.walk(client/'client', followlinks=False, onerror=scan_failed):
+            for name in directories + files:
+                path = Path(base)/name
+                if not path.is_symlink():
+                    continue
+                target = path.resolve(strict=False)
+                if target.is_relative_to(source):
+                    replacement = destination/target.relative_to(source)
+                    if not replacement.exists():
+                        raise ValueError(f'В хранилище не найден ресурс клиента: {replacement}')
+                    redirects.append((path, replacement))
+        for path, replacement in redirects:
+            with tempfile.TemporaryDirectory(prefix='.depot-link-', dir=path.parent) as scratch:
+                link = Path(scratch)/'resource'
+                link.symlink_to(replacement, target_is_directory=replacement.is_dir())
+                os.replace(link, path)
+    updated = dict(manifest)
+    for key in ('game', 'source_game'):
+        if updated.get(key) and Path(updated[key]).resolve() == source:
+            updated[key] = str(destination)
+    atomic_write(client/'manifest.json', (json.dumps(updated, indent=2)+'\n').encode())
+    return updated
+
+
+def _check_download(record, source):
+    if (source.resolve(strict=True) != source or not is_download(source)
+            or _tree(source) != record['fingerprint']):
+        raise ValueError('Депот изменился после установки. Папка оставлена на месте.')
+
+
+def _require_owner(record, path):
+    if directory_identity(path) != record['directory']:
+        raise ValueError('Папка загрузки была заменена и оставлена на месте.')
+
+
+def _retire_download(record, source):
+    if source.name != DEPOT_FOLDER or not _valid_identity(record.get('directory')):
+        return
+    retired = source.with_name(f'.solbreaker-delete-{record["fingerprint"][:16]}')
+    if sys.platform == 'win32':
+        from .platform_io import windows_directory_guard, windows_directory_renamer
+
+        with windows_directory_guard(source.parent):
+            if os.path.lexists(source):
+                _validate_download_for_retirement(record, source)
+                with windows_directory_renamer(source) as rename:
+                    _require_owner(record, source)
+                    if os.path.lexists(retired):
+                        raise FileExistsError(f'Cleanup folder already exists: {retired}')
+                    rename(retired)
+            if os.path.lexists(retired):
+                # Keep the root and its parent chain in place during traversal.
+                with windows_directory_guard(retired):
+                    _validate_retired(record, retired)
+                    for child in retired.iterdir():
+                        if child.is_dir():
+                            shutil.rmtree(child)
+                        else:
+                            child.unlink()
+                _require_owner(record, retired)
+                retired.rmdir()
+    else:
+        if os.path.lexists(source):
+            _validate_download_for_retirement(record, source)
+            activate_no_replace(source, retired)
+        if os.path.lexists(retired):
+            _validate_retired(record, retired)
+            shutil.rmtree(retired)
+
+
+def _validate_download_for_retirement(record, source):
+    _require_owner(record, source)
+    _check_download(record, source)
+    _only_depot_files(source, complete=True)
+    _require_owner(record, source)
+
+
+def _validate_retired(record, retired):
+    _require_owner(record, retired)
+    _tree(retired)
+    _only_depot_files(retired, complete=False)
+
+
 def cleanup(record, destination, client, state=None):
     source = Path(record['source'])
+    client = Path(client).expanduser().resolve(strict=True)
+    state = Path(state).expanduser().resolve(strict=True) if state is not None else None
+    _separate(source, destination, client)
+    if state is not None:
+        _separate(source, state)
     if destination.resolve(strict=True) != destination or _marker(destination) != record:
         raise ValueError('Хранилище ресурсов не найдено.')
-    facts = inspect_game(destination)
-    _, recorded_client = ensure_lab(client)
-    validate_snapshot(recorded_client)
-    if recorded_client['game'] != facts['game']:
-        raise ValueError('Клиент ещё использует исходную папку депота.')
-    if state is not None:
-        recorded_server = json.loads((state/'manifest.json').read_text(encoding='utf-8'))
-        validate_snapshot(recorded_server)
-        if recorded_server['game'] != facts['game']:
-            raise ValueError('Сервер ещё использует исходную папку депота.')
-    retired = source.with_name(f'.solbreaker-delete-{record["fingerprint"][:16]}')
-    if source.exists():
-        if source.resolve(strict=True) != source or _tree(source) != record['fingerprint']:
-            raise ValueError('Депот изменился после установки. Папка оставлена на месте.')
-        activate_no_replace(source, retired)
-    if retired.exists():
-        if retired.resolve(strict=True) != retired:
-            raise ValueError('Ожидалась обычная папка для удаления депота.')
-        _tree(retired)
-        _only_depot_files(retired, complete=False)
-        shutil.rmtree(retired)
+    inspect_game(destination)
+    with account_access(state/'private') if state is not None else nullcontext():
+        with client_configuration_access(client):
+            client, manifest = ensure_lab(client)
+            original = Path(manifest.get('source_game') or manifest['game']).resolve()
+            if original == source and (is_prepared_copy(manifest) or is_prepared_linked_client(manifest)):
+                _check_download(record, source)
+                manifest = _move_client_source(client, manifest, source, destination)
+            elif original != destination:
+                raise ValueError('Клиент ещё использует исходную папку депота.')
+            game, _ = prepared_server_resources(client, manifest)
+            if state is not None:
+                _bind_local_server(state, client, manifest, game, source, destination)
+            _retire_download(record, source)

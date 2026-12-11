@@ -66,13 +66,13 @@ class LocalServer:
             validate_snapshot(self.manifest)
         else:
             from .connection import ensure_lab
-            from .resource_source import copied_game
+            from .resource_source import prepared_server_resources
             client_lab, client_manifest = ensure_lab(resource_client)
             if (client_manifest['version'], client_manifest['exe_sha256']) != (
                     self.manifest['version'], self.manifest['exe_sha256']):
                 raise ValueError('Server resource build differs from its manifest')
-            game = copied_game(client_lab, client_manifest)
-            self.manifest.update(game=str(game), source_game=str(game))
+            game, source_game = prepared_server_resources(client_lab, client_manifest)
+            self.manifest.update(game=str(game), source_game=source_game)
         from .proving_ground_map import install as install_proving_ground
         from .lobbymap import install as install_sense_lobby
         install_proving_ground(lab, self.manifest)

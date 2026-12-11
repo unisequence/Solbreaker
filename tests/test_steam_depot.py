@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import sys
 import time
@@ -36,28 +37,86 @@ class SteamDepotTests(unittest.TestCase):
             with patch('solbreaker.steam_depot.steam_roots', return_value=[root]):
                 self.assertEqual(find_depots(), [depot])
 
+    def test_existing_or_replaced_download_directory_is_left_alone(self):
+        from solbreaker import managed_depot
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            resume = root/managed_depot.RESUME
+            source = root/managed_depot.DEPOT_FOLDER
+            source.mkdir()
+            marker = source/'keep.txt'
+            marker.write_bytes(b'owner file')
+            with self.assertRaisesRegex(ValueError, 'уже существует'):
+                managed_depot.download_directory(root, resume)
+            self.assertFalse(resume.exists())
+            self.assertEqual(marker.read_bytes(), b'owner file')
+            source.rename(root/'previous')
+
+            managed_depot.download_directory(root, resume)
+            owner = managed_depot.directory_identity(source)
+            record = {'source': str(source), 'directory': owner, 'fingerprint': 'a'*64}
+            retired = source.with_name('.solbreaker-delete-'+'a'*16)
+            source.rename(root/'started-download')
+            retired.mkdir()
+            (retired/'keep.txt').write_bytes(b'unrelated directory')
+            with self.assertRaisesRegex(ValueError, 'была заменена'):
+                managed_depot._retire_download(record, source)
+            self.assertEqual((retired/'keep.txt').read_bytes(), b'unrelated directory')
+            source.mkdir()
+            with self.assertRaisesRegex(ValueError, 'была заменена'):
+                managed_depot._retire_download(record, source)
+
+            with self.assertRaisesRegex(ValueError, 'отдельно'):
+                managed_depot.stage(record, source/'child')
+
+    def test_download_rejects_an_aliased_parent(self):
+        from solbreaker import managed_depot
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            actual = root/'existing'
+            actual.mkdir()
+            alias = root/'alias'
+            if sys.platform == 'win32':
+                subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(alias), str(actual)],
+                               check=True, stdout=subprocess.DEVNULL)
+            else:
+                alias.symlink_to(actual, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'без ссылок'):
+                managed_depot.download_directory(alias, root/managed_depot.RESUME)
+            self.assertFalse((actual/managed_depot.DEPOT_FOLDER).exists())
+
     def test_verified_download_survives_failed_setup_and_is_removed_after_setup(self):
         from solbreaker import managed_depot
         from solbreaker.resource_copy import resource_tree_facts
 
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            original = root/'Downloads'/managed_depot.DEPOT_FOLDER
+            downloads = root/'Downloads'
+            downloads.mkdir()
+            managed_depot.download_directory(downloads, root/managed_depot.RESUME)
+            original = downloads/managed_depot.DEPOT_FOLDER
             metadata = original/managed_depot.METADATA
-            metadata.mkdir(parents=True)
+            metadata.mkdir()
             (metadata/'depot.config').write_bytes(b'downloader data')
             binary = original/'wotblitz.exe'
             binary.write_bytes(b'game binary')
             catalog = root/'catalog.gz'
             catalog.write_bytes(gzip.compress(json.dumps([['wotblitz.exe', 11, 'digest']]).encode()))
-            record = {'source': str(original), 'fingerprint': resource_tree_facts(
-                original, include_change_time=False)['fingerprint']}
+            receipt = root/managed_depot.RECEIPT
+            facts = resource_tree_facts(original, include_change_time=False)
+            managed_depot.record_download(dict(game=str(original), tree_fingerprint=facts['fingerprint']), receipt)
+            record = managed_depot.read_record(receipt)
+            self.assertEqual(record['directory'], managed_depot.directory_identity(original))
             client = root/'Install/client'
-            managed = managed_depot.location(record, client, windows=True)
+            client.mkdir(parents=True)
+            managed = managed_depot.location(record, client)
             check_game = lambda path: {'game': str(path)}
             with patch.object(managed_depot, 'CATALOG', catalog), \
                  patch.object(managed_depot, 'inspect_game', side_effect=check_game), \
-                 patch.object(managed_depot, 'validate_snapshot'), \
+                 patch.object(managed_depot, 'prepared_server_resources',
+                              return_value=(client/'client', str(managed))), \
                  patch.object(managed_depot, 'ensure_lab', return_value=(client, {'game': str(original)})) as lab:
                 managed_depot.stage(record, managed)
                 self.assertTrue(binary.samefile(managed/'wotblitz.exe'))
@@ -66,9 +125,104 @@ class SteamDepotTests(unittest.TestCase):
                     managed_depot.cleanup(record, managed, client)
                 self.assertTrue(original.is_dir())
                 lab.return_value = client, {'game': str(managed)}
+                retired = original.with_name(f'.solbreaker-delete-{record["fingerprint"][:16]}')
+                retired.mkdir()
+                unrelated = retired/'other.txt'
+                unrelated.write_bytes(b'leave in place')
+                with self.assertRaises(FileExistsError):
+                    managed_depot.cleanup(record, managed, client)
+                self.assertEqual(unrelated.read_bytes(), b'leave in place')
+                unrelated.unlink()
+                retired.rmdir()
+                if sys.platform == 'linux':
+                    remove = managed_depot.shutil.rmtree
+
+                    def refuse_retired_directory(path, *args, **kwargs):
+                        if path == retired:
+                            raise PermissionError('locked file')
+                        return remove(path, *args, **kwargs)
+
+                    with patch.object(managed_depot.shutil, 'rmtree', side_effect=refuse_retired_directory):
+                        with self.assertRaises(PermissionError):
+                            managed_depot.cleanup(record, managed, client)
+                    self.assertFalse(original.exists())
+                    self.assertEqual(managed_depot.directory_identity(retired), record['directory'])
+                    managed_depot.stage(record, managed)
                 managed_depot.cleanup(record, managed, client)
                 self.assertFalse(original.exists())
+                self.assertFalse(retired.exists())
                 self.assertEqual((managed/'wotblitz.exe').read_bytes(), b'game binary')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Proton resource links')
+    def test_manual_steam_download_is_preserved_after_relinking_existing_installation(self):
+        from solbreaker import managed_depot
+        from solbreaker.build_info import BUILD_SHA256, VERSION
+        from solbreaker.connection import ensure_lab
+        from solbreaker.resource_copy import resource_tree_facts
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root/'Steam/steamapps/content/app_444200/depot_444202'
+            (source/'Data/Subdir').mkdir(parents=True)
+            resources = {'wotblitz.exe': b'game binary', 'Data/Subdir/resource': b'stock'}
+            for path, content in resources.items():
+                (source/path).write_bytes(content)
+            catalog = root/'catalog.gz'
+            catalog.write_bytes(gzip.compress(json.dumps([
+                [path, len(content), hashlib.sha256(content).hexdigest()]
+                for path, content in resources.items()
+            ]).encode()))
+
+            def game_facts(path):
+                return dict(game=str(path.resolve(strict=True)), version=VERSION, exe_sha256=BUILD_SHA256)
+
+            receipt = root/managed_depot.RECEIPT
+            fingerprint = resource_tree_facts(source, include_change_time=False)['fingerprint']
+            managed_depot.record_download(dict(game_facts(source), tree_fingerprint=fingerprint), receipt)
+            record = managed_depot.read_record(receipt)
+            self.assertEqual(record, {'source': str(source), 'fingerprint': fingerprint})
+            managed_depot.record_download(dict(game_facts(root), tree_fingerprint=fingerprint), receipt)
+            self.assertEqual(managed_depot.read_record(receipt), record)
+
+            lab, state = root/'Install', root/'Server'
+            for path in (lab, state):
+                (path/'client/Data').mkdir(parents=True)
+                (path/'private').mkdir()
+            (lab/'client/wotblitz.exe').write_bytes(b'game binary')
+            linked = lab/'client/Data/Subdir'
+            linked.symlink_to(source/'Data/Subdir', target_is_directory=True)
+            override = lab/'client/Data/custom'
+            override.write_bytes(b'player files')
+            (lab/'manifest.json').write_text(json.dumps(dict(
+                game_facts(source), client=str(lab/'client'), client_exe_sha256=BUILD_SHA256,
+                client_only=True, resource_policy='links', runtime='linux-proton',
+            )))
+            (state/'manifest.json').write_text(json.dumps(dict(
+                game_facts(source), client=str(state/'client'), training_bot=False,
+            )))
+            accounts = state/'private/accounts.sqlite3'
+            accounts.write_bytes(b'accounts')
+            network = state/'network.toml'
+            network.write_bytes(b'network')
+            staged = managed_depot.location(record, lab)
+            self.assertEqual(staged.parent, lab.parent/'.solbreaker-resources')
+            with patch.object(managed_depot, 'CATALOG', catalog), \
+                 patch.object(managed_depot, 'inspect_game', side_effect=game_facts), \
+                 patch('solbreaker.resource_source.inspect_game', side_effect=game_facts):
+                managed_depot.stage(record, staged)
+                managed_depot.cleanup(record, staged, lab, state)
+
+            self.assertEqual((source/'Data/Subdir/resource').read_bytes(), b'stock')
+            self.assertEqual(linked.resolve(), staged/'Data/Subdir')
+            self.assertEqual((linked/'resource').read_bytes(), b'stock')
+            self.assertEqual(override.read_bytes(), b'player files')
+            self.assertEqual(ensure_lab(lab)[1]['game'], str(staged))
+            server = ensure_lab(state)[1]
+            self.assertEqual(server['resource_client'], str(lab))
+            self.assertEqual(server['game'], str(staged))
+            self.assertFalse(server['training_bot'])
+            self.assertEqual(accounts.read_bytes(), b'accounts')
+            self.assertEqual(network.read_bytes(), b'network')
 
     def test_verification_rejects_same_size_corruption_and_missing_files(self):
         with TemporaryDirectory() as temporary:
@@ -170,7 +324,7 @@ class SteamDepotTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             depot = root/'downloads'/DEPOT_FOLDER
-            depot.mkdir(parents=True)
+            depot.parent.mkdir()
             receipt = root/'runtime/depot-download.json'
             tool = root/'DepotDownloader.exe'
             tool.touch()
@@ -194,8 +348,16 @@ class SteamDepotTests(unittest.TestCase):
                 reopened.download_lock.unlock()
                 reopened.downloader_session.cleanup()
                 reopened.downloader = None
-                reopened.worker = Mock(result={'game': str(depot), 'files': 1})
+                metadata = depot/'.DepotDownloader'
+                metadata.mkdir()
+                (metadata/'depot.config').touch()
+                reopened.worker = Mock(result={'game': str(depot), 'files': 1, 'tree_fingerprint': 'a'*64})
                 reopened.verified()
+                self.assertTrue(receipt.exists())
+                reopened.accept()
                 self.assertFalse(receipt.exists())
+                from solbreaker import managed_depot
+                verified = managed_depot.read_record(receipt.with_name(managed_depot.RECEIPT))
+                self.assertEqual(verified['directory'], managed_depot.directory_identity(depot))
                 reopened.deleteLater()
                 app.processEvents()

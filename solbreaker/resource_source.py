@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 import stat
+import sys
 from xml.etree import ElementTree as ET
 
 from .build_info import BUILD_SHA256, VERSION
@@ -84,6 +85,22 @@ def is_prepared_copy(manifest):
     return (manifest.get('resource_policy') == 'copy'
             and manifest.get('version') == VERSION and manifest.get('exe_sha256') == BUILD_SHA256
             and bool(manifest.get('client_exe_sha256')))
+
+
+def is_prepared_linked_client(manifest):
+    return (manifest.get('resource_policy') == 'links'
+            and manifest.get('runtime') == 'linux-proton'
+            and manifest.get('version') == VERSION and manifest.get('exe_sha256') == BUILD_SHA256
+            and manifest.get('client_exe_sha256') == BUILD_SHA256)
+
+
+def prepared_server_resources(lab, manifest):
+    """Return the playable resource tree and the pristine source for map patches."""
+    if sys.platform.startswith('linux') and is_prepared_linked_client(manifest):
+        game = Path(inspect_game(lab/'client')['game'])
+        return game, manifest.get('source_game', manifest['game'])
+    game = copied_game(lab, manifest)
+    return game, str(game)
 
 
 def copied_game(lab, manifest, *, digest=None):

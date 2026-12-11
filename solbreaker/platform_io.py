@@ -99,6 +99,7 @@ def _open_linux(private, filename, create, writable, exclusive):
 # validated directory and the file from being renamed while its handle is held.
 _READ = 0x80000000
 _WRITE = 0x40000000
+_DELETE = 0x00010000
 _OPEN_EXISTING = 3
 _OPEN_ALWAYS = 4
 _CREATE_NEW = 1
@@ -148,6 +149,24 @@ class _WindowsAPI:
     def close(self, handle):
         self.kernel.CloseHandle(handle)
 
+    def rename_no_replace(self, handle, destination):
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
+        name = str(destination).encode('utf-16-le', errors='surrogatepass')
+
+        class FileRenameInfo(ctypes.Structure):
+            _fields_ = [('replace', wintypes.DWORD), ('root', wintypes.HANDLE),
+                        ('length', wintypes.DWORD), ('name', ctypes.c_char*(len(name)+2))]
+
+        info = FileRenameInfo(length=len(name))
+        ctypes.memmove(ctypes.addressof(info)+FileRenameInfo.name.offset, name, len(name))
+        rename = self.kernel.SetFileInformationByHandle
+        rename.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        rename.restype = wintypes.BOOL
+        if not rename(handle, 3, ctypes.byref(info), ctypes.sizeof(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
     def descriptor(self, handle, writable):
         import msvcrt
         flags = (os.O_RDWR if writable else os.O_RDONLY) | os.O_BINARY | os.O_NOINHERIT
@@ -158,12 +177,9 @@ def _windows_api():
     return _WindowsAPI()
 
 
-def _open_windows(private, filename, create, writable, exclusive, *, create_directories=True,
-                  allow_readonly_hardlinks=False):
-    api = _windows_api()
-    private = Path(os.path.abspath(os.path.expanduser(os.fspath(private))))
+@contextmanager
+def _hold_windows_directories(api, private, *, create_directories=False):
     held = []
-    handle = None
     try:
         current = Path(private.anchor)
         for part in ('', *private.parts[1:]):
@@ -183,29 +199,60 @@ def _open_windows(private, filename, create, writable, exclusive, *, create_dire
             info = api.information(directory)
             if info['attributes'] & _REPARSE or not info['attributes'] & _DIRECTORY or not info['disk']:
                 raise ValueError('Private directory must not be a reparse point')
+        yield
+    finally:
+        for directory in reversed(held):
+            api.close(directory)
+
+
+def windows_directory_guard(path):
+    """Keep an ordinary Windows directory and all its ancestors in place."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('Expected an absolute Windows directory path')
+    return _hold_windows_directories(_windows_api(), path)
+
+
+@contextmanager
+def windows_directory_renamer(path):
+    """Rename this specific directory while holding its no-share-delete handle."""
+    api = _windows_api()
+    handle = api.open(path, _DELETE, _OPEN_EXISTING, _OPEN_REPARSE | _BACKUP_SEMANTICS)
+    try:
+        info = api.information(handle)
+        if info['attributes'] & _REPARSE or not info['attributes'] & _DIRECTORY or not info['disk']:
+            raise ValueError('Private directory must not be a reparse point')
+        yield lambda destination: api.rename_no_replace(handle, destination)
+    finally:
+        api.close(handle)
+
+
+def _open_windows(private, filename, create, writable, exclusive, *, create_directories=True,
+                  allow_readonly_hardlinks=False):
+    api = _windows_api()
+    private = Path(os.path.abspath(os.path.expanduser(os.fspath(private))))
+    with _hold_windows_directories(api, private, create_directories=create_directories):
         path = private / filename
         disposition = _CREATE_NEW if exclusive else _OPEN_ALWAYS if create else _OPEN_EXISTING
         handle = api.open(path, _READ | (_WRITE if writable else 0), disposition, _OPEN_REPARSE)
-        info = api.information(handle)
-        if (info['attributes'] & (_REPARSE | _DIRECTORY) or not info['disk']
-                or (info['links'] != 1 and (writable or not allow_readonly_hardlinks))):
-            raise ValueError('Private file must be regular, without reparse points or hardlinks')
-        # Re-open the same path while ancestors and file cannot be renamed.
-        check = api.open(path, _READ, _OPEN_EXISTING, _OPEN_REPARSE)
         try:
-            observed = api.information(check)
-            if observed['identity'] != info['identity'] or observed['attributes'] & (_REPARSE | _DIRECTORY):
-                raise ValueError('Private file changed during validation')
+            info = api.information(handle)
+            if (info['attributes'] & (_REPARSE | _DIRECTORY) or not info['disk']
+                    or (info['links'] != 1 and (writable or not allow_readonly_hardlinks))):
+                raise ValueError('Private file must be regular, without reparse points or hardlinks')
+            # Re-open the same path while ancestors and file cannot be renamed.
+            check = api.open(path, _READ, _OPEN_EXISTING, _OPEN_REPARSE)
+            try:
+                observed = api.information(check)
+                if observed['identity'] != info['identity'] or observed['attributes'] & (_REPARSE | _DIRECTORY):
+                    raise ValueError('Private file changed during validation')
+            finally:
+                api.close(check)
+            descriptor = api.descriptor(handle, writable)
+            handle = None  # The CRT descriptor now owns the handle.
+            return descriptor
         finally:
-            api.close(check)
-        descriptor = api.descriptor(handle, writable)
-        handle = None  # The CRT descriptor now owns the handle.
-        return descriptor
-    finally:
-        if handle is not None:
-            api.close(handle)
-        for directory in reversed(held):
-            api.close(directory)
+            if handle is not None:
+                api.close(handle)
 
 
 def open_private_file(private, filename, *, create=False, writable=False, exclusive=False, truncate=False):

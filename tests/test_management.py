@@ -219,6 +219,25 @@ class ManagementTests(unittest.TestCase):
         args = command('server', Settings(client=''), windows=False)
         self.assertIn('--stop-on-stdin', args)
 
+    def test_linux_server_uses_the_prepared_clients_imported_catalog(self):
+        from solbreaker.build_info import BUILD_SHA256, VERSION
+
+        with TemporaryDirectory() as temporary:
+            lab = Path(temporary)
+            data = lab/'client/Data'
+            data.mkdir(parents=True)
+            (data/'maps.yaml.dvpl').touch()
+            (data.parent/'wotblitz.exe').touch()
+            (lab/'manifest.json').write_text(json.dumps({
+                'version': VERSION, 'exe_sha256': BUILD_SHA256,
+                'client_exe_sha256': BUILD_SHA256, 'resource_policy': 'links',
+                'runtime': 'linux-proton',
+            }))
+            settings = Settings(client=str(lab))
+            args = command('server', settings, windows=False)
+            self.assertEqual(args[args.index('--resource-client')+1], str(lab))
+            self.assertNotIn('-ResourceClient', command('server', settings, windows=True))
+
     def test_benchmark_can_stop_before_the_measured_phase(self):
         job = Job.__new__(Job)
         job.action = 'benchmark'
