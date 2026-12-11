@@ -55,7 +55,7 @@ def download_packages(cache, *, downloader=None, run_command=None):
         argv = [str(executable), '-app', str(APP), '-depot', str(DEPOT),
                 '-filelist', str(filelist), '-dir', str(cache), '-os', 'windows', '-qr', '-validate']
         code = (run_command(argv) if run_command is not None
-                else subprocess.run(argv, check=False).returncode)
+                else subprocess.run(argv, cwd=temporary, check=False).returncode)
     if code:
         raise ValueError(f'DepotDownloader exited with code {code}')
     invalid = _groups_with_missing_packages(packages)

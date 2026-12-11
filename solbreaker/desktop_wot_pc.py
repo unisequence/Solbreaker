@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import threading
 
 from PySide6.QtCore import QThread, Qt, Signal
@@ -34,22 +35,23 @@ class AssetInstall(QThread):
                 self.process.terminate()
 
     def steam(self, argv):
-        with self.process_lock:
-            if self.isInterruptionRequested():
-                return 1
-            self.process = process = subprocess.Popen(
-                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
-        try:
-            with process.stdout:
-                for line in process.stdout:
-                    if line.strip():
-                        self.steam_line.emit(line)
-            return process.wait()
-        finally:
+        with TemporaryDirectory(prefix='solbreaker-wot-steam-') as session:
             with self.process_lock:
-                self.process = None
+                if self.isInterruptionRequested():
+                    return 1
+                self.process = process = subprocess.Popen(
+                    argv, cwd=session, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
+            try:
+                with process.stdout:
+                    for line in process.stdout:
+                        # The white border of the QR code includes space-only lines.
+                        self.steam_line.emit(line)
+                return process.wait()
+            finally:
+                with self.process_lock:
+                    self.process = None
 
     def run(self):
         try:
@@ -103,6 +105,9 @@ class RequiredAssetsDialog(QDialog):
     def start(self, packages=None):
         self.steam_error = ''
         self.qr_rows = None
+        self.qr.clear()
+        self.qr.hide()
+        self.status.setToolTip('')
         self.download.setEnabled(False)
         self.use_folder.setEnabled(False)
         self.close_button.setText(tr('Остановить'))
@@ -123,6 +128,7 @@ class RequiredAssetsDialog(QDialog):
         line = raw.decode('cp437' if b'\xdb' in raw else 'utf-8', errors='replace').rstrip('\r\n')
         if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
             self.qr_rows = []
+            self.qr.hide()
             self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
         elif self.qr_rows is not None and QR_ROW.fullmatch(line):
             rows = self.qr_rows
@@ -135,6 +141,9 @@ class RequiredAssetsDialog(QDialog):
                 self.qr.setPixmap(code)
                 self.qr.show()
                 self.qr_rows = None
+        elif line.startswith('Downloading depot '):
+            self.qr.hide()
+            self.status.setText(tr('Загружаем манифест сборки…'))
         elif found := DEPOT_PROGRESS.match(line):
             percent = float(found[1].replace(',', '.'))
             if percent <= 100:

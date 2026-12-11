@@ -275,6 +275,40 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(dialog.call_count, 2)
             run.assert_called_once_with('play')
 
+    def test_wot_download_keeps_qr_whitespace_through_the_worker_pipe(self):
+        import sys
+        from solbreaker.desktop_wot_pc import AssetInstall, RequiredAssetsDialog
+
+        size = 29
+        border = 4
+        rows = (['  '*size]*border
+                + ['  '*border+'██'*(size-2*border)+'  '*border]*(size-2*border)
+                + ['  '*size]*border)
+        header = 'Use the Steam Mobile App to sign in with this QR code:'
+        for encoding in ('utf-8', 'cp437'):
+            with self.subTest(encoding=encoding):
+                dialog = RequiredAssetsDialog(self.window, self.root/'client')
+                self.addCleanup(dialog.deleteLater)
+                worker = AssetInstall(dialog.lab, None, dialog)
+                frames = []
+
+                def handle_line(line):
+                    dialog.show_steam_line(line)
+                    if not dialog.qr.isHidden():
+                        frames.append(dialog.qr.pixmap().toImage())
+
+                worker.steam_line.connect(handle_line)
+                output = '\r\n'.join([header, *rows, 'Downloading depot 1407580', ' 12,34% package', ''])
+                program = f'import sys; sys.stdout.buffer.write({output.encode(encoding)!r})'
+                self.assertEqual(worker.steam([sys.executable, '-c', program]), 0)
+                self.assertEqual(len(frames), 1)
+                self.assertEqual(frames[0].pixelColor(0, 0).name(), '#ffffff')
+                middle = frames[0].width()//2
+                self.assertEqual(frames[0].pixelColor(middle, middle).name(), '#000000')
+                self.assertTrue(dialog.qr.isHidden())
+                self.assertEqual(dialog.progress.value(), 123)
+                self.assertIn('12.3%', dialog.status.text())
+
     def test_installed_client_opens_setup_at_the_missing_server_step(self):
         from unittest.mock import patch
         from solbreaker.desktop import SetupWizard
