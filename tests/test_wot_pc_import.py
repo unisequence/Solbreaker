@@ -160,7 +160,7 @@ class RequiredWotPcAssetsTests(unittest.TestCase):
         self.enterContext(patch.object(required, 'client_configuration_access', return_value=nullcontext()))
         self.enterContext(patch.object(required, 'require_executable_idle'))
 
-    def write_assets(self, *args):
+    def write_assets(self, *args, **kwargs):
         listing = self.data/'XML/item_defs/vehicles/usa/list.xml.dvpl'
         listing.parent.mkdir(parents=True, exist_ok=True)
         listing.write_bytes(dvpl.encode(b'<list><testTank><id>123</id></testTank></list>'))
@@ -201,6 +201,61 @@ class RequiredWotPcAssetsTests(unittest.TestCase):
         register_shell(self.lab/'client', 'usa', 'Custom', 2, 'Donor', damage_armor=50)
         self.assertEqual(original.read_bytes(), content)
         self.assertIn(b'<Custom>', dvpl.read(local))
+
+
+    def test_completed_branch_is_not_reinstalled_when_an_update_adds_another(self):
+        self.write_assets()
+        new = SimpleNamespace(nation='usa', nation_dir='American', tag='newTank', vehicle_id=124)
+        install_new = Mock(return_value=[])
+        registry = {'old': ({self.spec.tag: self.spec}, self.install),
+                    'new': ({new.tag: new}, install_new)}
+        with patch.object(self.required, 'branches', return_value=registry):
+            with self.assertRaisesRegex(ValueError, 'отсутствуют танки'):
+                self.required.install_required(self.lab, packages=self.lab/'WoT', report=lambda _: None)
+        self.install.assert_not_called()
+        install_new.assert_called_once_with(self.lab/'WoT', self.lab/'client', tanks=[new.tag])
+
+
+class CzechLightTankTests(unittest.TestCase):
+    def test_czech_tanks_use_levels_covered_by_selective_download(self):
+        from solbreaker.wot_pc.branches.czech_lt import SQUALL, install_czech_lt_branch
+        from solbreaker.wot_pc.depot import PACKAGE_GROUPS
+        from solbreaker.wot_pc.required import branches
+
+        specs, installer = branches()['czech-lt']
+        self.assertIs(installer, install_czech_lt_branch)
+        self.assertEqual([spec.tier for spec in specs.values()], [7, 8, 9, 10])
+        self.assertNotIn(SQUALL.tag, specs)
+        for spec in (*specs.values(), SQUALL):
+            self.assertIn(f'vehicles_level_{spec.tier:02d}', PACKAGE_GROUPS)
+            self.assertEqual(spec.nation, 'european')
+            if spec.burst:
+                self.assertEqual(spec.clip[0] % spec.burst[0], 0)
+                self.assertEqual(spec.gun_effects, 'wpn_shot_auto')
+        with patch('solbreaker.wot_pc.branches.czech_lt.install_tracked_vehicle') as install:
+            install_czech_lt_branch(Path('packages'), Path('client'), tanks=[SQUALL.tag])
+        install.assert_called_once_with(Path('packages'), Path('client'), SQUALL, render_icons=True)
+
+    def test_gun_burst_is_explicit_and_component_ids_stay_unique(self):
+        from xml.etree import ElementTree
+        from solbreaker.wot_pc.blitz_xml import register_component
+
+        with tempfile.TemporaryDirectory() as temporary:
+            client = Path(temporary)
+            guns = client/'Data/XML/item_defs/vehicles/european/components/guns.xml.dvpl'
+            guns.parent.mkdir(parents=True)
+            guns.write_bytes(dvpl.encode(
+                b'<root><ids><Donor>1</Donor></ids><shared><Donor>'
+                b'<burst><count>2</count><rate>320</rate></burst></Donor></shared></root>'))
+            register_component(client, 'european', 'guns', 'Auto', 2,
+                               shared_template='Donor', clip=(30, 120), burst=(5, 600))
+            register_component(client, 'european', 'guns', 'Single', 3, shared_template='Donor')
+            root = ElementTree.fromstring(dvpl.read(guns))
+            self.assertEqual(root.findtext('shared/Auto/burst/count'), '5')
+            self.assertEqual(root.findtext('shared/Auto/burst/rate'), '600')
+            self.assertIsNone(root.find('shared/Single/burst'))
+            with self.assertRaisesRegex(ValueError, 'already belongs to'):
+                register_component(client, 'european', 'guns', 'Collision', 2)
 
 
 if __name__ == '__main__':

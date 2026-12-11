@@ -90,6 +90,13 @@ class TrackedSpec:
     double_barrel: bool = False
     alt_gun: AltGunSpec | None = None
     icon_pad: float | None = None
+    burst: tuple[int, int] | None = None
+    gun_effects: str | None = None
+    max_ammo: int | None = None
+    default_engine_id: int | None = None
+    default_engine_power: int | None = None
+    combat_roles: tuple[str, str] | None = None
+    wot_xml_nation: str | None = None
 
 
 def _concat_meshes(meshes: list[PrimitiveMesh]) -> PrimitiveMesh:
@@ -326,7 +333,7 @@ def install_tracked_vehicle(
     pool = PackagePool(packages_dir)
     try:
         meta = read_pc_vehicle_meta(
-            pool, spec.nation, spec.wot_nation, spec.tag, spec.stock,
+            pool, spec.wot_xml_nation or spec.nation, spec.wot_nation, spec.tag, spec.stock,
             default_hull_pos=(0.0, 1.1, 0.0), default_turret_pos=(0.0, 0.5, 0.0),
             default_gun_pos=(0.0, 0.3, 1.0), default_weights=('35000', '12000', '14000'),
             default_carrying='1.45 2.15',
@@ -381,7 +388,8 @@ def install_tracked_vehicle(
             vis_nodes, spec.armor_mm, spec.vehicle_class,
             has_stock=(spec.stock is not None), has_stock_turret_gun=has_stock_turret_gun,
             chassis_node_prefix='chassis_',
-            recoil_fwd=0.75, recoil_dists=(0.42, 0.38, 0.36),
+            recoil_fwd=0.05 if spec.burst else 0.75,
+            recoil_dists=(0.14, 0.14, 0.14) if spec.burst else (0.42, 0.38, 0.36),
             marker_height=2.85, shadow_scale=(3.8, 7.2, 1.8),
             enable_suspension=True, suspension_travel=(0.09, 0.04),
             double_barrel=spec.double_barrel,

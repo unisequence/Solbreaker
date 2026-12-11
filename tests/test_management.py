@@ -91,7 +91,7 @@ class ManagementTests(unittest.TestCase):
             (lab/'client/wotblitz.exe').touch()
             manager = Manager(Settings(client=str(lab), play_mode='local'))
             with patch('solbreaker.management.Job') as server:
-                with self.assertRaisesRegex(ValueError, 'установи танки из ББ'):
+                with self.assertRaisesRegex(ValueError, 'установи танки World of Tanks'):
                     manager.run('play')
                 server.assert_not_called()
 

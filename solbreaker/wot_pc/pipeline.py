@@ -49,6 +49,7 @@ class ShellOverride:
     damage: int
     pen100: int
     pen500: int | None = None
+    caliber_mm: int | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,9 @@ class StockSpec:
     turret_xp: int = 0
     gun_clip: tuple[int, int] | None = None
     gun_pump_reloads: tuple[float, ...] | None = None
+    gun_burst: tuple[int, int] | None = None
+    gun_max_ammo: int | None = None
+    custom_shells: tuple[ShellOverride, ...] = ()
 
 
 @dataclass
@@ -1514,7 +1518,8 @@ def _prepare_custom_shots(
     out: list[tuple[str, int, int]] = []
     for idx, sh in enumerate(custom_shells):
         tmpl_sh = tmpl_shots[min(idx, len(tmpl_shots) - 1)]
-        register_shell(client_dir, nation, sh.tag, sh.shell_id, tmpl_sh, damage_armor=sh.damage)
+        register_shell(client_dir, nation, sh.tag, sh.shell_id, tmpl_sh,
+                       damage_armor=sh.damage, caliber_mm=sh.caliber_mm)
         p500 = sh.pen500 if sh.pen500 is not None else (sh.pen100 if idx >= 2 else max(1, int(sh.pen100 * 0.94)))
         out.append((sh.tag, sh.pen100, p500))
     return out
@@ -1542,6 +1547,9 @@ def register_vehicle_and_modules(
 ) -> None:
     """Register components, build & write <vehicle>.xml, update list.xml & TechTree."""
     nation = spec.nation
+    gun_fx = getattr(spec, 'gun_effects', None) or gun_fx
+    top_max_ammo = getattr(spec, 'max_ammo', None)
+    top_burst = getattr(spec, 'burst', None)
     chassis_tag = f'Chassis_{spec.tag}'
     turret_tag = f'Turret_1_{spec.tag}'
     register_component(client_dir, nation, 'chassis', chassis_tag, spec.chassis_id)
@@ -1565,9 +1573,10 @@ def register_vehicle_and_modules(
             'shotDispersionRadius': str(spec.disp),
             'pitchLimits': pitch_str,
             'rotationSpeed': str(float(turret_rot_top)),
-            'maxAmmo': max_ammo,
+            'maxAmmo': top_max_ammo or max_ammo,
         },
         clip=top_clip,
+        burst=top_burst,
         pump_reloads=getattr(spec, 'pump_reloads', None),
         custom_shots=top_custom_shots,
     )
@@ -1603,6 +1612,9 @@ def register_vehicle_and_modules(
         register_component(client_dir, nation, 'chassis', stock_chassis_tag, st.chassis_id)
         if st.turret_id is not None:
             register_component(client_dir, nation, 'turrets', stock_turret_tag, st.turret_id)
+        stock_custom_shots = _prepare_custom_shots(
+            client_dir, nation, st.gun_template, st.custom_shells,
+        )
         register_component(
             client_dir, nation, 'guns', st.gun_tag, st.gun_id,
             shared_template=st.gun_template,
@@ -1617,10 +1629,12 @@ def register_vehicle_and_modules(
                 'aimingTime': str(st.gun_aim_s),
                 'shotDispersionRadius': str(st.gun_disp),
                 'pitchLimits': pitch_str,
-                'maxAmmo': max_ammo,
+                'maxAmmo': st.gun_max_ammo or max_ammo,
             },
             clip=st.gun_clip,
+            burst=st.gun_burst,
             pump_reloads=st.gun_pump_reloads,
+            custom_shots=stock_custom_shots,
         )
         for eid, etag, epwr, elvl, eprice in (
             (st.engine_stock_id, st.engine_stock_tag, st.engine_power_stock, max(1, spec.tier - 1), 0),
@@ -1637,6 +1651,19 @@ def register_vehicle_and_modules(
                     'power': str(epwr),
                 },
             )
+
+    if getattr(spec, 'default_engine_id', None) is not None:
+        register_component(
+            client_dir, nation, 'engines', spec.default_engine, spec.default_engine_id,
+            shared_template=spec.engine_template,
+            shared_overrides={
+                'userString': spec.default_engine.replace('_', ' '),
+                'description': spec.default_engine.replace('_', ' '),
+                'level': str(spec.tier),
+                'price': '0',
+                'power': str(spec.default_engine_power),
+            },
+        )
 
     pc_pitch = extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
     top_chassis_entry = {
@@ -1673,12 +1700,15 @@ def register_vehicle_and_modules(
         'pitch_limits': pc_pitch,
         'effects': gun_fx,
         'clip': top_clip,
+        'burst': top_burst,
         'pump_reloads': getattr(spec, 'pump_reloads', None),
         'unlock': (
             ('gun', alt_gun.gun_tag, alt_gun.unlock_xp) if alt_gun is not None
             else (('vehicle', spec.next_unlock[0], spec.next_unlock[1]) if spec.next_unlock else None)
         ),
     }
+    if top_max_ammo is not None:
+        top_gun_entry['max_ammo'] = top_max_ammo
     alt_gun_entry = (
         {
             'tag': alt_gun.gun_tag,
@@ -1705,9 +1735,12 @@ def register_vehicle_and_modules(
             'pitch_limits': pc_pitch,
             'effects': gun_fx,
             'clip': st.gun_clip,
+            'burst': st.gun_burst,
             'pump_reloads': st.gun_pump_reloads,
             'unlock': ('gun', spec.gun_tag, st.gun_xp),
         }
+        if st.gun_max_ammo is not None:
+            stock_gun_entry['max_ammo'] = st.gun_max_ammo
         if st.turret_id is not None:
             stock_gun_no_unlock = dict(
                 stock_gun_entry,
@@ -1833,7 +1866,10 @@ def register_vehicle_and_modules(
         ET.SubElement(price_el, 'gold')
     ET.SubElement(entry, 'tags').text = spec.vehicle_class
     ET.SubElement(entry, 'level').text = str(spec.tier)
-    atomic_write(list_path, dvpl.encode(ET.tostring(list_root, encoding='utf-8')), replace_symlink=True)
+    if roles := getattr(spec, 'combat_roles', None):
+        combat_role = ET.SubElement(entry, 'combatRole')
+        ET.SubElement(combat_role, 'arcade').text = roles[0]
+        ET.SubElement(combat_role, 'hellgames').text = roles[1]
 
     if spec.tree_row is not None:
         register_tech_tree_entries(client_dir, nation, {spec.tag: (spec.tier, spec.tree_row)})
@@ -1847,3 +1883,4 @@ def register_vehicle_and_modules(
             spec.tag,
             parent_cost,
         )
+    atomic_write(list_path, dvpl.encode(ET.tostring(list_root, encoding='utf-8')), replace_symlink=True)

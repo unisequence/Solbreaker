@@ -48,10 +48,12 @@ class RequiredAssetsPrompt(ModalScreen):
     CSS = ExportPath.CSS.replace('ExportPath', 'RequiredAssetsPrompt')
 
     def compose(self):
+        from .wot_pc.required import REQUIRED_MESSAGE
+
         with VerticalScroll(id='export-dialog'):
-            yield Label('Для запуска игры установи танки из ББ.')
-            yield Label('Первая загрузка занимает около 22 ГБ. Если ББ уже установлен, укажи его папку ru/res/packages.')
-            yield Input(placeholder='Папка пакетов ББ', id='wot-pc-packages')
+            yield Label(REQUIRED_MESSAGE)
+            yield Label('Первая загрузка занимает около 22 ГБ. Если у тебя уже установлен World of Tanks, укажи его папку ru/res/packages.')
+            yield Input(placeholder='Папка пакетов WoT', id='wot-pc-packages')
             with Horizontal():
                 yield Button('Установить', id='install', variant='primary')
                 yield Button('Закрыть', id='cancel')
@@ -224,7 +226,7 @@ class Terminal(App):
                     except EOFError:
                         pass
                     raise
-            self.manager.notice = 'Танки из ББ установлены'
+            self.manager.notice = 'Танки World of Tanks установлены'
             if resume:
                 self.manager.run('play')
         except (OSError, ValueError, KeyboardInterrupt) as error:

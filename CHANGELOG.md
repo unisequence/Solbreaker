@@ -8,18 +8,18 @@
 
 ## 0.6.0-rc.5
 
-- The launcher now requires all 18 WoT PC vehicles before Play. Install them
-  from Steam or select `ru/res/packages` from an existing WoT PC installation.
+- The launcher now requires all 18 World of Tanks vehicles before Play. Install
+  them from Steam or select `ru/res/packages` from an existing World of Tanks installation.
   Clients with all vehicles installed can launch immediately.
 - Steam downloads use the current public depot manifest and validate cached
   chunks. The importer accepts changing package part numbers.
 
 ## 0.6.0-rc.4
 
-- Added an importer for 18 WoT PC vehicles from four branches: French EBRs,
+- Added an importer for 18 World of Tanks vehicles from four branches: French EBRs,
   British wheeled mediums, Object 705A, and Soviet double-barrel heavies. The
   importer can fetch the required Steam packages into a separate cache. The
-  release archives contain no WoT PC game resources.
+  release archives contain no World of Tanks game resources.
 - Fixed holding X to fire a double-barrel salvo in standard battles.
 - Bundled DepotDownloader 3.4.0 with both dedicated server archives. The TUI
   disables client preparation when a server-only depot is selected.

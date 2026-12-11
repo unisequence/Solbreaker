@@ -34,7 +34,7 @@ def download_packages(cache, *, downloader=None, run_command=None):
     cache = Path(cache).expanduser().resolve()
     packages = cache / PACKAGE_PATH
     if packages.resolve() != packages:
-        raise ValueError('The WoT PC cache may not use linked package directories')
+        raise ValueError('The WoT cache may not use linked package directories')
     executable = downloader or bundled_downloader()
     if not executable:
         raise ValueError('DepotDownloader not found. Use a launcher package that includes it.')
@@ -46,7 +46,7 @@ def download_packages(cache, *, downloader=None, run_command=None):
                      if any(pattern.fullmatch(path.name) for pattern in PACKAGE_GROUPS.values()))
     for path in paths:
         if path.resolve() != path or (path.is_file() and path.stat().st_nlink != 1):
-            raise ValueError(f'Linked path in the WoT PC cache: {path}')
+            raise ValueError(f'Linked path in the WoT cache: {path}')
     cache.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='solbreaker-wot-pc-') as temporary:
         filelist = Path(temporary) / 'files.txt'
@@ -60,5 +60,5 @@ def download_packages(cache, *, downloader=None, run_command=None):
         raise ValueError(f'DepotDownloader exited with code {code}')
     invalid = _groups_with_missing_packages(packages)
     if invalid:
-        raise ValueError('Missing or damaged WoT PC package families: ' + ', '.join(invalid))
+        raise ValueError('Missing or damaged WoT package families: ' + ', '.join(invalid))
     return packages

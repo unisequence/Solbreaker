@@ -1,4 +1,4 @@
-"""Mandatory WoT PC asset preparation in the desktop launcher."""
+"""Mandatory World of Tanks asset preparation in the desktop launcher."""
 from pathlib import Path
 import subprocess
 import sys
@@ -70,12 +70,12 @@ class RequiredAssetsDialog(QDialog):
         self.worker = None
         self.qr_rows = None
         self.steam_error = ''
-        self.setWindowTitle(tr('Танки из ББ — Solbreaker'))
+        self.setWindowTitle(tr('Танки World of Tanks — Solbreaker'))
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
-        layout.addWidget(label(tr('Установи танки из ББ'), 'heading'))
+        layout.addWidget(label(tr('Установи танки World of Tanks'), 'heading'))
         layout.addWidget(label(tr('Они нужны для запуска игры. Первая загрузка занимает около 22 ГБ. '
-                                  'Если ББ уже установлен, выбери его папку ru/res/packages.'), 'muted'))
+                                  'Если у тебя уже установлен World of Tanks, выбери его папку ru/res/packages.'), 'muted'))
         self.status = label('', 'muted')
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
@@ -89,7 +89,7 @@ class RequiredAssetsDialog(QDialog):
         layout.addWidget(self.progress)
         row = QHBoxLayout()
         self.close_button = button(tr('Закрыть'), self.reject)
-        self.use_folder = button(tr('Выбрать пакеты ББ'), self.choose_packages)
+        self.use_folder = button(tr('Выбрать пакеты WoT'), self.choose_packages)
         self.download = button(tr('Скачать и установить'), lambda: self.start(), True)
         row.addWidget(self.close_button)
         row.addStretch()
@@ -98,7 +98,7 @@ class RequiredAssetsDialog(QDialog):
         layout.addLayout(row)
 
     def choose_packages(self):
-        selected = QFileDialog.getExistingDirectory(self, tr('Выбрать пакеты ББ'))
+        selected = QFileDialog.getExistingDirectory(self, tr('Выбрать пакеты WoT'))
         if selected:
             self.start(Path(selected))
 
@@ -150,7 +150,7 @@ class RequiredAssetsDialog(QDialog):
                 self.qr.hide()
                 self.progress.setRange(0, 1000)
                 self.progress.setValue(round(percent*10))
-                self.status.setText(tr('Скачиваем пакеты ББ — {percent:.1f}%').format(percent=percent))
+                self.status.setText(tr('Скачиваем пакеты WoT — {percent:.1f}%').format(percent=percent))
         elif line.startswith(('Error', 'Failed')):
             self.steam_error = line[:260]
 

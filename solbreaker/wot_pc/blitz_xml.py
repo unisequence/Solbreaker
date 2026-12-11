@@ -33,6 +33,7 @@ def register_shell(
     template_shell: str,
     *,
     damage_armor: int,
+    caliber_mm: int | None = None,
 ) -> None:
     """Register or update a unique shell in <nation>/components/shells.xml.dvpl from a native template."""
     import copy
@@ -41,6 +42,9 @@ def register_shell(
     comp_dir = _materialize_dir(Path(client_dir) / 'Data/XML/item_defs/vehicles' / nation / 'components')
     path = comp_dir / 'shells.xml.dvpl'
     root = ET.fromstring(dvpl.read(path))
+    for other in root:
+        if other.tag != shell_tag and int(other.findtext('id', '-1')) == shell_id:
+            raise ValueError(f'Shell ID {shell_id} for {shell_tag} already belongs to {other.tag}')
     tmpl = root.find(template_shell)
     if tmpl is None:
         raise ValueError(f'Template shell {template_shell} not found in {nation}/components/shells.xml')
@@ -60,6 +64,11 @@ def register_shell(
     if arm is None:
         arm = ET.SubElement(dmg, 'armor')
     arm.text = str(damage_armor)
+    if caliber_mm is not None:
+        caliber = cloned.find('caliber')
+        if caliber is None:
+            caliber = ET.SubElement(cloned, 'caliber')
+        caliber.text = str(caliber_mm)
     root.append(cloned)
     atomic_write(path, dvpl.encode(ET.tostring(root, encoding='utf-8')), replace_symlink=True)
 
@@ -74,6 +83,7 @@ def register_component(
     shared_template: str | None = None,
     shared_overrides: dict[str, str] | None = None,
     clip: tuple[int, int] | None = None,
+    burst: tuple[int, int] | None = None,
     pump_reloads: tuple[float, ...] | None = None,
     custom_shots: list[tuple[str, int, int]] | None = None,
 ) -> None:
@@ -88,6 +98,9 @@ def register_component(
     ids_el = root.find('ids')
     if ids_el is None:
         ids_el = ET.SubElement(root, 'ids')
+    for other in ids_el:
+        if other.tag != tag and int(other.text) == comp_id:
+            raise ValueError(f'{kind} ID {comp_id} for {tag} already belongs to {other.tag}')
     existing = ids_el.find(tag)
     if existing is None:
         existing = ET.SubElement(ids_el, tag)
@@ -116,8 +129,8 @@ def register_component(
             if sub is None:
                 sub = ET.SubElement(cloned, k)
             sub.text = str(v)
-        # Never inherit autoloader/clip/pump tags on cyclic weapons unless explicitly requested
-        for old_tag in ('clip', 'pumpGunMode', 'pumpGunReloadTimes'):
+        # Magazine, burst and pump settings belong to the imported gun.
+        for old_tag in ('clip', 'burst', 'pumpGunMode', 'pumpGunReloadTimes'):
             old_el = cloned.find(old_tag)
             if old_el is not None:
                 cloned.remove(old_el)
@@ -128,6 +141,10 @@ def register_component(
             cl_el = ET.SubElement(cloned, 'clip')
             ET.SubElement(cl_el, 'count').text = str(clip[0])
             ET.SubElement(cl_el, 'rate').text = str(clip[1])
+        if burst is not None:
+            b = ET.SubElement(cloned, 'burst')
+            ET.SubElement(b, 'count').text = str(burst[0])
+            ET.SubElement(b, 'rate').text = str(burst[1])
         if custom_shots:
             shots_el = cloned.find('shots')
             orig_shots = list(shots_el) if shots_el is not None else []
@@ -552,6 +569,10 @@ def build_vehicle_xml(
                 cl = _sub(ge, 'clip')
                 _sub(cl, 'count', str(gu['clip'][0]))
                 _sub(cl, 'rate', str(gu['clip'][1]))
+            if gu.get('burst'):
+                burst = _sub(ge, 'burst')
+                _sub(burst, 'count', str(gu['burst'][0]))
+                _sub(burst, 'rate', str(gu['burst'][1]))
             gsdf = _sub(ge, 'shotDispersionFactors')
             _sub(gsdf, 'turretRotation', '0.12')
             _sub(gsdf, 'afterShot', '3.5')

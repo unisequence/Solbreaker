@@ -37,10 +37,10 @@ def main(argv: list[str] | None = None) -> int:
 
     installers = {key: installer for key, (_, installer) in branches().items()}
     parser = argparse.ArgumentParser(
-        description='Import WoT PC vehicles into a separate Blitz 11.21 lab client.',
+        description='Import World of Tanks vehicles into a separate Blitz 11.21 lab client.',
     )
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument('--packages', type=Path, help='Existing WoT PC res/packages directory')
+    source.add_argument('--packages', type=Path, help='Existing World of Tanks res/packages directory')
     source.add_argument('--download-to', type=Path, help='Dedicated package cache for Steam QR download')
     parser.add_argument('--client', type=Path, required=True, help='Prepared lab client directory')
     parser.add_argument('--branch', choices=(*installers, 'all'), default='ebr')

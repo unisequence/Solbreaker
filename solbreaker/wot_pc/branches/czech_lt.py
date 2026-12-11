@@ -1,0 +1,145 @@
+"""Czechoslovak light tanks imported from locally installed WoT PC packages."""
+from pathlib import Path
+
+from ..pipeline import ShellOverride, StockSpec
+from ..tracked import TrackedSpec, install_tracked_vehicle
+
+# Blitz models an autocannon as burst groups inside a conventional magazine.
+# Keep the groups short enough for its fixed simulation step and native HUD.
+_AUTOCANNON = dict(gun_template='_57mm_pvkan_m_43', gun_effects='wpn_shot_auto')
+_COMMON = dict(
+    nation='european', nation_dir='European', wot_nation='czech', wot_xml_nation='czech',
+    vehicle_class='lightTank', engine_template='Skoda_V16_diesel_660',
+    radio='Radiostanice_R_113', emblem_default='germany_cross',
+    fallback_track_prefix='', combat_roles=('scout', 'vampire'),
+)
+
+
+def _shells(gun, start_id, caliber_mm, ap, apcr, he):
+    return tuple(
+        ShellOverride(f'{gun}_{kind}', start_id + offset, damage, near, far, caliber_mm=caliber_mm)
+        for offset, (kind, (damage, near, far)) in enumerate(
+            zip(('AP', 'APCR', 'HE'), (ap, apcr, he)))
+    )
+
+
+CZECH_LT_BRANCH_SPECS = {
+    'Cz23_Skoda_T_17': TrackedSpec(
+        **_COMMON, tag='Cz23_Skoda_T_17', user_name='Škoda T 17', tier=7,
+        vehicle_id=230, chassis_id=2030, turret_id=2030, gun_id=2030,
+        gun_tag='_75mm_Skoda_A26', gun_template='_75mm_Skoda_A18',
+        gun_effects='wpn_shot_mid_mb', clip=(5, 45), max_ammo=80,
+        custom_shells=_shells('_75mm_Skoda_A26', 500, 75,
+                              (115, 155, 138), (100, 208, 189), (150, 38, 38)),
+        speed_fwd=60, speed_bwd=20, hull_hp=960, turret_hp=240, armor_mm=30,
+        reload_s=12., aim_s=2., disp=.40, vision_m=230, price=1441300,
+        tree_row=11, tex_stem='Skoda_T_17',
+        parent_unlock=('Cz08_T-25', 48000), next_unlock=('Cz24_Vz_64_Blesk', 98000),
+        rotation_speed=47, turret_rotation_speed=45,
+        stock=StockSpec(
+            chassis_id=2031, chassis_xp=6100,
+            engine_stock_id=2030, engine_top_id=2031,
+            engine_stock_tag='Skoda_V8_diesel', engine_top_tag='Skoda_V8_turbodiesel',
+            engine_power_stock=480, engine_power_top=520, engine_xp=7600,
+            gun_id=2031, gun_tag='_6_6_cm_Pak_5_800', gun_template='_75mm_Skoda_A18',
+            gun_prim='Gun_04', gun_reload_s=12., gun_aim_s=1.9, gun_disp=.39, gun_xp=13800,
+            turret_id=2031, turret_hp_stock=190, turret_vision_stock=220, turret_xp=9700,
+            gun_clip=(5, 45), gun_max_ammo=100,
+            custom_shells=_shells('_6_6_cm_Pak_5_800', 503, 66,
+                                  (100, 139, 127), (85, 189, 170), (120, 33, 33)),
+        ),
+        description='Czechoslovak light tank with a five-round magazine.',
+        description_ru='Чехословацкий лёгкий танк с кассетой на пять снарядов.',
+    ),
+    'Cz24_Vz_64_Blesk': TrackedSpec(
+        **_COMMON, **_AUTOCANNON, tag='Cz24_Vz_64_Blesk', user_name='Vz. 64 Blesk', tier=8,
+        vehicle_id=231, chassis_id=2032, turret_id=2032, gun_id=2032,
+        gun_tag='_37_mm_automaticky_dvojkanon', clip=(32, 120), burst=(4, 600), max_ammo=160,
+        custom_shells=_shells('_37_mm_automaticky_dvojkanon', 506, 37,
+                              (20, 163, 152), (16, 217, 195), (32, 37, 37)),
+        speed_fwd=60, speed_bwd=23, hull_hp=1120, turret_hp=280, armor_mm=20,
+        reload_s=17., aim_s=2.4, disp=.42, vision_m=240, price=2614000,
+        tree_row=11, tex_stem='Vz_64_Blesk', next_unlock=('Cz28_LPT_67_Selma', 151000),
+        rotation_speed=50, turret_rotation_speed=50,
+        stock=StockSpec(
+            chassis_id=2033, chassis_xp=13100,
+            engine_stock_id=2032, engine_top_id=2033,
+            engine_stock_tag='UTD_20_64', engine_top_tag='UTD_20_64B',
+            engine_power_stock=460, engine_power_top=500, engine_xp=15900,
+            gun_id=2033, gun_tag='_30_mm_protiletadlovy_dvojkanon_vz_53',
+            gun_template='_57mm_pvkan_m_43', gun_prim='Gun_03',
+            gun_reload_s=16., gun_aim_s=2.5, gun_disp=.43, gun_xp=20100,
+            turret_id=2033, turret_hp_stock=230, turret_vision_stock=230, turret_xp=16500,
+            gun_clip=(36, 120), gun_burst=(4, 600), gun_max_ammo=180,
+            custom_shells=_shells('_30_mm_protiletadlovy_dvojkanon_vz_53', 509, 30,
+                                  (16, 151, 136), (13, 199, 176), (26, 30, 30)),
+        ),
+        description='Czechoslovak light tank with a 37 mm autocannon.',
+        description_ru='Чехословацкий лёгкий танк с 37-мм автоматической пушкой.',
+    ),
+    'Cz28_LPT_67_Selma': TrackedSpec(
+        **_COMMON, **_AUTOCANNON, tag='Cz28_LPT_67_Selma', user_name='LPT-67 Šelma', tier=9,
+        vehicle_id=232, chassis_id=2034, turret_id=2034, gun_id=2034,
+        gun_tag='_57_mm_automaticky_dvojkanon_535S', clip=(30, 120), burst=(5, 600), max_ammo=150,
+        custom_shells=_shells('_57_mm_automaticky_dvojkanon_535S', 512, 57,
+                              (27, 186, 172), (22, 239, 218), (44, 50, 50)),
+        speed_fwd=65, speed_bwd=25, hull_hp=1320, turret_hp=330, armor_mm=30,
+        reload_s=18., aim_s=2., disp=.40, vision_m=245, price=3592000,
+        tree_row=11, tex_stem='LPT_67_Selma', next_unlock=('Cz34_Vz_71_Tesak', 231000),
+        rotation_speed=53, turret_rotation_speed=55,
+        stock=StockSpec(
+            chassis_id=2035, chassis_xp=22700,
+            engine_stock_id=2034, engine_top_id=2035,
+            engine_stock_tag='DG_TK_61', engine_top_tag='DG_TK_62',
+            engine_power_stock=650, engine_power_top=700, engine_xp=22300,
+            gun_id=2035, gun_tag='_50_mm_protiletadlovy_dvojkanon_ZK_500',
+            gun_template='_57mm_pvkan_m_43', gun_prim='Gun_05',
+            gun_reload_s=17., gun_aim_s=2.2, gun_disp=.42, gun_xp=39000,
+            turret_id=2035, turret_hp_stock=280, turret_vision_stock=235, turret_xp=20100,
+            gun_clip=(32, 120), gun_burst=(4, 600), gun_max_ammo=160,
+            custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500', 515, 50,
+                                  (23, 173, 162), (19, 222, 198), (36, 50, 50)),
+        ),
+        description='Czechoslovak light tank with a 57 mm autocannon.',
+        description_ru='Чехословацкий лёгкий танк с 57-мм автоматической пушкой.',
+    ),
+    'Cz34_Vz_71_Tesak': TrackedSpec(
+        **_COMMON, **_AUTOCANNON, tag='Cz34_Vz_71_Tesak', user_name='Vz. 71 Tesák', tier=10,
+        vehicle_id=233, chassis_id=2036, turret_id=2036, gun_id=2036,
+        gun_tag='_57_mm_automaticky_dvojkanon_535T', clip=(30, 100), burst=(6, 600), max_ammo=150,
+        custom_shells=_shells('_57_mm_automaticky_dvojkanon_535T', 518, 57,
+                              (32, 192, 178), (26, 247, 232), (50, 50, 50)),
+        speed_fwd=65, speed_bwd=27, hull_hp=1520, turret_hp=380, armor_mm=30,
+        reload_s=17., aim_s=2., disp=.40, vision_m=255, price=6100000,
+        tree_row=11, tex_stem='Vz_71_Tesak',
+        default_engine='UTD_20_71TD', default_engine_id=2036, default_engine_power=700,
+        rotation_speed=56, turret_rotation_speed=60,
+        description='Czechoslovak light tank with a six-shot burst.',
+        description_ru='Чехословацкий лёгкий танк с очередью из шести выстрелов.',
+    ),
+}
+
+SQUALL = TrackedSpec(
+    **_COMMON, **_AUTOCANNON, tag='Cz33_Vz_68_Squall', user_name='Vz. 68 Squall', tier=8,
+    vehicle_id=234, chassis_id=2037, turret_id=2037, gun_id=2037,
+    gun_tag='_50_mm_protiletadlovy_dvojkanon_ZK_500S', clip=(35, 120), burst=(5, 600), max_ammo=175,
+    custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500S', 521, 50,
+                          (20, 182, 168), (16, 236, 215), (32, 50, 50)),
+    speed_fwd=55, speed_bwd=21, hull_hp=880, turret_hp=220, armor_mm=30,
+    reload_s=17., aim_s=2.2, disp=.40, vision_m=240, price=6200,
+    tree_row=None, tex_stem='Vz_68_Squall', premium=True,
+    default_engine='UTD_20_68SD', default_engine_id=2037, default_engine_power=570,
+    rotation_speed=47, turret_rotation_speed=42,
+    description='Premium Czechoslovak light tank with a 50 mm autocannon.',
+    description_ru='Премиумный чехословацкий лёгкий танк с 50-мм автоматической пушкой.',
+)
+
+
+def install_czech_lt_branch(
+    packages_dir: Path, client_dir: Path, *,
+    tanks: list[str] | None = None, render_icons: bool = True,
+) -> list[dict]:
+    specs = {**CZECH_LT_BRANCH_SPECS, SQUALL.tag: SQUALL}
+    selected = [specs[tag] for tag in tanks] if tanks is not None else CZECH_LT_BRANCH_SPECS.values()
+    return [install_tracked_vehicle(packages_dir, client_dir, spec, render_icons=render_icons)
+            for spec in selected]
