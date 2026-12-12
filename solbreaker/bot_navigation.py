@@ -498,6 +498,25 @@ class Navigation:
             masks |= allowed.astype(np.uint8)<<bit
         self._edges[nodes]=masks
 
+    def ground_components(self):
+        """Label connected walkable cells using the same edges as pathfinding."""
+        labels = array('i', [-1]) * len(self._edges)
+        offsets = self._offsets
+        edges = self._edges.tobytes()
+        for node in np.flatnonzero(self.walkable).tolist():
+            if labels[node] >= 0:
+                continue
+            labels[node] = node
+            pending = [node]
+            while pending:
+                current = pending.pop()
+                for bit in _DIRECTIONS_BY_MASK[edges[current]]:
+                    target = current + offsets[bit]
+                    if labels[target] == -1:
+                        labels[target] = node
+                        pending.append(target)
+        return labels
+
     def _configured_uphill_slope(self, definition):
         """A healthy at-rest traction estimate, not a moving tank's hard limit."""
         try:

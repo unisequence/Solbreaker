@@ -789,6 +789,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         flat = navigation.walkable.ravel()
         minimum_spacing2 = 12.**2
         adjustments = {}
+        components = None
         routed = {
             team: [self.world.poses[entity].position for entity, vehicle in self.vehicles.items()
                    if vehicle.team == team and entity in self.training_bots
@@ -798,12 +799,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         }
         for entity, (team, slot) in self.spawn_slots.items():
             vehicle = self.vehicles[entity]
+            ai = self.training_bots.get(entity)
             position = self.world.poses[entity].position
             node = navigation.node(position)
-            route = navigation.searches.get(entity) if entity in self.training_bots else None
+            route = navigation.searches.get(entity)
             if (node is not None and flat[node]
-                    and (entity not in self.training_bots or route is not None and route.route is not None)):
+                    and (ai is None or route is not None and route.route is not None)):
                 continue
+            goals = self.bot_director.patrols.get(entity, ()) if ai is not None else ()
+            goal_nodes = [navigation.nearest(goal) for goal in goals]
+            if goal_nodes and components is None:
+                components = navigation.ground_components()
             others = [other.position for other_entity, other in self.world.poses.items()
                       if other_entity != entity]
             anchors = [position]
@@ -812,6 +818,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             candidates = (point for anchor in anchors
                           for point in self._large_spawn_candidates(navigation, anchor))
             seen = set()
+            fallback = None
             for x, _, z in candidates:
                 candidate_node = navigation.node((x, 0., z))
                 if candidate_node in seen:
@@ -820,17 +827,30 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if any((x-other[0])**2 + (z-other[2])**2 < minimum_spacing2
                        for other in others):
                     continue
+                patrol = next((index for index, target in enumerate(goal_nodes)
+                               if target is not None and target != candidate_node
+                               and components[target] == components[candidate_node]), None)
+                if goal_nodes and patrol is None and fallback is not None:
+                    continue
                 pose = self.world.training_placement(entity, x, z, vehicle.pose.yaw, stationary=True)
                 if pose is None:
                     continue
-                self.world.relocate_training_body(entity, pose)
-                vehicle.pose = pose
-                points[team-1][slot] = (pose.position[0], pose.position[2])
-                adjustments[entity] = math.dist(position[::2], pose.position[::2])
-                routed[team].append(pose.position)
+                if goal_nodes and patrol is None:
+                    # Preserve a safe pose on maps without a nearby route.
+                    fallback = pose
+                    continue
+                if patrol is not None:
+                    ai.patrol_index = patrol
                 break
             else:
-                raise ValueError('30-tank spawn has no nearby navigable placement')
+                if fallback is None:
+                    raise ValueError('30-tank spawn has no nearby navigable placement')
+                pose = fallback
+            self.world.relocate_training_body(entity, pose)
+            vehicle.pose = pose
+            points[team-1][slot] = (pose.position[0], pose.position[2])
+            adjustments[entity] = math.dist(position[::2], pose.position[::2])
+            routed[team].append(pose.position)
         if not adjustments:
             return
         self.map_spec = dataclasses.replace(self.map_spec,

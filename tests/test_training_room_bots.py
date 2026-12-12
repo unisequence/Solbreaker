@@ -14,6 +14,9 @@ import yaml
 
 from solbreaker import dvpl
 from solbreaker import battle_setup, bot_roster
+from solbreaker.arena import Arena
+from solbreaker.bot_ai import BotDirector, TrainingBot
+from solbreaker.bot_navigation import Navigation
 from solbreaker.bot_roster import select_room_bot_roster
 from solbreaker.client_battle_setup import _lineup, settings_rows
 from solbreaker.client_battle_settings import (ACTIONS, FORM, _counter_row, _difficulty_row,
@@ -217,6 +220,38 @@ class TrainingRoomBotsTests(unittest.TestCase):
         # 30-tank formation stays around the larger east group instead of
         # being averaged into the empty middle of the map.
         self.assertGreater(sum(x for x, _ in large.team_spawns[1]) / 29, 20.)
+
+    def test_large_spawn_relocation_skips_islands_without_a_patrol_route(self):
+        @dataclass(frozen=True)
+        class Spec:
+            team_spawns: tuple
+
+        navigation = Navigation((0., 0., 26., 2.), [[0.] * 13],
+                                [[False, True, True, False, True] + [False] * 8])
+        position = (1., 0., 1.)
+        first_goal, reachable_goal = (7., 0., 1.), (23., 0., 1.)
+        navigation.request(200, position, first_goal)
+        navigation.step()
+        self.assertIsNone(navigation.searches[200].route)
+        arena = Arena.__new__(Arena)
+        arena.map_spec = Spec((((1., 1.),), ()))
+        arena.training_bots = {200: TrainingBot(200)}
+        arena.spawn_slots = {200: (1, 0)}
+        pose = SimpleNamespace(position=position, yaw=0.)
+        arena.vehicles = {200: SimpleNamespace(entity_id=200, team=1, pose=pose)}
+        arena.world = SimpleNamespace(
+            poses={200: pose}, relocate_training_body=Mock(),
+            training_placement=lambda entity, x, z, yaw, stationary:
+                SimpleNamespace(position=(x, 0., z), yaw=yaw))
+        arena.bot_director = BotDirector(arena)
+        arena.bot_director.patrols[200] = (first_goal, reachable_goal)
+
+        arena._settle_large_team_spawns(navigation)
+        navigation.step()
+
+        self.assertEqual(arena.map_spec.team_spawns[0], ((11., 1.),))
+        self.assertEqual(navigation.searches[200].goal, navigation.node(reachable_goal))
+        self.assertIsNotNone(navigation.searches[200].route)
 
     def test_editing_large_room_back_to_standard_clamps_its_bot_counts(self):
         room = self.create(b'[teams 15] [bots 14:14] Large room')
