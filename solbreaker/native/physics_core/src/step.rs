@@ -27,6 +27,12 @@ impl UnifiedWorld {
         if !dt.is_finite() || dt <= 0.0 || dt > 1.0 {
             return Err("Invalid unified physics dt".into());
         }
+        // Suspension and Rapier share the same bounded pool for the whole
+        // tick. The caller waits once instead of twice per substep.
+        crate::physics_pool().install(|| self.step_in_pool(dt, commands))
+    }
+
+    fn step_in_pool(&mut self, dt: f64, commands: &[UnifiedStepCommand]) -> Result<Vec<UnifiedStepResult>, String> {
         self.destroyed_events.clear();
         self.fall_witnesses.clear();
         self.ram_records.clear();
@@ -56,6 +62,7 @@ impl UnifiedWorld {
 
         let mut touched_tank_pairs: BTreeSet<(u32, u32)> = BTreeSet::new();
         let mut step_ram_best: BTreeMap<(u32, u32), RamRecord> = BTreeMap::new();
+        let entity_ids: Vec<u32> = self.tanks.keys().copied().collect();
 
         for _sub in 0..substeps {
             // QueryPipeline is already updated at the end of the previous step()/command and
@@ -63,8 +70,7 @@ impl UnifiedWorld {
 
             // Update circular collision zone memberships if configured
             if self.collision_zone.is_some() {
-                let entity_ids: Vec<u32> = self.tanks.keys().copied().collect();
-                for eid in entity_ids {
+                for &eid in &entity_ids {
                     let pos = {
                         let t = &self.tanks[&eid];
                         if !t.present || t.frozen {
@@ -87,7 +93,6 @@ impl UnifiedWorld {
             let mut pre_states: BTreeMap<u32, (Point3<f64>, Matrix3<f64>, Vector3<f64>, Vector3<f64>, bool)> =
                 BTreeMap::new();
 
-            let entity_ids: Vec<u32> = self.tanks.keys().copied().collect();
             let compute_tank = |&eid: &u32| -> Option<TankSubstepWork> {
                 let t = &self.tanks[&eid];
                 if !t.present || t.frozen {
@@ -423,7 +428,7 @@ impl UnifiedWorld {
             };
 
             let results: Vec<Option<TankSubstepWork>> = if entity_ids.len() >= 4 {
-                crate::physics_pool().install(|| entity_ids.par_iter().map(compute_tank).collect())
+                entity_ids.par_iter().map(compute_tank).collect()
             } else {
                 entity_ids.iter().map(compute_tank).collect()
             };
@@ -466,25 +471,21 @@ impl UnifiedWorld {
                 rb_mut.apply_torque_impulse(work.torque_impulse, true);
             }
 
-            // Step the entire 6DOF Rapier world simultaneously inside the bounded pool
-            // so rapier3d-f64/parallel never wakes an unbounded 16-thread global pool.
-            crate::physics_pool().install(|| {
-                self.physics_pipeline.step(
-                    &gravity_vec,
-                    &self.integration_parameters,
-                    &mut self.island_manager,
-                    &mut self.broad_phase,
-                    &mut self.narrow_phase,
-                    &mut self.rigid_body_set,
-                    &mut self.collider_set,
-                    &mut self.impulse_joint_set,
-                    &mut self.multibody_joint_set,
-                    &mut self.ccd_solver,
-                    Some(&mut self.query_pipeline),
-                    &(),
-                    &(),
-                );
-            });
+            self.physics_pipeline.step(
+                &gravity_vec,
+                &self.integration_parameters,
+                &mut self.island_manager,
+                &mut self.broad_phase,
+                &mut self.narrow_phase,
+                &mut self.rigid_body_set,
+                &mut self.collider_set,
+                &mut self.impulse_joint_set,
+                &mut self.multibody_joint_set,
+                &mut self.ccd_solver,
+                Some(&mut self.query_pipeline),
+                &(),
+                &(),
+            );
 
             // Inspect post-substep contacts: wall glances, breakable props, fall impacts, and tank rams!
             for &eid in &entity_ids {
