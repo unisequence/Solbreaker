@@ -218,6 +218,7 @@ class RequiredWotPcAssetsTests(unittest.TestCase):
 
 class CzechLightTankTests(unittest.TestCase):
     def test_czech_tanks_use_levels_covered_by_selective_download(self):
+        from solbreaker.autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
         from solbreaker.wot_pc.branches.czech_lt import SQUALL, install_czech_lt_branch
         from solbreaker.wot_pc.depot import PACKAGE_GROUPS
         from solbreaker.wot_pc.required import branches
@@ -229,9 +230,12 @@ class CzechLightTankTests(unittest.TestCase):
         for spec in (*specs.values(), SQUALL):
             self.assertIn(f'vehicles_level_{spec.tier:02d}', PACKAGE_GROUPS)
             self.assertEqual(spec.nation, 'european')
-            if spec.burst:
-                self.assertEqual(spec.clip[0] % spec.burst[0], 0)
+            self.assertIsNone(spec.burst)
+            if spec.gun_tag in HEAT_PER_ROUND:
+                self.assertEqual(spec.clip[1], round(60 / ROUND_INTERVAL))
                 self.assertEqual(spec.gun_effects, 'wpn_shot_auto')
+            else:
+                self.assertEqual(spec.clip, (5, 45))
         with patch('solbreaker.wot_pc.branches.czech_lt.install_tracked_vehicle') as install:
             install_czech_lt_branch(Path('packages'), Path('client'), tanks=[SQUALL.tag])
         install.assert_called_once_with(Path('packages'), Path('client'), SQUALL, render_icons=True)
@@ -256,6 +260,23 @@ class CzechLightTankTests(unittest.TestCase):
             self.assertIsNone(root.find('shared/Single/burst'))
             with self.assertRaisesRegex(ValueError, 'already belongs to'):
                 register_component(client, 'european', 'guns', 'Collision', 2)
+
+    def test_fast_gun_media_uses_only_the_selected_short_sample_ids(self):
+        import struct
+        from zipfile import ZipFile
+        from solbreaker.wot_pc.wwise_patcher import _FAST_GUN_MEDIA, _fast_gun_wems, build_bnk_chunks
+
+        with tempfile.TemporaryDirectory() as temporary:
+            packages = Path(temporary)
+            sample = b'RIFF' + b'\0' * 4 + b'WAVEfmt ' + b'\0' * 4
+            sample += struct.pack('<HHI', 0x8311, 1, 48000) + b'\0' * 8
+            ids = [_FAST_GUN_MEDIA['light'][0], _FAST_GUN_MEDIA['medium'][0], 11]
+            didx = b''.join(struct.pack('<III', media, offset * len(sample), len(sample))
+                            for offset, media in enumerate(ids))
+            with ZipFile(packages/'audioww-part2.pkg', 'w') as archive:
+                archive.writestr('audioww/fast_guns.bnk',
+                                 build_bnk_chunks([(b'DIDX', didx), (b'DATA', sample * 3)]))
+            self.assertEqual(_fast_gun_wems(packages), {'light': [sample], 'medium': [sample]})
 
 
 if __name__ == '__main__':

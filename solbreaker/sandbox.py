@@ -16,6 +16,7 @@ import math
 import struct
 
 from . import big_boss, mad_games
+from .autocannon import Barrel
 from .mercury import variable8
 from .sense_leakage.abilities import ACTIVE_COUNT, PASSIVE_COUNT
 from .training_config import PROVING_GROUND_KEY
@@ -57,8 +58,9 @@ HELD_MASK = BOOST | FLIGHT | ASCEND | DESCEND | MISSILE_VIEW | FAST_RELOAD | GOD
     OP_TOGGLE_MAP_BORDER,
     OP_TANK_STATS,
     OP_PRACTICE_MENU,
-) = range(20)
-OP_ALL = tuple(range(20))
+    OP_AUTOCANNON,
+) = range(21)
+OP_ALL = tuple(range(21))
 
 ABILITY_SLOT_MASK = 3
 ABILITY_CAMERA_FLAG = 4
@@ -200,18 +202,40 @@ def salvo_report(arena, account_id, control):
             and _salvo_vehicle(arena, account_id))
 
 
+def _autocannon_barrel(arena, account_id):
+    player = getattr(arena, 'players', {}).get(account_id)
+    vehicle = arena.vehicles.get(player.vehicle_id) if player is not None else None
+    barrel = getattr(vehicle, 'autocannon', None)
+    return barrel if isinstance(barrel, Barrel) else None
+
+
+def autocannon_report(arena, account_id, control):
+    return (control.op == OP_AUTOCANNON and not control.held and control.arg in (0, 1)
+            and not (control.x or control.y or control.z)
+            and _autocannon_barrel(arena, account_id) is not None)
+
+
+def _autocannon_advertisement(arena, account_id):
+    barrel = _autocannon_barrel(arena, account_id)
+    if barrel is None:
+        return b''
+    from .battle import autocannon_hud_message
+    return autocannon_hud_message(barrel.indicator)
+
+
 def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim=False):
     # Avatar method 37 carries two vectors. The patched client consumes this
     # sentinel before the native method sees it.
     mode = getattr(arena, 'battle_mode', None)
     smooth = (SMOOTH_GROUND_MARKER if getattr(getattr(arena, 'map_spec', None), 'key', None)
               == PROVING_GROUND_KEY else 0)
+    heat = _autocannon_advertisement(arena, account_id) if not notice and mode != 'sense_lobby' else b''
     if mode == 'sense_lobby' or (mode == 'sense_leakage' and not getattr(arena, 'sense_sandbox', False)):
         # An empty second vector would enable legacy sandbox controls.
         flags = 0x800 if resume_aim and mode == 'sense_leakage' else smooth
-        return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, flags))
+        return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, flags)) + heat
     if mode == 'sense_leakage' and resume_aim:
-        return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, 0x800))
+        return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, 0x800)) + heat
     capabilities = (SANDBOX_KEYS | FAST_RELOAD_KEY if arena.sandbox_enabled else 0) | (
         GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability else 0)
     if arena.sandbox_enabled:
@@ -232,9 +256,9 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
         capabilities |= CAP_TARGET_AI
     capabilities |= notice | smooth
     # A missing capability word enables legacy sandbox keys on the client.
-    explicit_flags = capabilities or _salvo_vehicle(arena, account_id)
+    explicit_flags = capabilities or heat or _salvo_vehicle(arena, account_id)
     second = b'\1' + struct.pack('<I', capabilities) if explicit_flags else b'\0'
-    return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second)
+    return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second) + heat
 
 
 def preset_advertisement(arena, account_id):
@@ -439,7 +463,8 @@ def receive(endpoint, addr, client, arena, body, now):
     except ValueError:
         return True
     sense = getattr(arena, 'battle_mode', None) == 'sense_leakage'
-    if sense and not getattr(arena, 'sense_sandbox', False) and control.op not in (OP_STATE, OP_USE_ABILITY, OP_ITEM_TRIGGER):
+    if (sense and not getattr(arena, 'sense_sandbox', False)
+            and control.op not in (OP_STATE, OP_USE_ABILITY, OP_ITEM_TRIGGER, OP_AUTOCANNON)):
         return True
     if sense and not getattr(arena, 'sense_sandbox', False) and control.op == OP_STATE and control.held:
         return True
@@ -449,13 +474,17 @@ def receive(endpoint, addr, client, arena, body, now):
         return True
     if control.op == OP_TIME_STOP and not getattr(arena, 'time_stop_enabled', False):
         return True
+    automatic = autocannon_report(arena, client.account_id, control)
+    if control.op == OP_AUTOCANNON and not automatic:
+        return True
     if not (sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability
-            or salvo_report(arena, client.account_id, control)):
+            or automatic or salvo_report(arena, client.account_id, control)
+            or (not control.token and _autocannon_barrel(arena, client.account_id) is not None)):
         return True
     previous = client.sandbox_input
     current = token(arena)
     if (previous is not None and previous[0] == current and now-previous[2] < .025
-            and control.op != OP_TIME_STOP):
+            and control.op != OP_TIME_STOP and not (automatic and not control.arg)):
         return True
     if control.token == 0:
         if control.op == OP_STATE and not control.held and not control.arg and client.reliable_window_used < 200:
@@ -473,7 +502,7 @@ def receive(endpoint, addr, client, arena, body, now):
         distance = (control.sequence-previous[1]) & 0xffffffff
         if not 0 < distance < (1 << 31):
             return True
-    _STATELESS_OPS = (OP_PICK_TARGET, OP_TARGET_AI, OP_TOGGLE_MAP_BORDER,
+    _STATELESS_OPS = (OP_PICK_TARGET, OP_TARGET_AI, OP_TOGGLE_MAP_BORDER, OP_AUTOCANNON,
                       OP_TANK_STATS, OP_PRACTICE_MENU, OP_USE_ABILITY, OP_ITEM_TRIGGER)
     held = previous[3] if control.op in _STATELESS_OPS else control.held
     client.sandbox_input = (current, control.sequence, now, held)
@@ -527,6 +556,10 @@ class Control:
             raise ValueError('Invalid sandbox control header')
         control = cls(tok, seq, op, held, arg, x, y, z)
         length = math.hypot(x, y, z)
+        if op == OP_AUTOCANNON:
+            if held or arg not in (0, 1) or length:
+                raise ValueError('Invalid automatic gun trigger')
+            return control
         if op in _ZERO_ARG_OPS:
             if held or arg or length:
                 raise ValueError('Invalid sandbox command payload')

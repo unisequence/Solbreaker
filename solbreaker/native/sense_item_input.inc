@@ -4,12 +4,13 @@ static int sense_item_trigger(uint32_t avatar) {
     uint32_t delta = sandbox_delta();
     Sandbox *s = state(delta, 0);
 #ifdef SOLBREAKER_DLL
-    if (!s || s->thread != thread_id() || s->avatar != avatar || !s->sense_item_own || !s->token || s->temporal_end)
+    if (!s || s->thread != thread_id() || s->avatar != avatar || !s->token || s->temporal_end)
         return 0;
 #else
-    if (!s || s->thread != thread_id() || s->avatar != avatar || !s->sense_item_own || !s->token)
+    if (!s || s->thread != thread_id() || s->avatar != avatar || !s->token)
         return 0;
 #endif
+    if (!s->sense_item_own) return !!s->autocannon_active;
     uint32_t now = clock_ms(delta);
     if (!s->sense_item_last_trigger || now - s->sense_item_last_trigger >= 160) {
         s->sense_item_last_trigger = now;

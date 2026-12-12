@@ -272,6 +272,7 @@ class Weapon:
     # 1 (interval 0) is every ordinary gun.
     burst_count: int = 1
     burst_interval: float = 0.
+    heat_per_round: float = 0.
 
     def __post_init__(self):
         if (type(self.burst_count) is not int or self.burst_count < 1
@@ -287,6 +288,10 @@ class Weapon:
                 or any(isinstance(t,bool) or not isinstance(t,(int,float)) or not math.isfinite(t) or t <= 0
                        for t in times))):
             raise ValueError('Invalid pump reload times')
+        heat = self.heat_per_round
+        if (type(heat) not in (int, float) or not math.isfinite(heat) or not 0 <= heat <= 1
+                or heat and (times or self.burst or type(self.clip) is not int or self.clip < 2)):
+            raise ValueError('Invalid automatic gun definition')
 
     @property
     def pump(self):
@@ -1005,6 +1010,11 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         raise ValueError('Missing vehicle resourcesPath mapping')
     visual_asset = _asset_base(game/'Data/3d', paths, 'blitzModelPath', 'Tanks')
     collision_asset = _asset_base(game/'Data/3d/Tanks', paths, 'collisionMesh', 'CollisionMeshes')
+    from .autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
+    heat = HEAT_PER_ROUND.get(gun.tag, 0.) if nation == 'european' else 0.
+    if heat:
+        interval = ROUND_INTERVAL
+        burst_count, burst_interval = 1, 0.
     definition = VehicleDefinition(nation,nation_id,name,int(listing.findtext('id')),
         describe(hull,0),describe(chassis,ci),describe(turret,ti),describe(gun,gi),
         describe(engine,ei),describe(fuel,fi),describe(radio,ri),hp,
@@ -1022,7 +1032,7 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
             turret_rotation_dispersion=float(gun.findtext('shotDispersionFactors/turretRotation', '0')),
             damaged_gun_dispersion=float(gun.findtext('shotDispersionFactors/whileGunDamaged', '1'))),
         Weapon(int(scalar(gun,'maxAmmo')),clip,interval,scalar(gun,'reloadTime'),tuple(shells),ammunition,
-               pump_times,burst_count,burst_interval),
+               pump_times,burst_count,burst_interval,heat),
         collision_asset,visual_asset,
         VehicleConfiguration(chassis.tag,turret.tag,gun.tag,engine.tag,fuel.tag,radio.tag,
                              next(iter(local_shots)).tag),

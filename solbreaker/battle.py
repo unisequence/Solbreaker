@@ -1224,6 +1224,10 @@ def salvo_hud_message(duration_ms):
     return b'\x13' + variable8(96, b'\x03TFS1SLVO' + struct.pack('<I', max(0, int(duration_ms))) + b'\0')
 
 
+def autocannon_hud_message(indicator):
+    return b'\x13' + variable8(96, b'\x03TFS1HEAT' + struct.pack('<I', indicator) + b'\0')
+
+
 # Detailed pose followed by gun and engine properties for the same entity.
 _WORLD_MOTION_ROW = struct.Struct('<BI6fBIB2sBIBBB')
 

@@ -130,6 +130,11 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .resource_source import copied_game, is_prepared_copy
         standalone = is_prepared_copy(manifest)
         client_dll.ensure_installed(lab)
+        from .wot_pc.depot import PACKAGE_PATH
+        packages = lab/'runtime/wot-pc-cache'/PACKAGE_PATH
+        if packages.is_dir() and packages.resolve() == packages:
+            from .wot_pc.wwise_patcher import install_autocannon_wwise_audio
+            install_autocannon_wwise_audio(lab/'client', packages)
         manifest = client_dll.restore_stock_executable(lab, manifest)
         digest = manifest.get('client_exe_sha256', digest)
         if standalone:

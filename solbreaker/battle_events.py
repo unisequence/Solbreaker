@@ -598,7 +598,7 @@ _BOSS_SENSE_KINDS = frozenset((
     'boss_score', 'boss_picker', 'boss_health', 'max_health', 'boss_lives',
     'boss_role', 'boss_role_progress', 'boss_blast', 'bomber_blast', 'boss_role_effect',
     'supply_bonus', 'supply_pulse', 'sense_item', 'sense_item_notice', 'sense_respawn',
-    'consumable_state', 'salvo_hud', 'provision_effect', 'gravity_jump',
+    'consumable_state', 'salvo_hud', 'autocannon_heat', 'provision_effect', 'gravity_jump',
     'boss_vehicle_effects', 'mad_vehicle_effects', 'uprising_mark_fx',
     'sense_timed_ability_fx', 'sense_cutscene', 'gravitrap', 'gravitrap_expired', 'gravitrap_visual_change',
     'hazard_warning',
@@ -651,6 +651,8 @@ def _handle_boss_and_sense(w, ctx, event, actor, own, client_actor, d):
         # Drive the native-sprite SolSalvoArc right-of-reticle arc + charge sound in d3d11.dll.
         dur_ms = int(round(d['total'] * 1000.0)) if d['state'] == ACTIVE else 0
         result += w.salvo_hud_message(dur_ms)
+    elif kind == 'autocannon_heat' and own:
+        result += w.autocannon_hud_message(d['indicator'])
     elif kind == 'consumable_state':
         if own:
             if getattr(arena, 'battle_mode', None) != 'sense_leakage':

@@ -1,0 +1,48 @@
+"""Cadence and barrel heat for the imported Czech automatic guns."""
+from dataclasses import dataclass
+import math
+
+
+ROUND_INTERVAL = .1
+TRIGGER_LEASE = .85
+COOLING_PER_SECOND = .34
+LOCKED_COOLING_PER_SECOND = .48
+UNLOCK_HEAT = .25
+
+HEAT_PER_ROUND = {
+    '_30_mm_protiletadlovy_dvojkanon_vz_53': .078,
+    '_37_mm_automaticky_dvojkanon': .085,
+    '_50_mm_protiletadlovy_dvojkanon_ZK_500': .086,
+    '_57_mm_automaticky_dvojkanon_535S': .092,
+    '_57_mm_automaticky_dvojkanon_535T': .096,
+    '_50_mm_protiletadlovy_dvojkanon_ZK_500S': .086,
+}
+
+
+@dataclass
+class Barrel:
+    per_round: float
+    heat: float = 0.
+    locked: bool = False
+    held_until: float = 0.
+    last_round: float | None = None
+    published: int = 0
+
+    def fired(self, now):
+        self.last_round = now
+        self.heat = min(1., self.heat + self.per_round)
+        self.locked = self.heat == 1.
+
+    def cool(self, dt):
+        rate = LOCKED_COOLING_PER_SECOND if self.locked else COOLING_PER_SECOND
+        self.heat = max(0., self.heat - rate * dt)
+        if self.heat <= UNLOCK_HEAT:
+            self.locked = False
+
+    @property
+    def dispersion(self):
+        return 1. + 2. * max(0., self.heat - .45)
+
+    @property
+    def indicator(self):
+        return max(0, math.ceil(self.heat * 10 - 1e-8)) | (0x100 if self.locked else 0)

@@ -11,6 +11,7 @@ from . import big_boss, diagnostics, mad_games, proving_ground_rules, uprising
 from .ballistics import (Projectile, ReconContact, SweepCache, TrackContact, advance, body_states,
                          interpolate, missile_guidance_target)
 from .arena_commands import decode_graviton_aim, decode_uprising_target
+from .autocannon import Barrel, ROUND_INTERVAL, TRIGGER_LEASE
 from .armor import MovableArmorStateSnapshot
 from .ammunition import (advance_pump, apply_burst_shell_switch, apply_queued_shell,
                          finish_magazine_reload, magazine_reload_allowed, spend_round,
@@ -1646,6 +1647,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _configure_ammunition(self, vehicle):
         """Copy the garage loadout; live counts never alias persistent data."""
         weapon = vehicle.definition.weapon if vehicle.definition else None
+        heat = getattr(weapon, 'heat_per_round', 0.)
+        vehicle.autocannon = Barrel(heat) if heat else None
         shells = weapon.shells if weapon else ()
         default = shells[0].compact_id if shells else 513066
         capacity = weapon.ammo if weapon else 564
@@ -2282,6 +2285,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         player = self.players.get(account_id)
         timeline = getattr(self, 'time_stop', None)
+        if control.op == sandbox.OP_AUTOCANNON:
+            if (sandbox.autocannon_report(self, account_id, control) and player.attached
+                    and player.loaded and control.token == sandbox.token(self)
+                    and self.started and not self.finished_at):
+                vehicle = self.vehicles[player.vehicle_id]
+                if vehicle.alive:
+                    vehicle.autocannon.held_until = (
+                        self.simulation_time + TRIGGER_LEASE if control.arg else 0.)
+            return
         if self.sense_abilities is not None:
             if control.op in (sandbox.OP_USE_ABILITY, sandbox.OP_ITEM_TRIGGER):
                 if (player and player.attached and player.loaded and account_id not in self.autopilot_accounts
@@ -2506,6 +2518,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _clear_vehicle_motion(self, vehicle):
         entity = vehicle.entity_id
         self._sandbox_inputs.pop(vehicle.account_id, None)
+        if vehicle.autocannon is not None:
+            vehicle.autocannon.held_until = 0.
         for state in (self._sandbox_flights, self._landing_airborne_since, self._landing_skids,
                       self._track_drive_motion, self._track_drive_yaw_rates, self._track_drive_track_rates,
                       self._track_repair_hud_extra, self.fall_hp_carry):
@@ -3002,6 +3016,24 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle = self.vehicle_for(account_id)
         return self._fire_vehicle(vehicle, self.simulation_time)
 
+    def _step_autocannon(self, vehicle, now, dt):
+        barrel = vehicle.autocannon
+        if barrel is None or not vehicle.alive:
+            return
+        player = self.players.get(vehicle.account_id)
+        held = player is not None and player.attached and player.loaded and now < barrel.held_until
+        if barrel.locked or (barrel.heat and (
+                player is not None and not held or barrel.last_round is None
+                or now - barrel.last_round > .22)):
+            barrel.cool(dt)
+        if held and not (self.sense_equipment and self.sense_equipment.equipped(vehicle)):
+            self._fire_vehicle(vehicle, now)
+        if player is not None and player.attached:
+            indicator = barrel.indicator
+            if indicator != barrel.published:
+                barrel.published = indicator
+                self.emit('autocannon_heat', vehicle.entity_id, indicator=indicator)
+
     _SALVO_PREP_TIME = 2.65
     _SALVO_DELAY = 0.06
 
@@ -3047,6 +3079,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if (self.sense_lobby or not self.started or self.finished_at or not vehicle.alive or vehicle.reload_at or vehicle.ammo<=0
                 or vehicle.clip<=0 or vehicle.burst_pending):
             return
+        barrel = vehicle.autocannon
+        if barrel is not None and barrel.locked:
+            return
         if self.gun_destroyed(vehicle):
             # Native 0x182c050 refuses a destroyed gun; never trust the client.
             self.emit('fire_rejected',vehicle.entity_id,reason='gun_destroyed',at=now)
@@ -3072,6 +3107,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             shell = dataclasses.replace(shell, damage=shell.damage * big_boss.SHELL_DAMAGE)
         salvo_pair = bool(salvo and vehicle.clip >= 2 and vehicle.ammo >= 2)
         origin,velocity,fired_shell = self._launch(vehicle,shell,now,keep_aim=salvo_pair)
+        if barrel is not None:
+            barrel.fired(now)
         weapon = vehicle.definition.weapon if vehicle.definition else None
         following = (min(weapon.burst_count-1,vehicle.clip,vehicle.ammo)
                      if vehicle.burst_gun else 0)
@@ -3097,7 +3134,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.reload_total = delay
             # Server-initiated salvo has no local LMB prediction; use DUPLET_SHOOTING
             # so the client plays full recoil, muzzle flash, and firing audio on shot 1.
-            first_count = uprising.DUPLET_SHOOTING if salvo else (following + 1)
+            first_count = uprising.DUPLET_SHOOTING if salvo or barrel is not None else (following + 1)
             self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect,
                             first_count)
             self.emit('ammo',vehicle.entity_id)
@@ -3106,7 +3143,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if vehicle.pump_times:
             self._fire_pump(vehicle,weapon,now,fired_shell,origin,velocity,shot_effect)
             return
-        self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect)
+        self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect,
+                        uprising.DUPLET_SHOOTING if barrel is not None else 1)
         self._after_magazine_shot(vehicle, now)
 
     def _after_magazine_shot(self, vehicle, now, switched=0):
@@ -3125,10 +3163,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         """Fire only when the server collision query actually sees the target."""
         controller = ai or self.training_bots.get(bot.entity_id)
         equipped = self.sense_equipment and self.sense_equipment.equipped(bot)
+        barrel = bot.autocannon
         if (controller is None or self.finished_at or not self.started
                 or not bot.alive or target is None or not target.alive or mad_games.concealed(target, bot.team)
-                or self.world is None or not equipped and (bot.reload_at or bot.ammo <= 0)
-                or not controller.shot_check_due(now)):
+                or self.world is None or not equipped and (
+                    bot.reload_at or bot.ammo <= 0 or barrel is not None and barrel.locked)
+                or not controller.shot_check_due(now, ROUND_INTERVAL if barrel is not None else None)):
             return
         if bot.mad_cloaked and bot.flags & TrainingBot.REVERSE:
             return
@@ -4032,6 +4072,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._recon_point_probe['points'].pop(account_id, None)
             self._recon_point_probe['next'].pop(account_id, None)
         vehicle = self.vehicle_for(account_id)
+        if vehicle.autocannon is not None:
+            vehicle.autocannon.held_until = 0.
         if self.sense_abilities is not None:
             at = self.simulation_time if now is None else now
             self.sense_media.stop_owner(self, vehicle.entity_id)
@@ -5462,8 +5504,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def shot_dispersion(self, vehicle, now):
         shot_age = None if vehicle.last_shot_at is None else now - vehicle.last_shot_at
         gun_state = self.guns.get(vehicle.entity_id)
+        barrel = vehicle.autocannon
         return dispersion_tangent(getattr(vehicle.definition, 'aiming', None), shot_age=shot_age,
-                                  factor=vehicle.effective_dispersion_factor,
+                                  factor=vehicle.effective_dispersion_factor * (barrel.dispersion if barrel else 1.),
                                   aim_factor=vehicle.effective_aiming_time_factor,
                                   movement_factor=vehicle.gun.movement_dispersion,
                                   gun_damaged=gun_state is not None and gun_state.damaged)
@@ -5528,7 +5571,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if vehicle.clip and vehicle.alive and not self.finished_at:
                     self.emit('reload',vehicle.entity_id,delay=0.,total=vehicle.reload_total)
                 self._emit_pump(vehicle,now)
-            elif vehicle.reload_at and now>=vehicle.reload_at and not vehicle.burst_pending:
+            elif vehicle.reload_at and now + 1e-9 >= vehicle.reload_at and not vehicle.burst_pending:
                 switched = finish_magazine_reload(vehicle)
                 if switched:
                     self.emit('shell_selected',vehicle.entity_id,shell=switched)
@@ -5883,6 +5926,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 departed = next((p for p in self.players.values() if not p.attached
                     and p.team!=winner and self.vehicles[p.vehicle_id].alive),None)
                 self.finish(winner,departed.departure_reason if departed else 'elimination',now)
+            if not self.finished_at:
+                for vehicle in self.vehicles.values():
+                    if vehicle.autocannon is not None and vehicle.entity_id != phased:
+                        self._step_autocannon(vehicle, now, dt)
             # Fire after projectile integration. A newly spawned shell must not
             # be advanced over the already completed fixed-step interval.
             for eid, target in bot_targets.items():

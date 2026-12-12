@@ -1,12 +1,13 @@
 """Czechoslovak light tanks imported from locally installed WoT PC packages."""
 from pathlib import Path
 
+from ...autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
 from ..pipeline import ShellOverride, StockSpec
 from ..tracked import TrackedSpec, install_tracked_vehicle
+from ..wwise_patcher import install_autocannon_wwise_audio
 
-# Blitz models an autocannon as burst groups inside a conventional magazine.
-# Keep the groups short enough for its fixed simulation step and native HUD.
 _AUTOCANNON = dict(gun_template='_57mm_pvkan_m_43', gun_effects='wpn_shot_auto')
+_AUTOCANNON_RPM = round(60 / ROUND_INTERVAL)
 _COMMON = dict(
     nation='european', nation_dir='European', wot_nation='czech', wot_xml_nation='czech',
     vehicle_class='lightTank', engine_template='Skoda_V16_diesel_660',
@@ -54,7 +55,7 @@ CZECH_LT_BRANCH_SPECS = {
     'Cz24_Vz_64_Blesk': TrackedSpec(
         **_COMMON, **_AUTOCANNON, tag='Cz24_Vz_64_Blesk', user_name='Vz. 64 Blesk', tier=8,
         vehicle_id=231, chassis_id=2032, turret_id=2032, gun_id=2032,
-        gun_tag='_37_mm_automaticky_dvojkanon', clip=(32, 120), burst=(4, 600), max_ammo=160,
+        gun_tag='_37_mm_automaticky_dvojkanon', clip=(32, _AUTOCANNON_RPM), max_ammo=160,
         custom_shells=_shells('_37_mm_automaticky_dvojkanon', 506, 37,
                               (20, 163, 152), (16, 217, 195), (32, 37, 37)),
         speed_fwd=60, speed_bwd=23, hull_hp=1120, turret_hp=280, armor_mm=20,
@@ -70,7 +71,7 @@ CZECH_LT_BRANCH_SPECS = {
             gun_template='_57mm_pvkan_m_43', gun_prim='Gun_03',
             gun_reload_s=16., gun_aim_s=2.5, gun_disp=.43, gun_xp=20100,
             turret_id=2033, turret_hp_stock=230, turret_vision_stock=230, turret_xp=16500,
-            gun_clip=(36, 120), gun_burst=(4, 600), gun_max_ammo=180,
+            gun_clip=(36, _AUTOCANNON_RPM), gun_max_ammo=180,
             custom_shells=_shells('_30_mm_protiletadlovy_dvojkanon_vz_53', 509, 30,
                                   (16, 151, 136), (13, 199, 176), (26, 30, 30)),
         ),
@@ -80,7 +81,7 @@ CZECH_LT_BRANCH_SPECS = {
     'Cz28_LPT_67_Selma': TrackedSpec(
         **_COMMON, **_AUTOCANNON, tag='Cz28_LPT_67_Selma', user_name='LPT-67 Šelma', tier=9,
         vehicle_id=232, chassis_id=2034, turret_id=2034, gun_id=2034,
-        gun_tag='_57_mm_automaticky_dvojkanon_535S', clip=(30, 120), burst=(5, 600), max_ammo=150,
+        gun_tag='_57_mm_automaticky_dvojkanon_535S', clip=(30, _AUTOCANNON_RPM), max_ammo=150,
         custom_shells=_shells('_57_mm_automaticky_dvojkanon_535S', 512, 57,
                               (27, 186, 172), (22, 239, 218), (44, 50, 50)),
         speed_fwd=65, speed_bwd=25, hull_hp=1320, turret_hp=330, armor_mm=30,
@@ -96,7 +97,7 @@ CZECH_LT_BRANCH_SPECS = {
             gun_template='_57mm_pvkan_m_43', gun_prim='Gun_05',
             gun_reload_s=17., gun_aim_s=2.2, gun_disp=.42, gun_xp=39000,
             turret_id=2035, turret_hp_stock=280, turret_vision_stock=235, turret_xp=20100,
-            gun_clip=(32, 120), gun_burst=(4, 600), gun_max_ammo=160,
+            gun_clip=(32, _AUTOCANNON_RPM), gun_max_ammo=160,
             custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500', 515, 50,
                                   (23, 173, 162), (19, 222, 198), (36, 50, 50)),
         ),
@@ -106,7 +107,7 @@ CZECH_LT_BRANCH_SPECS = {
     'Cz34_Vz_71_Tesak': TrackedSpec(
         **_COMMON, **_AUTOCANNON, tag='Cz34_Vz_71_Tesak', user_name='Vz. 71 Tesák', tier=10,
         vehicle_id=233, chassis_id=2036, turret_id=2036, gun_id=2036,
-        gun_tag='_57_mm_automaticky_dvojkanon_535T', clip=(30, 100), burst=(6, 600), max_ammo=150,
+        gun_tag='_57_mm_automaticky_dvojkanon_535T', clip=(30, _AUTOCANNON_RPM), max_ammo=150,
         custom_shells=_shells('_57_mm_automaticky_dvojkanon_535T', 518, 57,
                               (32, 192, 178), (26, 247, 232), (50, 50, 50)),
         speed_fwd=65, speed_bwd=27, hull_hp=1520, turret_hp=380, armor_mm=30,
@@ -114,15 +115,15 @@ CZECH_LT_BRANCH_SPECS = {
         tree_row=11, tex_stem='Vz_71_Tesak',
         default_engine='UTD_20_71TD', default_engine_id=2036, default_engine_power=700,
         rotation_speed=56, turret_rotation_speed=60,
-        description='Czechoslovak light tank with a six-shot burst.',
-        description_ru='Чехословацкий лёгкий танк с очередью из шести выстрелов.',
+        description='Czechoslovak light tank with a 57 mm autocannon.',
+        description_ru='Чехословацкий лёгкий танк с 57-мм автоматической пушкой.',
     ),
 }
 
 SQUALL = TrackedSpec(
     **_COMMON, **_AUTOCANNON, tag='Cz33_Vz_68_Squall', user_name='Vz. 68 Squall', tier=8,
     vehicle_id=234, chassis_id=2037, turret_id=2037, gun_id=2037,
-    gun_tag='_50_mm_protiletadlovy_dvojkanon_ZK_500S', clip=(35, 120), burst=(5, 600), max_ammo=175,
+    gun_tag='_50_mm_protiletadlovy_dvojkanon_ZK_500S', clip=(35, _AUTOCANNON_RPM), max_ammo=175,
     custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500S', 521, 50,
                           (20, 182, 168), (16, 236, 215), (32, 50, 50)),
     speed_fwd=55, speed_bwd=21, hull_hp=880, turret_hp=220, armor_mm=30,
@@ -140,6 +141,9 @@ def install_czech_lt_branch(
     tanks: list[str] | None = None, render_icons: bool = True,
 ) -> list[dict]:
     specs = {**CZECH_LT_BRANCH_SPECS, SQUALL.tag: SQUALL}
-    selected = [specs[tag] for tag in tanks] if tanks is not None else CZECH_LT_BRANCH_SPECS.values()
-    return [install_tracked_vehicle(packages_dir, client_dir, spec, render_icons=render_icons)
-            for spec in selected]
+    selected = [specs[tag] for tag in tanks] if tanks is not None else list(CZECH_LT_BRANCH_SPECS.values())
+    installed = [install_tracked_vehicle(packages_dir, client_dir, spec, render_icons=render_icons)
+                 for spec in selected]
+    if any(spec.gun_tag in HEAT_PER_ROUND for spec in selected):
+        install_autocannon_wwise_audio(client_dir, packages_dir)
+    return installed

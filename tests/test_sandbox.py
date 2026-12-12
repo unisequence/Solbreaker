@@ -1779,6 +1779,7 @@ class SandboxTests(TestCase):
             sandbox.Control(10, 19, sandbox.OP_TOGGLE_MAP_BORDER, 0, 0, 0., 0., 0.),
             sandbox.Control(10, 20, sandbox.OP_TANK_STATS, 0, (1 << 8) | 50, 0., 0., 0.),
             sandbox.Control(10, 21, sandbox.OP_PRACTICE_MENU, 0, sandbox.MENU_HEAL, 0., 0., 0.),
+            sandbox.Control(10, 22, sandbox.OP_AUTOCANNON, 0, 1, 0., 0., 0.),
         )
         covered_ops = set()
         for expected in cases:

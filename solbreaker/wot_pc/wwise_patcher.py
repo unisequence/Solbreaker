@@ -640,3 +640,115 @@ def install_double_barrel_wwise_audio(client_dir: Path, packages_dir: Path, *, f
     tmp.replace(reload_bnk)
     _register_events_in_soundbanks_info(info_json, additions)
     return True
+
+
+# The 72 ms mono transients from the 20–49 mm and 50–75 mm firing
+# graphs in fast_guns. Avoid transplanting PC loops, actions and buses.
+_FAST_GUN_MEDIA = {
+    'light': (1059454417, 393845278, 382474643),
+    'medium': (220526827, 837726150, 619937357),
+}
+
+
+def _fast_gun_wems(packages_dir):
+    wanted = {media for group in _FAST_GUN_MEDIA.values() for media in group}
+    media = {}
+    for package in sorted(Path(packages_dir).glob('audioww*.pkg')):
+        with zipfile.ZipFile(package) as archive:
+            for name in ('audioww/fast_guns.pck', 'audioww/fast_guns.bnk'):
+                if name not in archive.namelist():
+                    continue
+                raw = archive.read(name)
+                if name.endswith('.pck'):
+                    lookup = parse_akpk_sounds(raw)
+                else:
+                    chunks = dict(parse_bnk_chunks(raw))
+                    lookup = {id_: (offset, size) for id_, offset, size in _parse_didx(chunks[b'DIDX'])}
+                    raw = chunks[b'DATA']
+                for id_ in (wanted - media.keys()) & lookup.keys():
+                    offset, size = lookup[id_]
+                    sample = raw[offset:offset + size]
+                    if (len(sample) == size and size >= 36 and sample[:4] == b'RIFF'
+                            and sample[8:16] == b'WAVEfmt '
+                            and struct.unpack_from('<HHI', sample, 20) == (0x8311, 1, 48000)):
+                        media[id_] = sample
+    return {group: [media[id_] for id_ in ids if id_ in media]
+            for group, ids in _FAST_GUN_MEDIA.items()}
+
+
+def install_autocannon_wwise_audio(client_dir: Path, packages_dir: Path) -> bool:
+    """Use local fast_guns media with Blitz weapon events and spatial routing."""
+    from copy import deepcopy
+    from xml.etree import ElementTree as ET
+    from .. import dvpl
+    from ..autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
+    from ..connection import atomic_write
+    from .blitz_xml import _materialize_dir
+
+    data = Path(client_dir)/'Data'
+    base = data/'XML/item_defs/vehicles'
+    guns_path = base/'european/components/guns.xml.dvpl'
+    effects_path = base/'common/gun_effects.xml.dvpl'
+    bank = data/'WwiseSound/weapon.bnk.dvpl'
+    info_path = bank.with_name('SoundbanksInfo.json.dvpl')
+    if not all(path.is_file() for path in (guns_path, effects_path, bank, info_path)):
+        return False
+    additions = [
+        ('weapon', f'play_wpn_auto_{view}', f'play_sol_auto_{group}_{view}')
+        for group in _FAST_GUN_MEDIA for view in ('1p', '3p')
+    ]
+    if not all(bank_has_event(bank, event) for _, _, event in additions):
+        samples = _fast_gun_wems(packages_dir)
+        if not all(samples.values()):
+            return False
+        raw = dvpl.read(bank)
+        for group in _FAST_GUN_MEDIA:
+            for view in ('1p', '3p'):
+                raw = clone_event_with_wems(raw, f'play_wpn_auto_{view}', f'play_sol_auto_{group}_{view}',
+                                            samples[group], plugin_id=0x20001, volume_db=-4.)
+        _materialize_dir(bank.parent)
+        atomic_write(bank, dvpl.encode(raw), replace_symlink=True)
+    _materialize_dir(info_path.parent)
+    _register_events_in_soundbanks_info(info_path, additions)
+
+    effects = ET.fromstring(dvpl.read(effects_path))
+    stock = effects.find('wpn_shot_auto')
+    if stock is None:
+        return False
+    effects_changed = False
+    for group in _FAST_GUN_MEDIA:
+        name = f'wpn_shot_sol_auto_{group}'
+        if effects.find(name) is not None:
+            continue
+        effect = deepcopy(stock)
+        effect.tag = name
+        effect.find('blitz/soundPC').text = f'play_sol_auto_{group}_1p'
+        effect.find('blitz/soundNPC').text = f'play_sol_auto_{group}_3p'
+        effects.append(effect)
+        effects_changed = True
+    if effects_changed:
+        _materialize_dir(effects_path.parent)
+        atomic_write(effects_path, dvpl.encode(ET.tostring(effects)), replace_symlink=True)
+
+    guns = ET.fromstring(dvpl.read(guns_path))
+    changed = False
+    for tag in HEAT_PER_ROUND:
+        gun = guns.find(f'shared/{tag}')
+        if gun is None:
+            continue
+        group = 'light' if tag.startswith(('_30_mm', '_37_mm')) else 'medium'
+        effect = gun.find('effects')
+        target = f'wpn_shot_sol_auto_{group}'
+        rate = gun.find('clip/rate')
+        rounds_per_minute = str(round(60 / ROUND_INTERVAL))
+        burst = gun.find('burst')
+        if effect.text != target or rate.text != rounds_per_minute or burst is not None:
+            effect.text = target
+            rate.text = rounds_per_minute
+            if burst is not None:
+                gun.remove(burst)
+            changed = True
+    if changed:
+        _materialize_dir(guns_path.parent)
+        atomic_write(guns_path, dvpl.encode(ET.tostring(guns)), replace_symlink=True)
+    return True

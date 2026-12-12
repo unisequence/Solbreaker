@@ -43,6 +43,12 @@ def battle_framebuffer(source):
     document = yaml.safe_load(dvpl.decode(source))
     root, = document['Prototypes']
     names = {node.get('name') for node in root['children']}
+    heat_hud = _autocannon_hud()
+    old_heat = next((node for node in root['children'] if node.get('name') == heat_hud['name']), None)
+    if old_heat != heat_hud:
+        if old_heat is not None:
+            root['children'].remove(old_heat)
+        root['children'].insert(-1, heat_hud)
     vote_hud = _lobby_vote_hud()
     old_vote = next((node for node in root['children'] if node.get('name') == 'SolSenseVote'), None)
     if old_vote != vote_hud:
@@ -76,7 +82,7 @@ def battle_framebuffer(source):
             artwork_current = artwork['sprite'] == '~res:/SolbreakerSupply/role'
             if (artwork_current and badge_current and bonus_current and salvo_current
                     and old_passives == passive_hud
-                    and old_vote == vote_hud and old_draw == draw_hud
+                    and old_vote == vote_hud and old_draw == draw_hud and old_heat == heat_hud
                     and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam', 'SolSalvoArc'} <= names):
                 return source
             artwork['sprite'] = '~res:/SolbreakerSupply/role'
@@ -125,6 +131,28 @@ def battle_framebuffer(source):
     scene, = (node for node in _walk(root) if node.get('class') == 'UI3DView' and node.get('name') == 'Scene')
     scene['components'].setdefault('SceneComponent', {})['drawToFramebuffer'] = True
     return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
+
+
+def _autocannon_hud():
+    def tile(name, x, y, width, height, color, *, visible=True):
+        return {
+            'class': 'UIControl', 'name': name, 'input': False, 'visible': visible,
+            'position': [float(x), float(y)], 'size': [float(width), float(height)],
+            'components': {'Background': {'drawType': 'DRAW_FILL', 'color': color}},
+        }
+
+    return {
+        'class': 'UIControl', 'name': 'SolAutocannonHeat', 'input': False, 'visible': False,
+        'size': [64., 13.],
+        'components': {'Anchor': {'hCenterAnchorEnabled': True, 'hCenterAnchor': 102.,
+                                  'vCenterAnchorEnabled': True, 'vCenterAnchor': 42.}},
+        'children': [
+            tile('Background', 0, 0, 64, 13, [.06, .07, .08, .74]),
+            *(tile(f'Heat{i}', 3 + 6 * i, 3, 4, 7, [1., .54, .12, 1.], visible=False)
+              for i in range(10)),
+            tile('Locked', 0, 11, 64, 2, [1., .16, .08, 1.], visible=False),
+        ],
+    }
 
 
 def _salvo_arc_hud():

@@ -338,6 +338,7 @@ solbreaker/assets/time-stop-clock.packed.webp
 solbreaker/assets/time-stop-enter.wav
 solbreaker/assets/time-stop-merge.wav
 solbreaker/auth.py
+solbreaker/autocannon.py
 solbreaker/ballistics.py
 solbreaker/base.py
 solbreaker/base_capture.py
@@ -636,6 +637,7 @@ start-server.ps1
 start-server.sh
 tests/__init__.py
 tests/test_account_sync.py
+tests/test_autocannon.py
 tests/test_ammo_migration.py
 tests/test_ammo_resupply.py
 tests/test_arena_input_queue.py

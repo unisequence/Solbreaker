@@ -107,6 +107,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define SBX2_OP_TOGGLE_MAP_BORDER  17u
 #define SBX2_OP_TANK_STATS         18u
 #define SBX2_OP_PRACTICE_MENU      19u
+#define SBX2_OP_AUTOCANNON         20u
 /* The pinned keyboard registry uses 0 through 0x32 for stock actions. */
 #define FIRST_SANDBOX_ACTION 0x33u
 #define SANDBOX_ACTION_COUNT 15u
@@ -333,6 +334,8 @@ typedef struct {
     void *salvo_arc;
     void *salvo_steps[55];
     uint32_t salvo_start, salvo_duration, salvo_lit, salvo_playing, salvo_fx_playing, salvo_fx_fired;
+    void *autocannon_hud, *autocannon_lock, *autocannon_bars[10];
+    uint32_t autocannon_active, autocannon_status, autocannon_held, autocannon_report;
     uint8_t stats[TANK_STAT_COUNT];
     TargetPicker picker;
     SetupEditor setup;
@@ -809,6 +812,8 @@ static void reset(uint32_t delta, Sandbox *s) {
     sense_vfx_clear(delta, s);
     sense_attachment_clear(delta, s);
     s->sense_item_own = s->sense_item_last_trigger = 0;
+    s->autocannon_active = s->autocannon_status = s->autocannon_held = s->autocannon_report = 0;
+    boss_visible(s->autocannon_hud, 0, delta);
     temporal_audio_gain(delta, s, 100u);
     s->temporal_release_gain = 0;
     clear_view(s);
@@ -1507,6 +1512,15 @@ static void supplier_pulse_message(uint32_t delta, const uint32_t *first, const 
     }
 }
 
+static void autocannon_hud(uint32_t delta, Sandbox *s) {
+    if (!s->autocannon_hud) return;
+    unsigned level = s->autocannon_status & 0x0fu;
+    boss_visible(s->autocannon_hud, s->autocannon_active, delta);
+    for (unsigned i = 0; i < 10u; ++i)
+        boss_visible(s->autocannon_bars[i], i < level, delta);
+    boss_visible(s->autocannon_lock, !!(s->autocannon_status & 0x100u), delta);
+}
+
 __attribute__((section(".late_sandbox"), noinline))
 int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     const uint32_t *second, const uint32_t *second_end) {
@@ -1577,6 +1591,18 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                 for (unsigned i = 0; i < 55u; ++i)
                     if (s->salvo_steps[i]) boss_visible(s->salvo_steps[i], 0, delta);
             }
+        }
+        return 1;
+    }
+    if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x54414548u
+            && second == second_end) {
+        Sandbox *s = state(delta, 0);
+        uint32_t status = first[2];
+        if (s && s->token && s->thread == thread_id()
+                && !(status & ~0x10fu) && (status & 0x0fu) <= 10u) {
+            s->autocannon_active = 1u;
+            s->autocannon_status = status;
+            autocannon_hud(delta, s);
         }
         return 1;
     }
@@ -1851,8 +1877,14 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
             if (s->token != first[2]) {
                 s->ground_marker_rotator = 0;
                 s->ground_camera = 0;
+                s->autocannon_held = s->autocannon_report = 0;
             }
             s->token = first[2];
+            // A gun report follows the arena advertisement for automatic guns.
+            if (s->autocannon_active) {
+                s->autocannon_active = 0;
+                autocannon_hud(delta, s);
+            }
             s->temporal_enabled = !!(capabilities & TIME_STOP);
             s->ground_marker_enabled = !!(capabilities & SMOOTH_GROUND_MARKER);
             s->allowed_keys = (capabilities & 15) | ((capabilities & 16) ? JUMP_KEY : 0)
@@ -1913,6 +1945,8 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         s->salvo_arc = 0;
         __builtin_memset(s->salvo_steps, 0, sizeof(s->salvo_steps));
         s->salvo_start = s->salvo_duration = s->salvo_lit = s->salvo_playing = s->salvo_fx_playing = s->salvo_fx_fired = 0;
+        s->autocannon_hud = s->autocannon_lock = 0;
+        __builtin_memset(s->autocannon_bars, 0, sizeof(s->autocannon_bars));
         s->temporal_panel = s->temporal_label = 0;
         s->recovery_panel = s->recovery_label = 0;
         __builtin_memset(s->recovery_rings, 0, sizeof(s->recovery_rings));
@@ -1960,10 +1994,20 @@ static void resume_sense_aim(uint32_t delta, Sandbox *s, uint32_t now) {
     }
 }
 
+static void report_autocannon(uint32_t delta, Sandbox *s, uint32_t now, uint32_t held) {
+    if (s->token && s->autocannon_active
+            && (held != s->autocannon_held || (held && now - s->autocannon_report >= 72u))
+            && send_control_op(delta, s, SBX2_OP_AUTOCANNON, 0, (Vector){0, 0, 0}, held)) {
+        s->autocannon_held = held;
+        s->autocannon_report = now;
+    }
+}
+
 static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     resume_sense_aim(delta, s, now);
     range_ability_hud(delta, s, now);
     if (!foreground(delta, s) || !s->key_state || !battle_input_active(delta)) {
+        report_autocannon(delta, s, now, 0);
         s->previous_keys = SANDBOX_KEYS | JUMP_KEY | ABILITY_KEYS;
         s->pending_actions = 0;
         s->pending_abilities = 0;
@@ -1979,6 +2023,7 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     }
     typedef int16_t (STDCALL *Key)(int);
     Key key = (Key)s->key_state;
+    report_autocannon(delta, s, now, !s->sense_item_own && !s->temporal_end && key(1) < 0);
     uint32_t temporal_pressed = s->temporal_enabled && key(0x77) < 0; /* F8 */
     if (temporal_pressed && !s->temporal_key) {
         s->temporal_key = 1;
@@ -4343,6 +4388,14 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
     }
     s->aim_time_label = find_control(root, "SolAimTime", delta);
     s->aim_tenths = 0;
+    s->autocannon_hud = find_control(root, "SolAutocannonHeat", delta);
+    s->autocannon_lock = s->autocannon_hud ? find_control(s->autocannon_hud, "Locked", delta) : 0;
+    for (unsigned i = 0; i < 10u; ++i) {
+        char name[] = "Heat0";
+        name[4] += i;
+        s->autocannon_bars[i] = s->autocannon_hud ? find_control(s->autocannon_hud, name, delta) : 0;
+    }
+    autocannon_hud(delta, s);
     s->salvo_arc = find_control(root, "SolSalvoArc", delta);
     s->salvo_duration = s->salvo_lit = 0;
     if (s->salvo_arc) {

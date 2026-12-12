@@ -256,11 +256,11 @@ class TrainingBot:
             self.check_at = self.check_position = self.check_yaw = None
         return flags
 
-    def shot_check_due(self, now):
+    def shot_check_due(self, now, interval=None):
         """Limit expensive collision queries; this does not bypass gun reload."""
-        if now < self.next_shot_check:
+        if now + 1e-9 < self.next_shot_check:
             return False
-        self.next_shot_check = now + self.SHOT_CHECK_SECONDS
+        self.next_shot_check = now + (self.SHOT_CHECK_SECONDS if interval is None else interval)
         return True
 
     def observe_firing_lane(self, target, blocked, now):

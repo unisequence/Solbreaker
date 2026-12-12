@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from .sandbox import STAT_ACCURACY, STAT_AIM, STAT_HULL, stat_bonus
 from .battle_rewards import BattleReward, calculate_rewards
 from .aiming import GunAim
+from .autocannon import Barrel
 from .collision import Pose
 from .vehicle_data import VehicleDefinition
 from .consumables import ConsumableState
@@ -64,6 +65,7 @@ class Vehicle:
     salvo_lock_pending: bool = False  # Extra reload lock applied after twin-barrel salvo.
     salvo_burst_pending: bool = False  # Second shell of twin-barrel salvo uses unpredicted shot FX.
     salvo_direction: tuple[float, float, float] | None = None  # Shot-1 direction anchoring salvo shot 2.
+    autocannon: Barrel | None = None
     speed: float = 0.
     engine_mode: tuple[int, int] = (1, 0)
     flags: int = 0
