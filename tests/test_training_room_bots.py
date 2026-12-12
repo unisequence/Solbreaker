@@ -172,6 +172,20 @@ class TrainingRoomBotsTests(unittest.TestCase):
         self.assertEqual(room.active_bot_counts, (14, 15))
         self.assertEqual(1 + sum(room.active_bot_counts), 30)
 
+    def test_large_battle_can_trim_bots_from_the_smaller_team(self):
+        manager = self.endpoint.rooms
+        room = manager.create(1, bot_counts=(0, 7), battle_settings=RoomBattleSettings(large_teams=True))
+        for account in range(2, 30):
+            self.endpoint.clients[account] = SimpleNamespace(account_id=account, account_created=True,
+                                                             phase='account', arena_id=None)
+            manager.join(account, room.id, 1 if account < 29 else 2)
+        for account in room.members:
+            manager.ready(account, True)
+
+        manager.start(1)
+
+        self.assertEqual(self.endpoint.start_shared.call_args.kwargs['bot_counts'], (0, 1))
+
     def test_small_5v5_map_rejects_large_team_toggle(self):
         self.endpoint.map_catalog[60] = 'rudniki_01'
         with self.assertRaisesRegex(ValueError, 'unavailable on 5×5 maps'):

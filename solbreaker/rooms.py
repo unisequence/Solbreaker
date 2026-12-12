@@ -70,13 +70,10 @@ class Room:
             counts = [max(0, min(count, available))
                       for count, available in zip(self.bot_counts, free)]
         overflow = max(0, sum(humans) + sum(counts) - self.battle_capacity)
-        while overflow:
-            side = max(range(len(TEAMS)),
+        for _ in range(min(overflow, sum(counts))):
+            side = max((index for index, count in enumerate(counts) if count),
                        key=lambda index: (humans[index] + counts[index], counts[index], index))
-            if not counts[side]:
-                break
             counts[side] -= 1
-            overflow -= 1
         return tuple(counts)
 
 
