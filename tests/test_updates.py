@@ -101,6 +101,25 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.stage.exists())
         self.assertEqual((self.root/'pyproject.toml').read_bytes(), b'old')
 
+    def test_incomplete_download_never_occupies_the_update_stage(self):
+        files = {**self.next, 'pyproject.toml': b'[project]\nversion="0.1.1"\n'}
+        archive = self.root/'release.zip'
+        zip_package(archive, files)
+        data = archive.read_bytes()
+        candidate = updates.Release('0.1.1', 'https://example.test', len(data), hashlib.sha256(data).hexdigest())
+
+        def finish_download(release, destination, *, progress):
+            destination.write_bytes(data)
+            self.assertFalse(self.stage.exists())
+
+        with patch.object(updates, 'check_release', return_value=candidate), \
+                patch.object(updates, 'build_native'), \
+                patch.object(updates, 'download', side_effect=finish_download):
+            updates.prepare(self.root, '0.1.0', 'source')
+
+        self.assertTrue((self.stage/'apply.py').is_file())
+        self.assertTrue((self.stage/'payload/solbreaker/__init__.py').is_file())
+
     def test_reports_download_and_verified_extraction_in_bytes(self):
         files = {**self.next, 'pyproject.toml': b'[project]\nversion="0.1.1"\n'}
         archive = self.root/'release.zip'

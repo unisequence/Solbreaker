@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import tomllib
 from urllib.request import Request, urlopen
@@ -254,10 +255,13 @@ def prepare(root, current, kind, *, channel=None, progress=None):
     if release is None:
         return None
     stage = root/STAGING
-    stage.mkdir(mode=0o700)
-    try:
-        archive = stage/'download.zip'
-        payload = stage/'payload'
+    if os.path.lexists(stage):
+        raise FileExistsError(f'Update already staged: {stage}')
+    from .resource_copy import activate_no_replace
+    with TemporaryDirectory(prefix='.sb-update-', dir=root) as temporary:
+        incoming = Path(temporary)
+        archive = incoming/'download.zip'
+        payload = incoming/'payload'
         download(release, archive, progress=progress)
         files = unpack(archive, payload, kind, progress=progress)
         archive.unlink()
@@ -268,10 +272,10 @@ def prepare(root, current, kind, *, channel=None, progress=None):
             raise ValueError('Package version differs from the GitHub release tag')
         if kind == 'source':
             build_native(root, payload, files, progress=progress)
-        shutil.copyfile(__file__, stage/'apply.py')
-    except BaseException:
-        shutil.rmtree(stage)
-        raise
+        shutil.copyfile(__file__, incoming/'apply.py')
+        # A forced exit during download or extraction must leave the fixed
+        # launcher staging path free for the next attempt.
+        activate_no_replace(incoming, stage)
     return release
 
 
