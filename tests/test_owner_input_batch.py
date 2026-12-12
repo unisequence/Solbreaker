@@ -1,13 +1,15 @@
 """Exercise the local batch transport with an actual spawned socket owner."""
 import asyncio
 import os
+import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from solbreaker.arena_owner import (AddressedPayload, AsyncArenaOwner, Command,
                                   CommandRejected, HandlerOutput, OwnerError)
 from solbreaker.arena_owner_registry import ArenaRoute
+from solbreaker.arena_owner_service import ArenaOwnerService, OwnerBattle
 from solbreaker.arena_owner_transport import ArenaOwnerTransport
 
 
@@ -32,6 +34,60 @@ class EventHandler(Handler):
         output = super().apply(command)
         events = (AddressedPayload(command.account_id, output.state),)
         return HandlerOutput(output.arena_id, output.state, events)
+
+
+class OwnerStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_create_waits_for_the_worker_to_close(self):
+        begun = asyncio.Event()
+        release = threading.Event()
+        owner = Mock()
+        loop = asyncio.get_running_loop()
+
+        def start_owner(*args, **kwargs):
+            loop.call_soon_threadsafe(begun.set)
+            release.wait(5)
+            return owner
+
+        with patch('solbreaker.arena_owner.ArenaOwner', side_effect=start_owner):
+            starting = asyncio.create_task(AsyncArenaOwner.create(Handler))
+            try:
+                await asyncio.wait_for(begun.wait(), timeout=2)
+                starting.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(starting.done())
+            finally:
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await starting
+            owner.close.assert_called_once_with()
+
+    async def test_service_shutdown_waits_for_loading_job_cleanup(self):
+        service = ArenaOwnerService(SimpleNamespace())
+        load_entered = asyncio.Event()
+        load_cancelled = asyncio.Event()
+        release = asyncio.Event()
+
+        async def load():
+            load_entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                load_cancelled.set()
+                await release.wait()
+
+        arena = SimpleNamespace(result_id='loading')
+        job = OwnerBattle(arena, (), None, 0)
+        job.task = asyncio.create_task(load())
+        service.jobs[arena.result_id] = job
+        await load_entered.wait()
+        shutting_down = asyncio.create_task(service.close())
+        try:
+            await asyncio.wait_for(load_cancelled.wait(), timeout=2)
+            completed, _ = await asyncio.wait((shutting_down,), timeout=.05)
+            self.assertFalse(completed)
+        finally:
+            release.set()
+            await asyncio.gather(job.task, shutting_down, return_exceptions=True)
 
 
 class OwnerBatchTests(unittest.IsolatedAsyncioTestCase):

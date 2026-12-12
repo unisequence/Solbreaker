@@ -12,6 +12,7 @@ import multiprocessing as mp
 import pickle
 import queue
 import struct
+from threading import Event
 import time
 from typing import Callable, Literal, Protocol
 
@@ -301,7 +302,8 @@ def _worker(factory: Callable[[], ArenaHandler], incoming, outgoing) -> None:
 class ArenaOwner:
     """Synchronous isolated owner; methods must be called from one thread only."""
     def __init__(self, factory: Callable[[], ArenaHandler], *, queue_size: int = 4,
-                 timeout: float = 5.0, startup_timeout: float | None = None, ipc: str | None = None):
+                 timeout: float = 5.0, startup_timeout: float | None = None, ipc: str | None = None,
+                 startup_cancelled: Event | None = None):
         if type(queue_size) is not int or not 1 <= queue_size <= 64 or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('invalid owner limits')
         if startup_timeout is not None and (not math.isfinite(startup_timeout) or startup_timeout <= 0):
@@ -330,7 +332,7 @@ class ArenaOwner:
                 q.close()
             raise
         try:
-            reply = self._receive(timeout=startup_timeout)
+            reply = self._receive(timeout=startup_timeout, cancelled=startup_cancelled)
             if reply == ('ready',):
                 self.startup_metrics = {}
             elif type(reply) is tuple and len(reply) == 2 and reply[0] == 'ready' and type(reply[1]) is dict:
@@ -344,9 +346,11 @@ class ArenaOwner:
             self.close()
             raise
 
-    def _receive(self, *, timeout=None):
+    def _receive(self, *, timeout=None, cancelled=None):
         deadline = time.monotonic() + (self._timeout if timeout is None else timeout)
         while True:
+            if cancelled is not None and cancelled.is_set():
+                raise OwnerError('owner startup cancelled')
             try:
                 return pickle.loads(self._out.get(timeout=min(.1, max(0., deadline-time.monotonic()))))
             except queue.Empty as exc:
@@ -444,18 +448,28 @@ class AsyncArenaOwner:
     async def create(cls, factory: Callable[[], ArenaHandler], *, queue_size: int = 4,
                      timeout: float = 5.0, startup_timeout: float | None = None) -> AsyncArenaOwner:
         import asyncio
+        cancelled = Event()
         task = asyncio.create_task(asyncio.to_thread(ArenaOwner, factory, queue_size=queue_size,
-                                                     timeout=timeout, startup_timeout=startup_timeout))
+                                                     timeout=timeout, startup_timeout=startup_timeout,
+                                                     startup_cancelled=cancelled))
         try:
             return cls(await asyncio.shield(task))
         except asyncio.CancelledError:
+            cancelled.set()
+
             async def cleanup_created():
                 try:
                     owner = await task
                     await asyncio.to_thread(owner.close)
                 except Exception:
                     pass
-            asyncio.create_task(cleanup_created())
+
+            cleanup = asyncio.create_task(cleanup_created())
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    continue
             raise
 
     def _begin_cleanup(self, pending=None):

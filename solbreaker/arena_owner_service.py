@@ -702,9 +702,11 @@ class ArenaOwnerService:
             async def close_all():
                 jobs = tuple(self.jobs.values())
                 for job in jobs:
-                    job.closing = True
-                    if job.task is not None and not job.task.done():
+                    if not job.closing and job.task is not None and not job.task.done():
                         job.task.cancel()
+                    job.closing = True
+                await asyncio.gather(*(task for job in jobs for task in (job.task, job.cleanup)
+                                       if task is not None), return_exceptions=True)
                 await asyncio.gather(*(self._close_owner(job) for job in jobs),
                                      return_exceptions=True)
                 self.jobs.clear()
