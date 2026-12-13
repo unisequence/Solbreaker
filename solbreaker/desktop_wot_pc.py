@@ -75,7 +75,7 @@ class RequiredAssetsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(label(tr('Установи танки World of Tanks'), 'heading'))
         layout.addWidget(label(tr('Они нужны для запуска игры. Первая загрузка занимает около 22 ГБ. '
-                                  'Если у тебя уже установлен World of Tanks, выбери его папку ru/res/packages.'), 'muted'))
+                                  'Если у тебя уже установлен World of Tanks, выбери его папку res/packages.'), 'muted'))
         self.status = label('', 'muted')
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)

@@ -6,7 +6,7 @@ A self-hosted multiplayer tank server with a desktop launcher and terminal inter
 **Compatible with build 11.21.0.1235_7376187.**
 
 <!-- release-download:start -->
-[Download 0.6.0](https://github.com/unisequence/Solbreaker/releases/tag/v0.6.0)
+[Download 0.6.1](https://github.com/unisequence/Solbreaker/releases/tag/v0.6.1)
 <!-- release-download:end -->
 
 [All releases](https://github.com/unisequence/Solbreaker/releases) ·
@@ -40,7 +40,7 @@ the in-memory [`d3d11.dll`](docs/CLIENT_PATCHES.md) proxy next to the stock
    you can launch the game while preparation finishes in the background.
 
 If the client is missing the World of Tanks vehicles, the launcher opens the installer
-before Play. Download the packages through Steam or select `ru/res/packages`
+before Play. Download the packages through Steam or select `res/packages`
 from an existing World of Tanks installation. The size depends on the current Steam depot.
 
 The Windows archive bundles a private Python runtime, GUI/TUI dependencies and

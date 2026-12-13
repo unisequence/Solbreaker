@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1
+
+- Fixed World of Tanks Steam depot downloads for non-CIS accounts (EU, NA, ASIA,
+  Turkey, etc.) by letting DepotDownloader select the account's regional depot
+  for app `1407200` and matching any `<region>/res/packages` folder instead of
+  hardcoding depot `1407580` (`ru/res/packages`).
+
+### Русский
+
+- Исправлена загрузка пакетов World of Tanks через Steam для аккаунтов других
+  регионов (Турция, ЕС, США, Азия и др.): убрана жёсткая привязка к депо
+  `1407580` (`ru/res/packages`), теперь DepotDownloader сам выбирает доступный
+  аккаунту региональный депо `1407200` и принимает любую папку `res/packages`.
+
 ## 0.6.0
 
 - Imported the Czechoslovak light tank branch (Škoda T 17, Vz. 64 Blesk, LPT-67 Šelma,

@@ -98,7 +98,7 @@ def install_required(lab, *, packages=None, run_download=None, report=print, can
         else:
             packages = Path(packages).expanduser().resolve()
             if not packages.is_dir():
-                raise ValueError('Укажи существующую папку ru/res/packages из установки World of Tanks.')
+                raise ValueError('Укажи существующую папку res/packages из установки World of Tanks.')
         for key, (specs, installer) in registry.items():
             selected = [tag for tag in specs if tag in missing]
             if not selected:

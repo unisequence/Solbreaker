@@ -1,7 +1,7 @@
 # Solbreaker
 
 <!-- release-download:start -->
-[Скачать 0.6.0](https://github.com/unisequence/Solbreaker/releases/tag/v0.6.0)
+[Скачать 0.6.1](https://github.com/unisequence/Solbreaker/releases/tag/v0.6.1)
 <!-- release-download:end -->
 
 [Все релизы](https://github.com/unisequence/Solbreaker/releases) ·
@@ -39,7 +39,7 @@ Solbreaker — свой танковый сервер с ангаром, акк�
 
 Если в клиенте ещё нет танков World of Tanks, лаунчер предложит установить их перед
 запуском игры. Скачай пакеты актуальной версии через Steam или укажи
-`ru/res/packages` из установленного World of Tanks.
+`res/packages` из установленного World of Tanks.
 
 Ярлык на рабочий стол в Windows создаётся через **Параметры → Создать ярлык
 на рабочем столе** или запуском `tools\create-shortcut.vbs`.

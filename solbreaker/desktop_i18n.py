@@ -11,12 +11,12 @@ ENGLISH = {
     'Танки World of Tanks — Solbreaker': 'World of Tanks vehicles — Solbreaker',
     'Установи танки World of Tanks': 'Install World of Tanks vehicles',
     'Для запуска игры установи танки World of Tanks.': 'Install the World of Tanks vehicles before launching the game.',
-    'Они нужны для запуска игры. Первая загрузка занимает около 22 ГБ. Если у тебя уже установлен World of Tanks, выбери его папку ru/res/packages.':
-        'These vehicles are required to play. The initial download is approximately 22 GB. If you already have World of Tanks installed, select its ru/res/packages folder.',
+    'Они нужны для запуска игры. Первая загрузка занимает около 22 ГБ. Если у тебя уже установлен World of Tanks, выбери его папку res/packages.':
+        'These vehicles are required to play. The initial download is approximately 22 GB. If you already have World of Tanks installed, select its res/packages folder.',
     'Выбрать пакеты WoT': 'Select WoT packages',
     'Скачать и установить': 'Download and install',
-    'Укажи существующую папку ru/res/packages из установки World of Tanks.':
-        'Select an existing ru/res/packages folder from the World of Tanks installation.',
+    'Укажи существующую папку res/packages из установки World of Tanks.':
+        'Select an existing res/packages folder from the World of Tanks installation.',
     'Кеш пакетов WoT должен находиться внутри папки клиента.':
         'The WoT package cache must stay within the client folder.',
     'Проверяем кеш пакетов WoT…': 'Checking the WoT package cache…',

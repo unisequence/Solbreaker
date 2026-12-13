@@ -169,13 +169,31 @@ class TestSteamPackages(unittest.TestCase):
 
             def download(argv):
                 patterns = Path(argv[argv.index('-filelist') + 1]).read_text().splitlines()
-                self.assertIn('regex:^ru/res/packages/vehicles_level_06(?:-part\\d+)?\\.pkg$', patterns)
+                self.assertIn('regex:^(?:[a-z0-9_-]+/)?res/packages/vehicles_level_06(?:-part\\d+)?\\.pkg$', patterns)
+                self.assertNotIn('-depot', argv)
                 self.assertNotIn('-manifest', argv)
                 self.assertIn('-validate', argv)
                 self.assertIn('-qr', argv)
                 self.assertTrue((packages/'scripts.pkg').is_file())
                 for family in set(depot.PACKAGE_GROUPS)-{'scripts'}:
                     self.write_package(packages/f'{family}-part27.pkg')
+                return 0
+
+            self.assertEqual(depot.download_packages(cache, downloader='DepotDownloader',
+                                                    run_command=download), packages)
+
+    def test_steam_accepts_non_ru_regional_package_folders(self):
+        from solbreaker.wot_pc import depot
+
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary).resolve()
+            packages = cache/'eu/res/packages'
+
+            def download(argv):
+                self.assertNotIn('-depot', argv)
+                packages.mkdir(parents=True, exist_ok=True)
+                for family in depot.PACKAGE_GROUPS:
+                    self.write_package(packages/f'{family}.pkg')
                 return 0
 
             self.assertEqual(depot.download_packages(cache, downloader='DepotDownloader',

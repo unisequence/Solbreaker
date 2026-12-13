@@ -52,7 +52,7 @@ class RequiredAssetsPrompt(ModalScreen):
 
         with VerticalScroll(id='export-dialog'):
             yield Label(REQUIRED_MESSAGE)
-            yield Label('Первая загрузка занимает около 22 ГБ. Если у тебя уже установлен World of Tanks, укажи его папку ru/res/packages.')
+            yield Label('Первая загрузка занимает около 22 ГБ. Если у тебя уже установлен World of Tanks, укажи его папку res/packages.')
             yield Input(placeholder='Папка пакетов WoT', id='wot-pc-packages')
             with Horizontal():
                 yield Button('Установить', id='install', variant='primary')
