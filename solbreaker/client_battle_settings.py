@@ -361,7 +361,7 @@ def patch_form(document):
     params = components.setdefault('UIDataParamsComponent', {}).setdefault('params', [])
     params += [
         ['int', 'localRecipe', '-1', '-1'],
-        ['int', 'localReturnLevels', '2', '2'],
+        ['int', 'localReturnLevels', '1', '1'],
         ['bool', 'localSaved', 'false', 'false']]
     components['UIEventOnDataComponent0'] = {
         'watchedDataExpression': 'localRecipe', 'ifExpression': 'localRecipe >= 0',
@@ -1031,7 +1031,7 @@ def patch_room(document):
                       if c.get('name') == 'HorizContainer2'), 1)
     panel['children'].insert(insert_at, row)
 
-BATTLE_SETTINGS_UI_VERSION = 82
+BATTLE_SETTINGS_UI_VERSION = 83
 
 
 def upgrade_form(lab, manifest, *, use_external_source=True):

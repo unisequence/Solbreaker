@@ -748,10 +748,6 @@ def patched_resource(source, relative, *, navigation_enabled=True):
 action SolbreakerSettingsSaved(int arg1)
 {
     Event("BACK_EVENT");
-    Wait(0.2);
-    Event("BACK_EVENT");
-    Wait(0.2);
-    if (arg1 == 3) { Event("BACK_EVENT"); }
     ChangeData(localSettingsSavedToast, true);
     Wait(3.0);
     ChangeData(localSettingsSavedToast, false);
