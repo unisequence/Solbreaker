@@ -7,6 +7,7 @@ import yaml
 
 from . import dvpl
 from .client_battle_settings import _walk
+from .client_practice_picker import QUICK_MINIMAP_ANCHOR
 
 RECOVERY_KEY = '#solbreaker:Battle/AutoRecovery'
 SUPPLIER_KEY = '#solbreaker:Battle/Supplier'
@@ -110,7 +111,7 @@ def _supply_bonus_icon():
             }}
 
 
-def supply_hud_anchors(source):
+def battle_hud_anchors(source):
     document = yaml.safe_load(dvpl.decode(source))
     nodes = [node for root in document['Prototypes'] for node in _walk(root)]
     changed = False
@@ -122,7 +123,8 @@ def supply_hud_anchors(source):
                 components['UIOpacityComponent'] = {}
                 changed = True
     for control, attach_id in (('HealthBarContainer', SUPPLY_HP_ANCHOR),
-                               ('DamageStatisticsContainer', SUPPLY_STATS_ANCHOR)):
+                               ('DamageStatisticsContainer', SUPPLY_STATS_ANCHOR),
+                               ('Minimap', QUICK_MINIMAP_ANCHOR)):
         target, = (node for node in nodes if node.get('name') == control)
         components = target.setdefault('components', {})
         attach = {'attachId': attach_id}

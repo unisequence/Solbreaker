@@ -1,16 +1,19 @@
 """Czechoslovak light tanks imported from locally installed WoT PC packages."""
 from pathlib import Path
 
+from ... import dvpl
 from ...autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
+from ...connection import atomic_write
 from ..pipeline import ShellOverride, StockSpec
+from ..sc2_patcher import break_track_visuals
 from ..tracked import TrackedSpec, install_tracked_vehicle
-from ..wwise_patcher import install_autocannon_wwise_audio
+from ..wwise_patcher import install_autocannon_wwise_audio, install_czech_track_audio
 
 _AUTOCANNON = dict(gun_template='_57mm_pvkan_m_43', gun_effects='wpn_shot_auto')
 _AUTOCANNON_RPM = round(60 / ROUND_INTERVAL)
 _COMMON = dict(
     nation='european', nation_dir='European', wot_nation='czech', wot_xml_nation='czech',
-    vehicle_class='lightTank', engine_template='Skoda_V16_diesel_660',
+    subnation='czech', fit_track_chains=True, vehicle_class='lightTank', engine_template='Skoda_V16_diesel_660',
     radio='Radiostanice_R_113', emblem_default='germany_cross',
     fallback_track_prefix='', combat_roles=('scout', 'vampire'),
 )
@@ -34,7 +37,17 @@ CZECH_LT_BRANCH_SPECS = {
                               (115, 155, 138), (100, 208, 189), (150, 38, 38)),
         speed_fwd=60, speed_bwd=20, hull_hp=960, turret_hp=240, armor_mm=30,
         reload_s=12., aim_s=2., disp=.40, vision_m=230, price=1441300,
-        tree_row=11, tex_stem='Skoda_T_17',
+        tree_row=11, tex_stem='Skoda_T_17', icon_pad=0.91, recoil_mask_depth=0.61,
+        detailed_tracks=True,
+        module_names={
+            'Chassis_Cz23_Skoda_T_17': 'Škoda T 17 druhý model',
+            'Chassis_Cz23_Skoda_T_17_stock': 'Škoda T 17 první model',
+            'Turret_1_Cz23_Skoda_T_17': 'Škoda T 17 druhý model',
+            'Turret_1_Cz23_Skoda_T_17_stock': 'Škoda T 17 první model',
+            '_75mm_Skoda_A26': '75 mm Škoda A26', '_6_6_cm_Pak_5_800': '6,6 cm Pak 5/800',
+            'Skoda_V8_diesel': 'Škoda V8 diesel', 'Skoda_V8_turbodiesel': 'Škoda V8 turbodiesel',
+            'Radiostanice_R_113': 'Radiostanice 9RM',
+        },
         parent_unlock=('Cz08_T-25', 48000), next_unlock=('Cz24_Vz_64_Blesk', 98000),
         rotation_speed=47, turret_rotation_speed=45,
         stock=StockSpec(
@@ -60,7 +73,16 @@ CZECH_LT_BRANCH_SPECS = {
                               (20, 163, 152), (16, 217, 195), (32, 37, 37)),
         speed_fwd=60, speed_bwd=23, hull_hp=1120, turret_hp=280, armor_mm=20,
         reload_s=17., aim_s=2.4, disp=.42, vision_m=240, price=2614000,
-        tree_row=11, tex_stem='Vz_64_Blesk', next_unlock=('Cz28_LPT_67_Selma', 151000),
+        tree_row=11, tex_stem='Vz_64_Blesk', icon_pad=0.94, recoil_mask_depth=0.37, next_unlock=('Cz28_LPT_67_Selma', 151000),
+        module_names={
+            'Chassis_Cz24_Vz_64_Blesk': 'Vz. 64 Blesk druhý model',
+            'Chassis_Cz24_Vz_64_Blesk_stock': 'Vz. 64 Blesk první model',
+            'Turret_1_Cz24_Vz_64_Blesk': 'Vz. 64 Blesk druhý model',
+            'Turret_1_Cz24_Vz_64_Blesk_stock': 'Vz. 64 Blesk první model',
+            '_37_mm_automaticky_dvojkanon': '37 mm automatický dvojkanón',
+            '_30_mm_protiletadlovy_dvojkanon_vz_53': '30 mm protiletadlový dvojkanón vz. 53',
+            'UTD_20_64': 'UTD-20-64', 'UTD_20_64B': 'UTD-20-64B', 'Radiostanice_R_113': 'Radiostanice R-123',
+        },
         rotation_speed=50, turret_rotation_speed=50,
         stock=StockSpec(
             chassis_id=2033, chassis_xp=13100,
@@ -86,7 +108,16 @@ CZECH_LT_BRANCH_SPECS = {
                               (27, 186, 172), (22, 239, 218), (44, 50, 50)),
         speed_fwd=65, speed_bwd=25, hull_hp=1320, turret_hp=330, armor_mm=30,
         reload_s=18., aim_s=2., disp=.40, vision_m=245, price=3592000,
-        tree_row=11, tex_stem='LPT_67_Selma', next_unlock=('Cz34_Vz_71_Tesak', 231000),
+        tree_row=11, tex_stem='LPT_67_Selma', icon_pad=0.88, recoil_mask_depth=0.42, next_unlock=('Cz34_Vz_71_Tesak', 231000),
+        module_names={
+            'Chassis_Cz28_LPT_67_Selma': 'LPT-67 Šelma druhý model',
+            'Chassis_Cz28_LPT_67_Selma_stock': 'LPT-67 Šelma první model',
+            'Turret_1_Cz28_LPT_67_Selma': 'LPT-67 Šelma druhý model',
+            'Turret_1_Cz28_LPT_67_Selma_stock': 'LPT-67 Šelma první model',
+            '_57_mm_automaticky_dvojkanon_535S': '57 mm automatický dvojkanón 535Š',
+            '_50_mm_protiletadlovy_dvojkanon_ZK_500': '50 mm protiletadlový dvojkanón ZK 500',
+            'DG_TK_61': 'DG-TK-61', 'DG_TK_62': 'DG-TK-62', 'Radiostanice_R_113': 'Radiostanice R-123',
+        },
         rotation_speed=53, turret_rotation_speed=55,
         stock=StockSpec(
             chassis_id=2035, chassis_xp=22700,
@@ -112,7 +143,11 @@ CZECH_LT_BRANCH_SPECS = {
                               (32, 192, 178), (26, 247, 232), (50, 50, 50)),
         speed_fwd=65, speed_bwd=27, hull_hp=1520, turret_hp=380, armor_mm=30,
         reload_s=17., aim_s=2., disp=.40, vision_m=255, price=6100000,
-        tree_row=11, tex_stem='Vz_71_Tesak',
+        tree_row=11, tex_stem='Vz_71_Tesak', icon_pad=0.9, recoil_mask_depth=0.92,
+        module_names={
+            '_57_mm_automaticky_dvojkanon_535T': '57 mm automatický dvojkanón 535T',
+            'UTD_20_71TD': 'UTD-20-71TD', 'Radiostanice_R_113': 'Radiostanice R-123T',
+        },
         default_engine='UTD_20_71TD', default_engine_id=2036, default_engine_power=700,
         rotation_speed=56, turret_rotation_speed=60,
         description='Czechoslovak light tank with a 57 mm autocannon.',
@@ -128,12 +163,34 @@ SQUALL = TrackedSpec(
                           (20, 182, 168), (16, 236, 215), (32, 50, 50)),
     speed_fwd=55, speed_bwd=21, hull_hp=880, turret_hp=220, armor_mm=30,
     reload_s=17., aim_s=2.2, disp=.40, vision_m=240, price=6200,
-    tree_row=None, tex_stem='Vz_68_Squall', premium=True,
+    tree_row=None, tex_stem='Vz_68_Squall', icon_pad=0.86, recoil_mask_depth=0.47, premium=True,
+    module_names={
+        '_50_mm_protiletadlovy_dvojkanon_ZK_500S': '50 mm protiletadlový dvojkanón ZK 500S',
+        'UTD_20_68SD': 'UTD-20-68SD', 'Radiostanice_R_113': 'Radiostanice R-123S',
+    },
     default_engine='UTD_20_68SD', default_engine_id=2037, default_engine_power=570,
     rotation_speed=47, turret_rotation_speed=42,
     description='Premium Czechoslovak light tank with a 50 mm autocannon.',
     description_ru='Премиумный чехословацкий лёгкий танк с 50-мм автоматической пушкой.',
 )
+
+
+def _install_broken_tracks(client_dir: Path, tags) -> None:
+    models = client_dir/'Data/3d/Tanks/European'
+    if not models.resolve().is_relative_to(client_dir.resolve()):
+        return
+    for tag in tags:
+        scene = models/f'{tag}.sc2.dvpl'
+        geometry = models/f'{tag}.scg.dvpl'
+        if not all(path.is_file() and not path.is_symlink() for path in (scene, geometry)):
+            continue
+        sc2, scg = dvpl.read(scene), dvpl.read(geometry)
+        updated_sc2, updated_scg = break_track_visuals(sc2, scg)
+        # A retry can complete the CRC update if the geometry was already written.
+        if scg != updated_scg:
+            atomic_write(geometry, dvpl.encode(updated_scg))
+        if sc2 != updated_sc2:
+            atomic_write(scene, dvpl.encode(updated_sc2))
 
 
 def install_czech_lt_branch(
@@ -146,4 +203,13 @@ def install_czech_lt_branch(
                  for spec in selected]
     if any(spec.gun_tag in HEAT_PER_ROUND for spec in selected):
         install_autocannon_wwise_audio(client_dir, packages_dir)
+    tags = [spec.tag for spec in selected]
+    _install_broken_tracks(client_dir, tags)
+    install_czech_track_audio(client_dir, tags)
     return installed
+
+
+def refresh_czech_assets(client_dir: Path) -> None:
+    tags = (*CZECH_LT_BRANCH_SPECS, SQUALL.tag)
+    _install_broken_tracks(client_dir, tags)
+    install_czech_track_audio(client_dir, tags)

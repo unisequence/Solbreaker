@@ -19,6 +19,7 @@ from .bigworld import (
     PrimitiveMesh,
     _bw_to_dava_norm,
     _bw_to_dava_pos,
+    _connected_triangles,
     _parse_vec3,
     extract_pc_pitch_limits,
     extract_visual_hardpoints,
@@ -521,6 +522,22 @@ def _append_mantlet_plug(
     return new_pos, new_nrm, new_uv, new_tris, new_tan, new_bin
 
 
+def _split_gun_mantlet(pos, nrm, uvs, tris, tan, binorm, depth):
+    """Separate the moving tubes from the mount and optics on imported guns."""
+    barrel = np.zeros(len(tris), dtype=bool)
+    for indices in _connected_triangles(pos, tris):
+        points = pos[tris[indices].ravel()]
+        lo, hi = points.min(axis=0), points.max(axis=0)
+        # Some barrel sleeves extend backwards into the mount.
+        narrow_tube = hi[0] - lo[0] < .3 and hi[1] > depth + .35
+        if lo[1] >= depth or narrow_tube:
+            barrel[indices] = True
+    if not barrel.any() or barrel.all():
+        raise ValueError(f'Could not separate the barrel and mantlet at {depth:.2f} m.')
+    return (_compact_submesh(pos, nrm, uvs, tris[barrel], tan, binorm),
+            _compact_submesh(pos, nrm, uvs, tris[~barrel], tan, binorm))
+
+
 def _split_oscillating_gun(
     pos: np.ndarray,
     nrm: np.ndarray,
@@ -662,6 +679,7 @@ def append_upper_body_nodes(
     icon_parts: list,
     *,
     double_barrel: bool = False,
+    recoil_mask_depth: float | None = None,
 ) -> tuple[dict[str, tuple[float, float, float]], bool, bool]:
     """Load hull/turrets/guns, append to vis_nodes & icon_parts, and build muzzle map."""
     _, hull_meshes = read_part_primitives(pool, meta.base_path, 'Hull', vis_lods)
@@ -738,7 +756,11 @@ def append_upper_body_nodes(
                         'part_key': f'{tag}_{pkey}',
                     })
                 continue
-        split = _split_oscillating_gun(p_pos, p_nrm, p_uvs, p_idx, p_tan, p_bin) if part_name in ('gun_05', 'gun_03') else None
+        split = None
+        if part_name.startswith('gun_') and recoil_mask_depth is not None:
+            split = _split_gun_mantlet(p_pos, p_nrm, p_uvs, p_idx, p_tan, p_bin, recoil_mask_depth)
+        elif part_name in ('gun_05', 'gun_03'):
+            split = _split_oscillating_gun(p_pos, p_nrm, p_uvs, p_idx, p_tan, p_bin)
         if split is not None:
             barrel, mask = split
             for sub_name, (sp, sn, su, si, st, sb) in ((part_name, barrel), (f'{part_name}_mask', mask)):
@@ -1095,6 +1117,55 @@ def build_and_write_collision(
     atomic_write(coll_dir / f'{nation}-{tag}.scg.dvpl', dvpl.encode(coll_scg), replace_symlink=True)
 
 
+def _track_chain(track, wheels, flags, *, fit=False):
+    """Build the native track wrap, optionally using the dimensions of each side."""
+    import math
+
+    def axis(node):
+        p = node['positions'][:, 1:3]
+        return (p.min(axis=0) + p.max(axis=0)) / 2 if fit else p.mean(axis=0)
+
+    ty_lo, ty_hi = float(track[:, 1].min()), float(track[:, 1].max())
+    tz_lo = max(.002, float(track[:, 2].min()))
+    tz_hi = float(track[:, 2].max())
+    road = sorted(float(axis(n)[0]) for n, flag in zip(wheels, flags) if flag)
+    if not road:
+        road = sorted(float(axis(n)[0]) for n in wheels)
+    rear = min(wheels, key=lambda n: axis(n)[0])
+    front = max(wheels, key=lambda n: axis(n)[0])
+    fy, fz = axis(front)
+    ry, rz = axis(rear)
+
+    def wrap(node, center_y, center_z, extent, angles, minimum):
+        radius = float(np.ptp(node['positions'][:, 2])) / 2 + .03
+        if fit:
+            horizontal = max(.1, extent)
+            up = min(radius, tz_hi - center_z)
+            down = min(radius, center_z - minimum)
+        else:
+            horizontal = up = down = min(max(.28, min(.45, radius)),
+                                         max(.25, extent), max(.25, tz_hi - center_z))
+        for deg in angles:
+            rad = math.radians(deg)
+            sin = math.sin(rad)
+            yield (center_y + horizontal * math.cos(rad),
+                   max(minimum, min(tz_hi, center_z + (up if sin >= 0 else down) * sin)), 1)
+
+    front_wrap = list(wrap(front, fy, fz, ty_hi - fy, (-65, -35, 0, 35, 65, 90), tz_lo + .05))
+    rear_wrap = list(wrap(rear, ry, rz, ry - ty_lo, (90, 115, 145, 180, 215, 245), tz_lo + .05))
+
+    def span(start, end, intervals):
+        y, z, _ = start
+        ey, ez, _ = end
+        return [(y + (ey - y) * i / intervals, z + (ez - z) * i / intervals, 0)
+                for i in range(1, intervals)]
+
+    bottom = [(y, tz_lo, 1) for y in road]
+    return (bottom + span(bottom[-1], front_wrap[0], 4) + front_wrap
+            + span(front_wrap[-1], rear_wrap[0], 16) + rear_wrap
+            + span(rear_wrap[-1], bottom[0], 4))
+
+
 def write_parameters_yaml(
     client_dir: Path,
     nation: str,
@@ -1115,6 +1186,7 @@ def write_parameters_yaml(
     enable_suspension: bool = False,
     suspension_travel: tuple[float, float] = (0.12, 0.14),
     double_barrel: bool = False,
+    fit_track_chains: bool = False,
 ) -> None:
     """Write Data/3d/Tanks/Parameters/<nation>/<tag>.yaml.dvpl with collision bbox & averageThickness."""
     recoil_bwd = 0.050000
@@ -1213,6 +1285,9 @@ def write_parameters_yaml(
                 y_min_w, y_max_w = min(y_centers), max(y_centers)
                 wheel_flags = []
                 for n, yc in zip(wheel_nodes, y_centers):
+                    if n.get('road_wheel') is not None:
+                        wheel_flags.append(int(n['road_wheel']))
+                        continue
                     z_lo = float(n['positions'][:, 2].min())
                     is_end = wheel_count > 2 and (abs(yc - y_min_w) < 0.15 or abs(yc - y_max_w) < 0.15)
                     wheel_flags.append(0 if (is_end or z_lo >= 0.25) else 1)
@@ -1224,59 +1299,17 @@ def write_parameters_yaml(
             wheels_b64 = base64.b64encode(wheels_blob).decode('ascii') + r'\f'
             # Suspension.cpp asserts info->index < leftTrackChains.size(); build a closed
             # (y, z, flag) chain matching the actual track silhouette (or wheel extents).
-            if is_tracked:
-                import math as _math
-                tpos = track_l['positions']
-                ty_lo, ty_hi = float(tpos[:, 1].min()), float(tpos[:, 1].max())
-                tz_lo = max(0.002, float(tpos[:, 2].min()))
-                tz_hi = float(tpos[:, 2].max())
-                road_ys = sorted(
-                    float(n['positions'][:, 1].mean())
-                    for n, fl in zip(wheel_nodes, wheel_flags)
-                    if fl == 1
+            right_chain_pts = None
+            if is_tracked and fit_track_chains:
+                track_r = next(n for n in vis_nodes if n['name'] == 'chassis_track_R')
+                right_wheels = sorted(
+                    (n for n in vis_nodes if n['name'].startswith('chassis_wheel_R_')),
+                    key=lambda n: n['name'],
                 )
-                if not road_ys:
-                    road_ys = sorted(float(n['positions'][:, 1].mean()) for n in wheel_nodes)
-                # Front sprocket (max Y) and rear idler (min Y) centers & radii from actual wheel meshes.
-                front_w = max(wheel_nodes, key=lambda n: float(n['positions'][:, 1].mean()))
-                rear_w = min(wheel_nodes, key=lambda n: float(n['positions'][:, 1].mean()))
-                fy_c = float(front_w['positions'][:, 1].mean())
-                fz_c = float(front_w['positions'][:, 2].mean())
-                fr = max(0.28, min(0.45, 0.5 * float(front_w['positions'][:, 2].max() - front_w['positions'][:, 2].min()) + 0.03))
-                ry_c = float(rear_w['positions'][:, 1].mean())
-                rz_c = float(rear_w['positions'][:, 2].mean())
-                rr = max(0.28, min(0.45, 0.5 * float(rear_w['positions'][:, 2].max() - rear_w['positions'][:, 2].min()) + 0.03))
-                # Clamp arcs to the actual track Y/Z extents.
-                fr = min(fr, max(0.25, ty_hi - fy_c), max(0.25, tz_hi - fz_c))
-                rr = min(rr, max(0.25, ry_c - ty_lo), max(0.25, tz_hi - rz_c))
-
-                # 1. Bottom ground run under roadwheels (fl=1: follows wheel raycast).
-                chain_pts: list[tuple[float, float, int]] = [(y, tz_lo, 1) for y in road_ys]
-                # 2. Front ramp from front-most roadwheel to front sprocket bottom (fl=0).
-                f_start_y, f_start_z = fy_c + fr * _math.cos(_math.radians(-65.0)), max(tz_lo + 0.05, fz_c + fr * _math.sin(_math.radians(-65.0)))
-                for k in (1, 2, 3):
-                    t = k / 4.0
-                    chain_pts.append((road_ys[-1] + t * (f_start_y - road_ys[-1]), tz_lo + t * (f_start_z - tz_lo), 0))
-                # 3. Front sprocket semicircular wrap (fl=1: anchored on sprocket!).
-                for deg in (-65.0, -35.0, 0.0, 35.0, 65.0, 90.0):
-                    rad = _math.radians(deg)
-                    chain_pts.append((fy_c + fr * _math.cos(rad), min(tz_hi, fz_c + fr * _math.sin(rad)), 1))
-                # 4. Upper return run from top of front sprocket to top of rear idler (fl=0).
-                f_top_y, f_top_z = chain_pts[-1][0], chain_pts[-1][1]
-                r_top_y, r_top_z = ry_c, min(tz_hi, rz_c + rr)
-                n_top = 16
-                for k in range(1, n_top):
-                    t = k / float(n_top)
-                    chain_pts.append((f_top_y + t * (r_top_y - f_top_y), f_top_z + t * (r_top_z - f_top_z), 0))
-                # 5. Rear idler semicircular wrap (fl=1: anchored on idler!).
-                for deg in (90.0, 115.0, 145.0, 180.0, 215.0, 245.0):
-                    rad = _math.radians(deg)
-                    chain_pts.append((ry_c + rr * _math.cos(rad), max(tz_lo + 0.05, min(tz_hi, rz_c + rr * _math.sin(rad))), 1))
-                # 6. Rear ramp from rear idler bottom back to rear-most roadwheel (fl=0).
-                r_end_y, r_end_z = chain_pts[-1][0], chain_pts[-1][1]
-                for k in (1, 2, 3):
-                    t = k / 4.0
-                    chain_pts.append((r_end_y + t * (road_ys[0] - r_end_y), r_end_z + t * (tz_lo - r_end_z), 0))
+                chain_pts = _track_chain(track_l['positions'], wheel_nodes, wheel_flags, fit=True)
+                right_chain_pts = _track_chain(track_r['positions'], right_wheels, wheel_flags, fit=True)
+            elif is_tracked:
+                chain_pts = _track_chain(track_l['positions'], wheel_nodes, wheel_flags)
             else:
                 ys = sorted(float(n['positions'][:, 1].mean()) for n in wheel_nodes)
                 z_top = max(float(n['positions'][:, 2].max()) for n in wheel_nodes)
@@ -1286,8 +1319,12 @@ def write_parameters_yaml(
                     + [(y, 0.0, 1) for y in ys]
                     + [(y_hi, 0.0, 1), (y_hi, z_top, 0), (y_lo, z_top, 0)]
                 )
-            chain_blob = b''.join(_struct.pack('<ffI', y, z, fl) for y, z, fl in chain_pts)
-            chain_b64 = base64.b64encode(chain_blob).decode('ascii') + r'\f'
+            def encode_chain(points):
+                blob = b''.join(_struct.pack('<ffI', y, z, fl) for y, z, fl in points)
+                return base64.b64encode(blob).decode('ascii') + r'\f'
+
+            chain_b64 = encode_chain(chain_pts)
+            right_chain_b64 = encode_chain(right_chain_pts) if right_chain_pts is not None else chain_b64
             reaction_spd = 1.100000 if is_tracked else 1.000000
             suspension_block = f'''suspension:
     enabled: true
@@ -1297,7 +1334,7 @@ def write_parameters_yaml(
     leftTrackChains:
         00: "{chain_b64}"
     rightTrackChains:
-        00: "{chain_b64}"
+        00: "{right_chain_b64}"
     trackBendingInfo:
         frontDriveWheel: false
         upperMin: 0.050000
@@ -1547,6 +1584,7 @@ def register_vehicle_and_modules(
 ) -> None:
     """Register components, build & write <vehicle>.xml, update list.xml & TechTree."""
     nation = spec.nation
+    names = getattr(spec, 'module_names', {})
     gun_fx = getattr(spec, 'gun_effects', None) or gun_fx
     top_max_ammo = getattr(spec, 'max_ammo', None)
     top_burst = getattr(spec, 'burst', None)
@@ -1558,13 +1596,14 @@ def register_vehicle_and_modules(
         client_dir, nation, spec.gun_template, getattr(spec, 'custom_shells', ()),
     )
     top_clip = getattr(spec, 'clip', None)
+    gun_name = names.get(spec.gun_tag, spec.gun_tag.lstrip('_').replace('_', ' '))
     register_component(
         client_dir, nation, 'guns', spec.gun_tag, spec.gun_id,
         shared_template=spec.gun_template,
         shared_overrides={
-            'userString': spec.gun_tag.lstrip('_').replace('_', ' '),
-            'shortUserString': spec.gun_tag.lstrip('_').replace('_', ' '),
-            'description': spec.gun_tag.lstrip('_').replace('_', ' '),
+            'userString': gun_name,
+            'shortUserString': gun_name,
+            'description': gun_name,
             'level': str(spec.tier),
             'price': str(spec.tier * gun_price_mult) if spec.stock is not None else '0',
             'effects': gun_fx,
@@ -1609,6 +1648,7 @@ def register_vehicle_and_modules(
     stock_turret_tag = f'Turret_1_{spec.tag}_stock'
     if spec.stock is not None:
         st = spec.stock
+        stock_gun_name = names.get(st.gun_tag, st.gun_tag.lstrip('_').replace('_', ' '))
         register_component(client_dir, nation, 'chassis', stock_chassis_tag, st.chassis_id)
         if st.turret_id is not None:
             register_component(client_dir, nation, 'turrets', stock_turret_tag, st.turret_id)
@@ -1619,9 +1659,9 @@ def register_vehicle_and_modules(
             client_dir, nation, 'guns', st.gun_tag, st.gun_id,
             shared_template=st.gun_template,
             shared_overrides={
-                'userString': st.gun_tag.lstrip('_').replace('_', ' '),
-                'shortUserString': st.gun_tag.lstrip('_').replace('_', ' '),
-                'description': st.gun_tag.lstrip('_').replace('_', ' '),
+                'userString': stock_gun_name,
+                'shortUserString': stock_gun_name,
+                'description': stock_gun_name,
                 'level': str(max(1, spec.tier - 1)),
                 'price': '0',
                 'effects': gun_fx,
@@ -1644,8 +1684,8 @@ def register_vehicle_and_modules(
                 client_dir, nation, 'engines', etag, eid,
                 shared_template=spec.engine_template,
                 shared_overrides={
-                    'userString': etag.replace('_', ' '),
-                    'description': etag.replace('_', ' '),
+                    'userString': names.get(etag, etag.replace('_', ' ')),
+                    'description': names.get(etag, etag.replace('_', ' ')),
                     'level': str(elvl),
                     'price': str(eprice),
                     'power': str(epwr),
@@ -1657,8 +1697,8 @@ def register_vehicle_and_modules(
             client_dir, nation, 'engines', spec.default_engine, spec.default_engine_id,
             shared_template=spec.engine_template,
             shared_overrides={
-                'userString': spec.default_engine.replace('_', ' '),
-                'description': spec.default_engine.replace('_', ' '),
+                'userString': names.get(spec.default_engine, spec.default_engine.replace('_', ' ')),
+                'description': names.get(spec.default_engine, spec.default_engine.replace('_', ' ')),
                 'level': str(spec.tier),
                 'price': '0',
                 'power': str(spec.default_engine_power),
@@ -1668,7 +1708,7 @@ def register_vehicle_and_modules(
     pc_pitch = extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
     top_chassis_entry = {
         'tag': chassis_tag,
-        'user_name': f'{spec.user_name} Top' if spec.stock is not None else spec.user_name,
+        'user_name': names.get(chassis_tag, f'{spec.user_name} Top' if spec.stock is not None else spec.user_name),
         'description': spec.user_name,
         'level': spec.tier,
         'price': spec.tier * chassis_price_mult if spec.stock is not None else 0,
@@ -1681,7 +1721,7 @@ def register_vehicle_and_modules(
         st = spec.stock
         chassis_list.insert(0, {
             'tag': stock_chassis_tag,
-            'user_name': f'{spec.user_name} Stock',
+            'user_name': names.get(stock_chassis_tag, f'{spec.user_name} Stock'),
             'description': spec.user_name,
             'level': max(1, spec.tier - 1),
             'price': 0,
@@ -1751,7 +1791,7 @@ def register_vehicle_and_modules(
             turret_list = [
                 {
                     'tag': stock_turret_tag,
-                    'user_name': f'{spec.user_name} Stock',
+                    'user_name': names.get(stock_turret_tag, f'{spec.user_name} Stock'),
                     'description': spec.user_name,
                     'model': 'Turret_01.model',
                     'level': max(1, spec.tier - 1),
@@ -1766,7 +1806,7 @@ def register_vehicle_and_modules(
                 },
                 {
                     'tag': turret_tag,
-                    'user_name': f'{spec.user_name} Top',
+                    'user_name': names.get(turret_tag, f'{spec.user_name} Top'),
                     'description': spec.user_name,
                     'model': 'Turret_02.model' if meta.has_two_turrets else 'Turret_01.model',
                     'level': spec.tier,
@@ -1837,6 +1877,10 @@ def register_vehicle_and_modules(
         radio=spec.radio,
         emblem_default=spec.emblem_default,
     )
+    if subnation := getattr(spec, 'subnation', None):
+        ET.SubElement(veh_xml, 'subnation').text = subnation
+    if radio_name := names.get(spec.radio):
+        ET.SubElement(veh_xml.find('radios/' + spec.radio), 'userString').text = radio_name
     veh_xml_path = client_dir / f'Data/XML/item_defs/vehicles/{nation}/{spec.tag}.xml.dvpl'
     atomic_write(veh_xml_path, dvpl.encode(ET.tostring(veh_xml, encoding='utf-8')), replace_symlink=True)
 

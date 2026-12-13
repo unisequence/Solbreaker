@@ -130,7 +130,9 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .resource_source import copied_game, is_prepared_copy
         standalone = is_prepared_copy(manifest)
         client_dll.ensure_installed(lab)
+        from .wot_pc.branches.czech_lt import refresh_czech_assets
         from .wot_pc.depot import PACKAGE_PATH
+        refresh_czech_assets(lab/'client')
         packages = lab/'runtime/wot-pc-cache'/PACKAGE_PATH
         if packages.is_dir() and packages.resolve() == packages:
             from .wot_pc.wwise_patcher import install_autocannon_wwise_audio

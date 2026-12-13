@@ -58,7 +58,10 @@ def _missing_vehicles(data, specs):
             installed = (roster[spec.nation].get(spec.tag) == str(spec.vehicle_id)
                          and all((data/name).stat().st_size > dvpl.FOOTER.size
                                  and (data/name).is_file() for name in _vehicle_files(spec)))
-        except OSError:
+            if installed and (subnation := getattr(spec, 'subnation', None)):
+                vehicle = ElementTree.fromstring(dvpl.read(data / _vehicle_files(spec)[0]))
+                installed = vehicle.findtext('subnation') == subnation
+        except (OSError, ValueError, ElementTree.ParseError, LZ4BlockError):
             installed = False
         if not installed:
             missing.add(spec.tag)

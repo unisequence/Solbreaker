@@ -5,17 +5,17 @@ import math
 
 ROUND_INTERVAL = .1
 TRIGGER_LEASE = .85
-COOLING_PER_SECOND = .34
-LOCKED_COOLING_PER_SECOND = .48
+COOLING_PER_SECOND = .50
+LOCKED_COOLING_PER_SECOND = .375
 UNLOCK_HEAT = .25
 
 HEAT_PER_ROUND = {
-    '_30_mm_protiletadlovy_dvojkanon_vz_53': .078,
-    '_37_mm_automaticky_dvojkanon': .085,
-    '_50_mm_protiletadlovy_dvojkanon_ZK_500': .086,
-    '_57_mm_automaticky_dvojkanon_535S': .092,
-    '_57_mm_automaticky_dvojkanon_535T': .096,
-    '_50_mm_protiletadlovy_dvojkanon_ZK_500S': .086,
+    '_30_mm_protiletadlovy_dvojkanon_vz_53': .044,
+    '_37_mm_automaticky_dvojkanon': .048,
+    '_50_mm_protiletadlovy_dvojkanon_ZK_500': .049,
+    '_57_mm_automaticky_dvojkanon_535S': .051,
+    '_57_mm_automaticky_dvojkanon_535T': .053,
+    '_50_mm_protiletadlovy_dvojkanon_ZK_500S': .049,
 }
 
 
@@ -36,7 +36,7 @@ class Barrel:
     def cool(self, dt):
         rate = LOCKED_COOLING_PER_SECOND if self.locked else COOLING_PER_SECOND
         self.heat = max(0., self.heat - rate * dt)
-        if self.heat <= UNLOCK_HEAT:
+        if self.heat <= UNLOCK_HEAT + 1e-8:
             self.locked = False
 
     @property

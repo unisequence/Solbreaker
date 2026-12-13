@@ -1,5 +1,6 @@
 """Sandbox negotiation and flight controls through the arena owner."""
 from collections import Counter
+from dataclasses import replace
 import json
 import math
 import struct
@@ -330,6 +331,10 @@ class SandboxTests(TestCase):
         self.assertEqual(len(arena.practice_slots), arena.SCENARIO_TARGET_SLOTS)
         self.assertFalse(arena.scenario_editor_allowed(1))
         self.assertTrue(arena.scenario_editor_allowed(2))
+        guest_caps = struct.unpack('<I', sandbox.advertisement(arena, account_id=1)[-4:])[0]
+        owner_caps = struct.unpack('<I', sandbox.advertisement(arena, account_id=2)[-4:])[0]
+        self.assertFalse(guest_caps & sandbox.PLACE_TARGET_KEY)
+        self.assertTrue(owner_caps & sandbox.PLACE_TARGET_KEY)
         self.assertFalse(sandbox.target_ai_available(arena, 1))
         self.assertTrue(sandbox.target_ai_available(arena, 2))
         arena.ready(1, 1.)
@@ -421,6 +426,57 @@ class SandboxTests(TestCase):
              patch.object(arena, '_restore_vehicle') as restore:
             arena._spawn_practice_target(player)
         restore.assert_called_once_with(first, pose)
+
+    def test_quick_targets_keep_the_opening_aim_and_reject_a_reused_slot(self):
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.)
+        arena.drain_events()
+        player = arena.vehicle_for(1)
+        first, second = sorted(arena.practice_slots)[:2]
+        arena.practice_active.update((first, second))
+        target, other = arena.vehicles[first], arena.vehicles[second]
+        target.descriptor, other.descriptor = b'\x11\x01', b'\x21\x02'
+        target.health = other.health = 10
+        point = (15., 0., 20.)
+        player.gun.point = point
+        player.gun.local = False
+        arena.world = Mock(assets=SimpleNamespace(bounds=(0., 0., 100., 100.)), _dynamic_rotation=None)
+
+        def action(op, session=1):
+            payload = sandbox.INPUT.pack(sandbox.token(arena), op, sandbox.OP_PRACTICE_MENU,
+                                         0, 0, (session << 8) | op, 0., 0., 0.)
+            arena.sandbox_control(1, sandbox.Control.decode(payload))
+
+        with patch.object(arena, 'aim_hit', return_value=(first, point)):
+            action(sandbox.QUICK_OPEN)
+        advertisement, notice = (
+            int.from_bytes(sandbox.advertisement(arena, account_id=1, notice=flags)[-4:], 'little')
+            for flags in (0, sandbox.PRACTICE_FEEDBACK | (sandbox.MENU_HEALED << 11)))
+        self.assertTrue(advertisement & sandbox.CAP_QUICK_TARGETS)
+        self.assertEqual((notice >> 11) & 7, sandbox.MENU_HEALED)
+        messages = event_messages(arena, arena.players[1], arena.drain_events())
+        self.assertIn(b'TFS1QTRG' + struct.pack('<IIHHI', sandbox.token(arena), 1, 0, 0x111, 0),
+                      messages)
+        player.gun.point = (50., 0., 55.)
+        with patch.object(arena, 'aim_hit', return_value=(second, player.gun.point)) as aim, \
+             patch.object(arena, '_spawn_practice_target') as spawn:
+            action(sandbox.QUICK_OPEN)
+            action(sandbox.QUICK_SPAWN)
+            spawn.assert_called_once_with(player, point=point)
+            action(sandbox.QUICK_HEAL)
+            action(sandbox.QUICK_RETURN_FIRE)
+            self.assertEqual(set(arena.practice_gunners), {first})
+            action(sandbox.QUICK_RETURN_FIRE)
+            self.assertFalse(arena.practice_gunners)
+            aim.assert_not_called()
+        self.assertEqual((target.health, other.health), (target.max_health, 10))
+        action(sandbox.QUICK_REMOVE, session=2)
+        self.assertIn(first, arena.practice_active)
+        arena.vehicles[first] = replace(target)
+        action(sandbox.QUICK_REMOVE)
+        self.assertEqual(arena.practice_active, {first, second})
 
     def test_practice_replacement_reuses_removed_slot_with_a_new_client_entity(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)

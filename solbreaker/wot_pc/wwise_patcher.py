@@ -131,6 +131,19 @@ def _remap_ids_in_bytes(data: bytes, id_map: dict[int, int]) -> bytes:
     return bytes(buf)
 
 
+def _allocate_event_ids(objs_by_id, subgraph, new_event_name):
+    new_event_id = fnv1_32(new_event_name)
+    used_ids = {*objs_by_id, new_event_id}
+    id_map = {subgraph[0]: new_event_id}
+    for idx, old_id in enumerate(subgraph[1:], start=1):
+        cand = fnv1_32(f'{new_event_name}_clone_{idx}_{old_id:08x}')
+        while cand in used_ids or cand == 0:
+            cand = (cand + 1) & 0xffffffff
+        id_map[old_id] = cand
+        used_ids.add(cand)
+    return id_map
+
+
 def _adjust_container_bus_volume(body: bytes, delta_db: float) -> bytes:
     """Adjust AkPropID=6 (BusVolume dB) in a BKHD v135 container's NodeBaseParams."""
     if abs(delta_db) < 1e-6 or len(body) < 13:
@@ -204,16 +217,7 @@ def clone_event_with_wems(
     donor_event_id = fnv1_32(donor_event_name)
     subgraph = _collect_reachable_hirc(objs_by_id, donor_event_id)
 
-    # Assign deterministic unique HIRC IDs for every cloned object
-    used_ids = set(objs_by_id.keys())
-    id_map: dict[int, int] = {donor_event_id: new_event_id}
-    used_ids.add(new_event_id)
-    for idx, old_id in enumerate(subgraph[1:], start=1):
-        cand = fnv1_32(f'{new_event_name}_clone_{idx}_{old_id:08x}')
-        while cand in used_ids or cand == 0:
-            cand = (cand + 1) & 0xffffffff
-        id_map[old_id] = cand
-        used_ids.add(cand)
+    id_map = _allocate_event_ids(objs_by_id, subgraph, new_event_name)
 
     # Prepare DIDX + DATA for embedded WEMs (deduplicated by content hash)
     didx_entries = _parse_didx(chunk_map.get(b'DIDX', b''))
@@ -468,6 +472,89 @@ def _register_events_in_soundbanks_info(
         tmp = info_path.with_suffix(info_path.suffix + '.tmp')
         tmp.write_bytes(dvpl.encode(json.dumps(doc, separators=(',', ':')).encode('utf-8')))
         tmp.replace(info_path)
+
+
+_LIGHT_TRACK_EVENT = 'tanks/pc/treads/lt'
+_CZECH_TRACK_EVENT = 'tanks/pc/treads/sol_czech_lt'
+_LIGHT_TRACK_ROUGHNESS_MEDIA = {61091693, 574814248}
+
+
+def _czech_track_bank(raw: bytes) -> bytes:
+    """Clone the light track event and fade its roughness loops at a standstill."""
+    chunks = parse_bnk_chunks(raw)
+    chunk_map = dict(chunks)
+    if b'HIRC' not in chunk_map or chunk_map.get(b'BKHD', b'')[:4] != struct.pack('<I', 135):
+        return raw
+    objects = _parse_hirc(chunk_map[b'HIRC'])
+    by_id = {ident: (kind, body) for kind, ident, body in objects}
+    donor = fnv1_32(_LIGHT_TRACK_EVENT)
+    if by_id.get(donor, (None,))[0] != 4 or fnv1_32(_CZECH_TRACK_EVENT) in by_id:
+        return raw
+
+    subgraph = _collect_reachable_hirc(by_id, donor)
+    ids = _allocate_event_ids(by_id, subgraph, _CZECH_TRACK_EVENT)
+    # v135 GameParameter, Additive Volume, linear interpolation, values in dB.
+    # The pinned client reports residual track speed under 0.04 when stationary.
+    points = [(-2., 0.), (-.12, -80.), (.12, -80.), (2., 0.)]
+    curve = struct.pack('<IBBBIBH', fnv1_32('RTPC_ext_tracks_speed_lt'), 0, 2, 0,
+                        fnv1_32('sol_czech_track_roughness_volume'), 0, len(points))
+    curve += b''.join(struct.pack('<ffI', speed, db, 4) for speed, db in points)
+    patched_media = set()
+    clones = []
+    for ident in subgraph:
+        kind, body = by_id[ident]
+        media = struct.unpack_from('<I', body, 5)[0] if kind == 2 and len(body) >= 13 else None
+        body = _remap_ids_in_bytes(body, ids)
+        if media in _LIGHT_TRACK_ROUGHNESS_MEDIA:
+            if body[-2:] != b'\0\0':
+                return raw
+            body = body[:-2] + b'\x01\x00' + curve
+            patched_media.add(media)
+        clones.append((kind, ids[ident], body))
+    if patched_media != _LIGHT_TRACK_ROUGHNESS_MEDIA:
+        return raw
+    hirc = _build_hirc(objects + clones)
+    return build_bnk_chunks([(tag, hirc if tag == b'HIRC' else body) for tag, body in chunks])
+
+
+def install_czech_track_audio(client_dir: Path, tags) -> bool:
+    """Refresh existing imported tanks without reading the WoT depot."""
+    from .. import dvpl
+    from ..connection import atomic_write
+    from .blitz_xml import _materialize_dir
+
+    data = client_dir/'Data'
+    params = data/'3d/Tanks/Parameters/european'
+    if not params.resolve().is_relative_to(client_dir.resolve()):
+        return False
+    original_field = f'    chassisSoundPC: "{_LIGHT_TRACK_EVENT}"'.encode()
+    updated_field = f'    chassisSoundPC: "{_CZECH_TRACK_EVENT}"'.encode()
+    updates = {}
+    for tag in tags:
+        path = params/f'{tag}.yaml.dvpl'
+        if path.is_file() and not path.is_symlink():
+            contents = dvpl.read(path)
+            if original_field in contents:
+                updates[path] = contents.replace(original_field, updated_field)
+    if not updates:
+        return False
+
+    bank = data/'WwiseSound/tracks.bnk.dvpl'
+    info = bank.with_name('SoundbanksInfo.json.dvpl')
+    if not bank.is_file() or not info.is_file():
+        return False
+    if not bank_has_event(bank, _CZECH_TRACK_EVENT):
+        raw = dvpl.read(bank)
+        patched = _czech_track_bank(raw)
+        if patched == raw:
+            return False
+        _materialize_dir(bank.parent)
+        atomic_write(bank, dvpl.encode(patched), replace_symlink=True)
+    _materialize_dir(bank.parent)
+    _register_events_in_soundbanks_info(info, [('tracks', _LIGHT_TRACK_EVENT, _CZECH_TRACK_EVENT)])
+    for path, contents in updates.items():
+        atomic_write(path, dvpl.encode(contents))
+    return True
 
 
 def install_wheeled_wwise_audio(client_dir: Path, packages_dir: Path, *, force: bool = False) -> bool:

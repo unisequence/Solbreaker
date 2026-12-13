@@ -2,6 +2,11 @@ import struct
 import unittest
 
 from solbreaker.wot_pc.wwise_patcher import (
+    _CZECH_TRACK_EVENT,
+    _LIGHT_TRACK_EVENT,
+    _build_hirc,
+    _czech_track_bank,
+    _parse_hirc,
     build_bnk_chunks,
     clone_event_with_wems,
     fnv1_32,
@@ -66,6 +71,35 @@ class WwisePatcherTest(unittest.TestCase):
             clone_event_with_wems(patched, 'tanks/pc/treads/lt', 'tanks/pc/treads/wheeled', [fake_wem]),
             patched,
         )
+
+    def test_czech_track_event_only_gates_the_two_roughness_loops(self):
+        source = dict(parse_bnk_chunks(_make_minimal_bank(_LIGHT_TRACK_EVENT)))
+        objects = _parse_hirc(source[b'HIRC'])
+        _, _, original_sound = objects[0]
+        objects[1] = (9, 3001, struct.pack('<4I', 3, 1001, 1002, 1003))
+        for sound_id, media in ((1002, 61091693), (1003, 574814248)):
+            body = original_sound[:5] + struct.pack('<I', media) + original_sound[9:]
+            objects.append((2, sound_id, body))
+        source[b'HIRC'] = _build_hirc(objects)
+        bank = build_bnk_chunks(list(source.items()))
+        patched = _czech_track_bank(bank)
+        output = dict(parse_bnk_chunks(patched))
+        new_objects = _parse_hirc(output.pop(b'HIRC'))
+        del source[b'HIRC']
+        self.assertEqual(source, output)
+        self.assertEqual(new_objects[:len(objects)], objects)
+        clones = new_objects[len(objects):]
+        self.assertIn(fnv1_32(_CZECH_TRACK_EVENT), [ident for kind, ident, _ in clones if kind == 4])
+        sounds = {struct.unpack_from('<I', body, 5)[0]: body for kind, _, body in clones if kind == 2}
+        self.assertEqual(len(sounds[9999]), len(original_sound))
+        for media in (61091693, 574814248):
+            curve = sounds[media][len(original_sound)-2:]
+            self.assertEqual(struct.unpack_from('<HI', curve), (1, fnv1_32('RTPC_ext_tracks_speed_lt')))
+            second_point = struct.calcsize('<HIBBBIBHffI')
+            speed, volume, interpolation = struct.unpack_from('<ffI', curve, second_point)
+            self.assertAlmostEqual(speed, -.12)
+            self.assertEqual((volume, interpolation), (-80., 4))
+        self.assertEqual(_czech_track_bank(patched), patched)
 
 
 if __name__ == '__main__':

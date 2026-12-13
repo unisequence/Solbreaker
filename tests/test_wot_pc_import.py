@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -29,6 +30,74 @@ class TestWotPcImporter(unittest.TestCase):
         np.testing.assert_allclose(out, [[-0.5, 3.0, 3.0]], atol=1e-5)
         nrm = _bw_to_dava_norm(np.array([[0.0, 0.0, -1.0]], dtype='<f4'), rot_y_180=True)
         np.testing.assert_allclose(nrm, [[0.0, 1.0, 0.0]], atol=1e-5)
+
+    def test_track_shoes_face_outward_on_a_closed_spline(self):
+        from solbreaker.wot_pc.bigworld import PrimitiveMesh
+        from solbreaker.wot_pc.tracked import _assemble_track_links
+
+        pos = np.array([[0, .05, 0], [.2, 0, -.07], [-.2, 0, -.07]])
+        norms = np.tile([0., 1., 0.], (3, 1))
+        link = PrimitiveMesh(pos, norms, np.zeros((3, 2)), np.array([[0, 1, 2]]), ())
+        points = np.array([
+            [-1, 0, 0], [-1, 0, 1], [-1, .5, 1.5], [-1, 1, 1],
+            [-1, 1, 0], [-1, 1, -1], [-1, .5, -1.5], [-1, 0, -1],
+        ])
+        mesh = _assemble_track_links(link, points, .13, 0)
+        np.testing.assert_allclose(mesh.positions[0], [-1, -.05, 0], atol=1e-6)
+        np.testing.assert_allclose(mesh.normals[0], [0, -1, 0], atol=1e-6)
+        self.assertGreater(mesh.normals[mesh.positions[:, 1].argmax(), 1], .99)
+        np.testing.assert_array_equal(mesh.indices.ravel(), np.arange(len(mesh.positions)))
+
+    def test_damaged_belt_unseats_rear_wheel_and_leaves_front_intact(self):
+        from solbreaker.wot_pc.sc2_patcher import _break_track_belt
+
+        vertices = np.array([
+            [1., -3., 0.], [1.4, -3., 0.], [1.4, -3., 1.], [1., -3., 1.],
+            [1., 3., 0.], [1.4, 3., 0.], [1.4, 3., 1.], [1., 3., 1.],
+        ], dtype='<f4')
+        triangles = np.array([
+            [0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7],
+            [0, 4, 5], [0, 5, 1], [3, 7, 6], [3, 6, 2],
+        ], dtype='<u2')
+        cut_vertices, faces = _break_track_belt(vertices, triangles)
+        np.testing.assert_array_equal(faces[:2], triangles[2:4])
+        np.testing.assert_array_equal(cut_vertices[4:8], vertices[4:8])
+        loose = cut_vertices[len(vertices):]
+        self.assertGreater(float(loose[:, 1].min()), -2.3)
+        self.assertGreater(float(loose[:, 0].max()), 1.65)
+        self.assertLess(float(loose[loose[:, 1] < 0., 2].max()), .35)
+
+    def test_wheel_faces_follow_the_original_bone(self):
+        from solbreaker.wot_pc.bigworld import parse_primitive_pair
+        from solbreaker.wot_pc.tracked import _bound_wheel_components
+
+        vertices = np.zeros((12, 40), dtype='u1')
+        # Rear idler, roadwheel rim, detached roadwheel cap, blended mounting bracket.
+        positions = vertices[:, :12].view('<f4')
+        positions[:, 2] = np.repeat([-2., 1., 1., 0.], 3)
+        vertices[:, 26] = np.repeat([3, 6, 6, 6], 3)
+        vertices[:, 30] = np.repeat([255, 255, 255, 204], 3)
+        payload = struct.pack('<64sI64sI', b'BPVT', 0, b'set3/xyznuviiiwwtbpc', len(vertices))
+        indices = struct.pack('<64sII', b'list', 12, 0) + np.arange(12, dtype='<u2').tobytes()
+        mesh = parse_primitive_pair(indices, payload + vertices.tobytes())
+        wheels = _bound_wheel_components(mesh, ('V_BlendBone', 'WD_R0_BlendBone', 'W_R0_BlendBone'))
+        self.assertEqual([(t.tolist(), follows_ground) for t, follows_ground in wheels], [
+            ([1, 2], True), ([0], False),
+        ])
+
+    def test_reflected_chassis_swaps_ends_without_swapping_tracks(self):
+        from solbreaker.wot_pc.bigworld import PrimitiveMesh
+        from solbreaker.wot_pc.tracked import _reflect_chassis_longitudinal
+
+        pos = np.array([[1., .5, 2.5], [1.2, .5, 2.5], [1.2, .8, 2.5]])
+        norms = np.tile([0., 0., 1.], (3, 1))
+        tri = np.array([[0, 1, 2]])
+        mesh = PrimitiveMesh(pos, norms, np.zeros((3, 2)), tri, ())
+        aligned = _reflect_chassis_longitudinal(mesh)
+        np.testing.assert_array_equal(aligned.positions[:, :2], pos[:, :2])
+        np.testing.assert_array_equal(aligned.positions[:, 2], -pos[:, 2])
+        np.testing.assert_array_equal(aligned.normals[:, 2], -norms[:, 2])
+        np.testing.assert_array_equal(aligned.indices, [[0, 2, 1]])
 
     def test_visual_and_collision_sc2_scg_roundtrip(self):
         pos, nrm, uvs, idx = self._sample_tri()
@@ -239,6 +308,25 @@ class CzechLightTankTests(unittest.TestCase):
         with patch('solbreaker.wot_pc.branches.czech_lt.install_tracked_vehicle') as install:
             install_czech_lt_branch(Path('packages'), Path('client'), tanks=[SQUALL.tag])
         install.assert_called_once_with(Path('packages'), Path('client'), SQUALL, render_icons=True)
+
+    def test_prepared_czech_assets_are_refreshed_when_the_native_flag_is_missing(self):
+        from solbreaker.wot_pc.required import _missing_vehicles, _vehicle_files, branches
+
+        specs, _ = branches()['czech-lt']
+        spec = next(iter(specs.values()))
+        with tempfile.TemporaryDirectory() as temporary:
+            data = Path(temporary)
+            listing = data / f'XML/item_defs/vehicles/{spec.nation}/list.xml.dvpl'
+            listing.parent.mkdir(parents=True)
+            listing.write_bytes(dvpl.encode(
+                f'<root><{spec.tag}><id>{spec.vehicle_id}</id></{spec.tag}></root>'.encode()))
+            paths = [data / relative for relative in _vehicle_files(spec)]
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(dvpl.encode(b'<root/>'))
+            self.assertEqual(_missing_vehicles(data, [spec]), {spec.tag})
+            paths[0].write_bytes(dvpl.encode(b'<root><subnation>czech</subnation></root>'))
+            self.assertEqual(_missing_vehicles(data, [spec]), set())
 
     def test_gun_burst_is_explicit_and_component_ids_stay_unique(self):
         from xml.etree import ElementTree

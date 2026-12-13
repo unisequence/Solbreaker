@@ -21,6 +21,137 @@ def _identity_transform():
     }
 
 
+def _clip_track_face(face, plane):
+    """Keep the nonnegative half of a polygon and interpolate its vertex attributes."""
+    clipped = []
+    distances = face[:, :3] @ plane[:3] + plane[3]
+    for i, current in enumerate(face):
+        previous_distance, current_distance = distances[i-1], distances[i]
+        if (previous_distance < 0.) != (current_distance < 0.):
+            previous = face[i-1]
+            fraction = previous_distance / (previous_distance - current_distance)
+            clipped.append(previous + fraction * (current - previous))
+        if current_distance >= 0.:
+            clipped.append(current)
+    return np.asarray(clipped, dtype=face.dtype).reshape(-1, face.shape[1])
+
+
+def _break_track_belt(vertices, triangles):
+    """Unwrap the belt from the rear wheel and droop the two loose ends."""
+    xyz = vertices[:, :3]
+    lower, upper = xyz.min(axis=0), xyz.max(axis=0)
+    width, length, height = upper - lower
+    cutoff = lower[1] + .19 * length
+    distance = xyz[:, 1] - cutoff
+    sides = distance[triangles]
+    keep = sides.min(axis=1) >= 0.
+    crosses = (sides.min(axis=1) < 0.) & (sides.max(axis=1) > 0.)
+    fragments = []
+    for tri in triangles[crosses]:
+        polygon = _clip_track_face(vertices[tri], np.array([0., 1., 0., -cutoff]))
+        fragments.extend(polygon[[0, i, i+1]] for i in range(1, len(polygon)-1))
+    added = np.asarray(fragments, dtype=vertices.dtype).reshape(-1, vertices.shape[1])
+    indices = len(vertices) + np.arange(len(added)).reshape(-1, 3)
+    loose = np.vstack((vertices, added))
+    reach = np.clip(1. - (loose[:, 1] - cutoff) / (.21 * length), 0., 1.)
+    bend = reach**2 * (3. - 2. * reach)
+    top = np.clip((loose[:, 2] - lower[2]) / height, 0., 1.)
+    outside = np.sign(lower[0] + upper[0])
+    loose[:, 0] += outside * width * bend * (.27 + .65 * top)
+    loose[:, 1] -= width * bend * (.18 + .70 * top)
+    loose[:, 2] -= .68 * height * bend * top
+    return loose, np.vstack((triangles[keep], indices))
+
+
+def break_track_visuals(sc2: bytes, scg: bytes) -> tuple[bytes, bytes]:
+    """Update damaged-track PolygonGroups in a prepared native model."""
+    import zlib
+    from ..dava_proving_scene import _Table, _TypedReader
+
+    if sc2[:8] not in (b'SFV2\x29\0\0\0', b'SFV2\x2f\0\0\0') or scg[:8] != b'SCPG\x01\0\0\0':
+        return sc2, scg
+    if struct.unpack_from('<I', sc2, 20)[0] != 20:
+        return sc2, scg
+    top = _TypedReader(sc2[44:]).load()
+    root = top['#hierarchy'][1][0][1]
+    targets = {}
+    sources = {}
+    other_ids = set()
+    for _, node in root['#hierarchy'][1]:
+        name = node['name'][1]
+        for key, component in node.get('components', (8, {}))[1].items():
+            if key == 'count' or component[1]['comp.typename'][1] != 'RenderComponent':
+                continue
+            batches = component[1]['rc.renderObj'][1]['ro.batches'][1]
+            for _, batch in batches.values():
+                ident = struct.unpack('<Q', batch['rb.datasource'][1])[0]
+                if name in ('chassis_track_crash_L', 'chassis_track_crash_R'):
+                    targets[ident] = (name[-1], batch)
+                elif name in ('chassis_track_L', 'chassis_track_R'):
+                    sources[ident] = name[-1]
+                else:
+                    other_ids.add(ident)
+    if not targets or not sources or targets.keys() & (sources.keys() | other_ids):
+        return sc2, scg
+
+    reader = _TypedReader(scg[16:])
+    chunks = {}
+    groups = {}
+    for _ in range(struct.unpack_from('<I', scg, 8)[0]):
+        start = reader.pos
+        group = {key[1]: value for key, value in reader.load().items()}
+        ident = struct.unpack('<Q', group['#id'][1])[0]
+        chunks[ident] = reader.data[start:reader.pos]
+        if ident in targets or ident in sources:
+            groups[ident] = group
+    if reader.pos != len(reader.data):
+        raise ValueError('Trailing tank geometry data')
+    # The intact belt is the source even on clients that already received an
+    # older damage model. Repeating the upgrade produces the same mesh.
+    donor = {}
+    for ident, side in sources.items():
+        group = groups[ident]
+        donor.setdefault((side, group['vertexFormat']), group)
+    for ident, (side, batch) in targets.items():
+        group = groups[ident]
+        chunks[ident], bounds = _break_track_group(group, donor[side, group['vertexFormat']])
+        batch['rb.aabbox'] = (19, bounds)
+    updated = scg[:16] + b''.join(chunks.values())
+    # Keep the original identifier signature. The descriptor also holds the
+    # geometry CRC, which is checked by the client when it pairs SC2 and SCG.
+    descriptor = struct.pack('<Q', zlib.crc32(updated))
+    return sc2[:36] + descriptor + _Table().encode(top), updated
+
+
+def _break_track_group(group, source):
+    from ..dava_proving_scene import _archive1, _i
+
+    vf = struct.unpack('<i', group['vertexFormat'][1])[0]
+    if vf not in (0x3, 0x18b, 0x18f, 0x19b, 0x19f, 0x1fb, 0x1ff):
+        raise ValueError('Unsupported damaged track vertex format')
+    count = struct.unpack('<i', source['vertexCount'][1])[0]
+    vertices = np.frombuffer(source['vertices'][1], dtype='<f4').reshape(count, -1)
+    triangles = np.frombuffer(source['indices'][1], dtype='<u2').reshape(-1, 3)
+    if vf & 4:
+        if not np.all(vertices.view('<u4')[:, 6] == 0xffffffff):
+            raise ValueError('Unexpected vertex colors in imported track')
+        vertices = vertices.copy()
+        vertices[:, 6] = 0.
+    clipped, indices = _break_track_belt(vertices, triangles)
+    if not len(indices) or len(clipped) > 65535:
+        raise ValueError('Invalid damaged track index buffer after clipping')
+    if vf & 4:
+        clipped.view('<u4')[:, 6] = 0xffffffff
+    group['vertices'] = (6, clipped.tobytes())
+    group['indices'] = (6, indices.astype('<u2').tobytes())
+    group['vertexCount'] = _i(len(clipped))
+    group['indexCount'] = _i(indices.size)
+    group['primitiveCount'] = _i(len(indices))
+    submitted = clipped[indices, :3]
+    bounds = struct.pack('<6f', *submitted.min(axis=(0, 1)), *submitted.max(axis=(0, 1)))
+    return _archive1(group), bounds
+
+
 def _build_sc2_scg(
     root_name: str,
     nodes_spec: list[dict],
@@ -484,12 +615,12 @@ def _build_tank_sc2_from_template(
     # colliding with a PolygonGroup ID makes Instance->parent resolve to a PolygonGroup* and crash
     # NMaterial::GetEffectiveFXName() on preview.
     next_mat_id = max(max_mat_id, max(pg_order, default=0)) + 10
-    tex_to_parent: dict[tuple[int, str], int] = {}
+    tex_to_parent: dict[tuple[int, str, str, bool], int] = {}
     extra_data_nodes = []
 
-    def _get_parent_for_tex(orig_parent_id: int, tex: str, part_key: str) -> int:
+    def _get_parent_for_tex(orig_parent_id: int, tex: str, part_key: str, *, scroll_track: bool = True) -> int:
         nonlocal next_mat_id
-        key = (orig_parent_id, tex, part_key)
+        key = (orig_parent_id, tex, part_key, scroll_track)
         if key in tex_to_parent:
             return tex_to_parent[key]
         pid = next_mat_id
@@ -507,8 +638,8 @@ def _build_tank_sc2_from_template(
             ]
             for tgt in targets:
                 if 'flags' in tgt and tgt['flags'][0] == 8:
-                    tgt['flags'][1]['TEXTURE0_SHIFT_ENABLED'] = (2, b'\x01\x00\x00\x00')
-                elif 'textures' in tgt:
+                    tgt['flags'][1]['TEXTURE0_SHIFT_ENABLED'] = _i(int(scroll_track))
+                elif scroll_track and 'textures' in tgt:
                     tgt['flags'] = (8, {'TEXTURE0_SHIFT_ENABLED': (2, b'\x01\x00\x00\x00')})
         if part_key == 'invisible':
             albedo_val = 'images_pbr/F108_EBR_invisible.tex'
@@ -677,6 +808,8 @@ def _build_tank_sc2_from_template(
             eb_part_key = eb.get('part_key') or part_key
             for bk, bv in orig_batches:
                 orig_idx = int(bk)
+                if 'lod_index' in eb and ro.get(f'rb{orig_idx}.lodIndex') != _i(eb['lod_index']):
+                    continue
                 b = bv[1]
                 orig_pg_id = struct.unpack('<Q', b['rb.datasource'][1])[0]
                 vf = pg_vformats[orig_pg_id]
@@ -716,7 +849,9 @@ def _build_tank_sc2_from_template(
                     new_inst = copy.deepcopy(inst)
                     new_inst['#id'] = (6, struct.pack('<Q', new_inst_id))
                     new_inst['materialName'] = (4, f'ebr_inst_{new_inst_id}')
-                    new_inst['parentMaterialKey'] = _q(_get_parent_for_tex(orig_pid, eb_tex, eb_part_key))
+                    new_inst['parentMaterialKey'] = _q(_get_parent_for_tex(
+                        orig_pid, eb_tex, eb_part_key, scroll_track=eb.get('scroll_track', True),
+                    ))
                     extra_data_nodes.append((8, new_inst))
                     data_nodes_by_id[new_inst_id] = new_inst
                     new_b['rb.nmatname'] = _q(new_inst_id)

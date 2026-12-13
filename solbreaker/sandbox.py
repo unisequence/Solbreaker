@@ -70,7 +70,8 @@ _ABILITY_OCT_MASK = 0x3fff
 TANK_STAT_NAMES = ('Boost', 'Reload', 'Aim', 'Accuracy', 'Turret', 'Hull', 'Damage', 'Health',
                    'Brake', 'Reverse', 'Grip')
 MENU_SPAWN, MENU_HEAL, MENU_DESTROY, MENU_REMOVE, MENU_CLEAR, MENU_RETURN_FIRE = range(6)
-MENU_MISS, MENU_HEALED, MENU_DESTROYED, MENU_REMOVED, MENU_FULL_HEALTH = range(5)
+MENU_MISS, MENU_HEALED, MENU_DESTROYED, MENU_REMOVED, MENU_FULL_HEALTH, MENU_BLOCKED, MENU_REPAIRED = range(7)
+QUICK_OPEN, QUICK_SPAWN, QUICK_HEAL, QUICK_REMOVE, QUICK_RETURN_FIRE = range(6, 11)
 BRANCH_SHOT_BASE = 1 << 30
 # These are client entity IDs, in a separate namespace from arena-body IDs.
 PRACTICE_ENTITY_BASE = 1 << 29
@@ -83,11 +84,13 @@ FAST_RELOAD_SECONDS = .5
 
 # Server -> client capability & notice bits carried in TFS1SBOX advertisements.
 SANDBOX_KEYS = 0x0f
+PLACE_TARGET_KEY = 0x08
 GRAVITY_KEY = 0x10
 FAST_RELOAD_KEY = 0x20
 TELEPORT_KEY = 0x80
 PRACTICE_KEYS = 0x200
 SMOOTH_GROUND_MARKER = 0x1000
+CAP_QUICK_TARGETS = 0x2000
 RESTORE_HP_KEY = 0x4000
 GOD_MODE_KEY = 0x10000
 TIME_STOP_KEY = 1 << 17
@@ -243,18 +246,21 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     editor = (arena.scenario_editor_allowed(account_id)
               if hasattr(arena, 'scenario_editor_allowed') else getattr(arena, 'practice', False))
     if editor:
-        capabilities |= PRACTICE_KEYS | REMOVE_TARGET_KEY
+        capabilities |= PLACE_TARGET_KEY | PRACTICE_KEYS | REMOVE_TARGET_KEY
         if arena.sandbox_enabled:
             capabilities |= CAP_PRACTICE_MENU
+            if not notice:
+                # Feedback uses bits 11–13 to carry the notice number.
+                capabilities |= CAP_QUICK_TARGETS
         if getattr(arena, 'practice_game', None) is not None:
             capabilities |= PICK_TARGET_KEY
     else:
-        capabilities &= ~0x08
+        capabilities &= ~PLACE_TARGET_KEY
     if getattr(arena, 'time_stop_enabled', False):
         capabilities |= TIME_STOP_KEY
     if target_ai_available(arena, account_id):
         capabilities |= CAP_TARGET_AI
-    capabilities |= notice | smooth
+    capabilities |= notice or smooth
     # A missing capability word enables legacy sandbox keys on the client.
     explicit_flags = capabilities or heat or _salvo_vehicle(arena, account_id)
     second = b'\1' + struct.pack('<I', capabilities) if explicit_flags else b'\0'
@@ -589,7 +595,10 @@ class Control:
                     return control
             raise ValueError('Invalid ability request')
         if op == OP_PRACTICE_MENU:
-            if held or length or arg > MENU_RETURN_FIRE:
+            action = arg & 255
+            valid = (QUICK_OPEN <= action <= QUICK_RETURN_FIRE if arg >> 8
+                     else action <= MENU_RETURN_FIRE)
+            if held or length or not valid:
                 raise ValueError('Invalid practice menu request')
             return control
         if op == OP_TARGET_AI:

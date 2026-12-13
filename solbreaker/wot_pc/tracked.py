@@ -7,11 +7,13 @@ Handles only tracked-specific geometry:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from xml.etree.ElementTree import Element
 
 import numpy as np
 
+from ..autocannon import HEAT_PER_ROUND
 from ..connection import atomic_write
 from .. import dvpl
 from .bigworld import (
@@ -19,7 +21,9 @@ from .bigworld import (
     PrimitiveMesh,
     _bw_to_dava_norm,
     _bw_to_dava_pos,
+    _connected_triangles,
     _extract_submesh,
+    load_primitives_from_bytes,
     parse_packed_xml,
 )
 from .icons import render_tank_icons
@@ -97,6 +101,11 @@ class TrackedSpec:
     default_engine_power: int | None = None
     combat_roles: tuple[str, str] | None = None
     wot_xml_nation: str | None = None
+    subnation: str | None = None
+    recoil_mask_depth: float | None = None
+    fit_track_chains: bool = False
+    detailed_tracks: bool = False
+    module_names: dict[str, str] = field(default_factory=dict)
 
 
 def _concat_meshes(meshes: list[PrimitiveMesh]) -> PrimitiveMesh:
@@ -144,7 +153,96 @@ def _find_track_tex_prefix(pool: PackagePool, base_path: str, fallback: str) -> 
     return None
 
 
-def _extract_wheel_components(smesh: PrimitiveMesh) -> list[np.ndarray]:
+def _assemble_track_links(
+    link: PrimitiveMesh,
+    points: np.ndarray,
+    pitch: float,
+    offset: float,
+) -> PrimitiveMesh:
+    """Space rigid shoes uniformly around a closed source spline."""
+    if len(points) < 3 or pitch <= 0:
+        raise ValueError('Invalid track spline or link pitch')
+    edges = np.roll(points, -1, axis=0) - points
+    lengths = np.linalg.norm(edges, axis=1, keepdims=True)
+    if np.any(lengths <= 1e-6):
+        raise ValueError('Repeated points in track spline')
+    directions = edges / lengths
+    tangents = directions + np.roll(directions, 1, axis=0)
+    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
+    t = np.linspace(0.0, 1.0, 16, endpoint=False)[None, :, None]
+    samples = (
+        points[:, None] + t**2 * (3 - 2*t) * edges[:, None]
+        + lengths[:, None] * (
+            t * (1-t)**2 * tangents[:, None]
+            - t**2 * (1-t) * np.roll(tangents, -1, axis=0)[:, None]
+        )
+    ).reshape(-1, 3)
+    samples = np.vstack((samples, samples[0]))
+    distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(samples, axis=0), axis=1))]
+    perimeter = distance[-1]
+    count = max(3, round(perimeter / pitch))
+    if count * len(link.positions) > 65535:
+        raise ValueError('Detailed track exceeds u16 vertex limit')
+    spacing = perimeter / count
+    centers = (np.arange(count) * spacing + offset) % perimeter
+
+    def at(distances):
+        return np.column_stack([np.interp(distances % perimeter, distance, axis) for axis in samples.T])
+
+    # Source shoes have their running surface on +Y and their guide teeth on -Y.
+    # The spline travels forward on the bottom run, so local +Z faces backward there.
+    along = at(centers - spacing/2) - at(centers + spacing/2)
+    along[:, 0] = 0.0
+    along /= np.linalg.norm(along, axis=1, keepdims=True)
+    across = np.broadcast_to([1.0, 0.0, 0.0], along.shape)
+    outward = np.cross(along, across)
+    axes = np.stack((across, outward, along), axis=1)
+    origins = at(centers)
+    return _concat_meshes([
+        replace(
+            link, positions=link.positions @ basis + origin,
+            normals=link.normals @ basis,
+            tangents=link.tangents @ basis if link.tangents is not None else None,
+            binormals=link.binormals @ basis if link.binormals is not None else None,
+        )
+        for basis, origin in zip(axes, origins)
+    ])
+
+
+def _read_detailed_tracks(
+    pool: PackagePool, pc_xml: Element,
+) -> tuple[dict[str, PrimitiveMesh], str]:
+    pair = list(pc_xml.find('chassis'))[-1].find('splineDesc/trackPair')
+    if pair is None:
+        raise ValueError(f'{pc_xml.tag} has no detailed track pair')
+    pitch = float(pair.findtext('segmentLength'))
+    offset = float(pair.findtext('segmentOffset', '0'))
+    tracks = {}
+    textures = set()
+    for side, name in (('L', 'left'), ('R', 'right')):
+        track = parse_packed_xml(pool.read(pair.findtext(name)))
+        unit = float(track.findtext('asset/unit/meter'))
+        knots = track.findall('library_visual_scenes/visual_scene/node/node')
+        knots.sort(key=lambda knot: int(knot.findtext('name').rsplit('loc', 1)[1]))
+        matrices = np.array([knot.findtext('matrix').split() for knot in knots], dtype=float)
+        points = matrices[:, (3, 7, 11)] * unit
+        model = parse_packed_xml(pool.read(pair.findtext(f'segmentModel{name.title()}')))
+        path = model.findtext('nodelessVisual')
+        visual = parse_packed_xml(pool.read(f'{path}.visual_processed'))
+        texture = next(
+            prop.findtext('Texture') for prop in visual.iter('property') if prop.text == 'diffuseMap'
+        )
+        if not texture or not texture.endswith('_AM.dds') or not pool.exists(texture):
+            raise ValueError(f'No albedo for track segment {path}')
+        textures.add(texture.removesuffix('_AM.dds'))
+        link = _concat_meshes(list(load_primitives_from_bytes(pool.read(f'{path}.primitives_processed')).values()))
+        tracks[side] = _assemble_track_links(link, points, pitch, offset)
+    if len(textures) != 1:
+        raise ValueError('Track segments use different texture sets')
+    return tracks, textures.pop()
+
+
+def _extract_wheel_components(smesh: PrimitiveMesh, *, include_face_details=False) -> list[np.ndarray]:
     """Split a side's chassis mesh into intact wheel triangle-index arrays via 3D connected components.
 
     Groups concentric wheel halves (outer + inner roadwheel discs, sprocket rings, hub caps)
@@ -154,34 +252,11 @@ def _extract_wheel_components(smesh: PrimitiveMesh) -> list[np.ndarray]:
     tris = smesh.indices
     if len(tris) == 0:
         return []
-    keys = np.round(pts * 1000.0).astype(np.int64)
-    _, inv = np.unique(keys, axis=0, return_inverse=True)
-    n = int(inv.max()) + 1
-    parent = list(range(n))
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    tri_inv = inv[tris]
-    for a, b, c in tri_inv:
-        ra, rb, rc = _find(int(a)), _find(int(b)), _find(int(c))
-        if ra != rb:
-            parent[rb] = ra
-        if ra != rc:
-            parent[rc] = ra
-
-    comps: dict[int, list[int]] = {}
-    for ti, a in enumerate(tri_inv[:, 0]):
-        comps.setdefault(_find(int(a)), []).append(ti)
-
     # First pass: collect circular wheel/sprocket/idler components (dy ~= dz in 0.40..1.05 m)
     clusters: list[dict] = []
     remaining: list[tuple[float, float, float, float, list[int]]] = []
-    for tlist in comps.values():
-        if len(tlist) < 6:
+    for tlist in _connected_triangles(pts, tris):
+        if len(tlist) < 6 and not include_face_details:
             continue
         p = pts[np.unique(tris[tlist])]
         dy = float(p[:, 1].max() - p[:, 1].min())
@@ -204,15 +279,65 @@ def _extract_wheel_components(smesh: PrimitiveMesh) -> list[np.ndarray]:
 
     # Second pass: absorb concentric hub caps, bolt rings, and inner wheel discs (dy, dz <= 0.50 m)
     # so they move and rotate with their roadwheel instead of floating in static chassis_chassis_L/R.
+    if include_face_details:
+        for cluster in clusters:
+            vertices = pts[np.unique(tris[cluster['tris']])]
+            cluster['radius'] = float(np.ptp(vertices[:, 1:3], axis=0).max()) / 2
+            # Wheel face details are on the outside of the axle and inside its rim.
+            inner, outer = np.sort(np.abs(vertices[:, 0]))[[0, -1]]
+            cluster['face_start'] = .35 * outer + .65 * inner
     for yc, zc, dy, dz, tlist in remaining:
         if dy > 0.50 or dz > 0.50:
             continue
         best = min(clusters, key=lambda cl: float(np.hypot(cl['y'] - yc, cl['z'] - zc)), default=None)
-        if best is not None and float(np.hypot(best['y'] - yc, best['z'] - zc)) <= 0.15:
+        if best is None:
+            continue
+        if float(np.hypot(best['y'] - yc, best['z'] - zc)) <= .15:
             best['tris'].extend(tlist)
+        elif include_face_details:
+            detail = pts[np.unique(tris[tlist])]
+            radius = np.hypot(detail[:, 1] - best['y'], detail[:, 2] - best['z'])
+            if np.abs(detail[:, 0]).min() >= best['face_start'] and radius.max() <= best['radius'] + .025:
+                best['tris'].extend(tlist)
 
     clusters.sort(key=lambda c: -c['z'])
     return [np.asarray(c['tris'], dtype=np.int32) for c in clusters]
+
+
+def _bound_wheel_components(
+    mesh: PrimitiveMesh, bones: tuple[str, ...],
+) -> list[tuple[np.ndarray, bool]]:
+    """Keep the original wheel triangles together, including details disconnected in space."""
+    if mesh.rigid_bones is None:
+        raise ValueError('Expected bone assignments in the tracked chassis mesh')
+    triangle_bones = mesh.rigid_bones[mesh.indices]
+    wheels = []
+    for bone_id, name in enumerate(bones):
+        if not (name.startswith(('W_', 'WD_')) and name.endswith('_BlendBone')):
+            continue
+        triangles = np.flatnonzero(np.all(triangle_bones == bone_id, axis=1))
+        if len(triangles) == 0:
+            raise ValueError(f'No chassis triangles bound to {name}')
+        longitudinal = mesh.positions[mesh.indices[triangles], 2]
+        center = (longitudinal.min() + longitudinal.max()) / 2
+        wheels.append((center, triangles, name.startswith('W_')))
+    if not wheels:
+        raise ValueError('No wheel bones in the tracked chassis')
+    wheels.sort(key=lambda wheel: -wheel[0])
+    return [(triangles, road_wheel) for _, triangles, road_wheel in wheels]
+
+
+def _reflect_chassis_longitudinal(mesh: PrimitiveMesh) -> PrimitiveMesh:
+    """Convert a chassis with a reversed bind-space Z axis to vehicle space."""
+    axes = np.array([1.0, 1.0, -1.0], dtype=np.float32)
+    return replace(
+        mesh,
+        positions=mesh.positions * axes,
+        normals=mesh.normals * axes,
+        indices=flip_winding(mesh.indices),
+        tangents=mesh.tangents * axes if mesh.tangents is not None else None,
+        binormals=mesh.binormals * axes if mesh.binormals is not None else None,
+    )
 
 
 def _build_tracked_chassis_nodes(
@@ -221,12 +346,20 @@ def _build_tracked_chassis_nodes(
     albedo_rgba: dict[str, np.ndarray],
     vis_nodes: list[dict],
     icon_parts: list,
+    detailed_tracks: dict[str, PrimitiveMesh],
+    bone_palettes: dict[str, tuple[str, ...]],
 ) -> int:
     track_groups: dict[str, list[PrimitiveMesh]] = {'L': [], 'R': []}
     chass_groups: dict[str, list[PrimitiveMesh]] = {'L': [], 'R': []}
+    palettes_by_side = {}
     for cname, cmesh in chassis_meshes.items():
         side = 'L' if float(cmesh.positions[:, 0].mean()) < 0.0 else 'R'
-        (track_groups if 'track' in cname.lower() else chass_groups)[side].append(cmesh)
+        if 'track' in cname.lower():
+            track_groups[side].append(cmesh)
+        else:
+            chass_groups[side].append(cmesh)
+            if bone_palettes:
+                palettes_by_side[side] = bone_palettes[cname]
 
     max_wheels = 0
     for side in ('L', 'R'):
@@ -250,6 +383,20 @@ def _build_tracked_chassis_nodes(
                 'albedo_tex': f'images/{spec.tag}_track.tex',
                 'part_key': f'{spec.tag}_track',
             })
+            if side in detailed_tracks:
+                links = detailed_tracks[side]
+                vis_nodes[-1]['extra_batches'] = [{
+                    'lod_index': 0,
+                    'positions': _bw_to_dava_pos(links.positions),
+                    'normals': _bw_to_dava_norm(links.normals),
+                    'tangents': _bw_to_dava_norm(links.tangents) if links.tangents is not None else None,
+                    'binormals': _bw_to_dava_norm(links.binormals) if links.binormals is not None else None,
+                    'uvs': links.uvs,
+                    'indices': flip_winding(links.indices),
+                    'albedo_tex': f'images/{spec.tag}_track_links.tex',
+                    'part_key': f'{spec.tag}_track_links',
+                    'scroll_track': False,
+                }]
             # Native TrackHealth / death visuals switch to chassis_track_crash_L/R when a track breaks.
             crash_pos = track_dava_pos.copy()
             crash_pos[:, 2] = np.maximum(0.0, crash_pos[:, 2] - 0.025)
@@ -268,15 +415,22 @@ def _build_tracked_chassis_nodes(
         if chass_groups[side]:
             smesh = _concat_meshes(chass_groups[side])
             icon_parts.append((_bw_to_dava_pos(smesh.positions), _bw_to_dava_norm(smesh.normals), smesh.uvs, smesh.indices, albedo_rgba['chassis']))
-            wheel_clusters = _extract_wheel_components(smesh)
+            if side in palettes_by_side:
+                wheel_clusters = _bound_wheel_components(smesh, palettes_by_side[side])
+            else:
+                wheel_clusters = [
+                    (cluster, None) for cluster in
+                    _extract_wheel_components(smesh, include_face_details=spec.fit_track_chains)
+                ]
             used_mask = np.zeros(len(smesh.indices), dtype=bool)
-            for w_idx, tri_idxs in enumerate(wheel_clusters, start=1):
+            for w_idx, (tri_idxs, road_wheel) in enumerate(wheel_clusters, start=1):
                 wmask = np.zeros(len(smesh.indices), dtype=bool)
                 wmask[tri_idxs] = True
                 used_mask |= wmask
                 wmesh = _extract_submesh(smesh, wmask)
                 vis_nodes.append({
                     'name': f'chassis_wheel_{side}_{w_idx:02d}',
+                    'road_wheel': road_wheel,
                     'positions': _bw_to_dava_pos(wmesh.positions),
                     'normals': _bw_to_dava_norm(wmesh.normals),
                     'tangents': _bw_to_dava_norm(wmesh.tangents) if wmesh.tangents is not None else None,
@@ -289,7 +443,9 @@ def _build_tracked_chassis_nodes(
                 })
             max_wheels = max(max_wheels, len(wheel_clusters))
             rem_mask = ~used_mask
-            rem_mesh = _extract_submesh(smesh, rem_mask) if rem_mask.any() else smesh
+            if not rem_mask.any():
+                continue
+            rem_mesh = _extract_submesh(smesh, rem_mask)
             vis_nodes.append({
                 'name': f'chassis_chassis_{side}',
                 'positions': _bw_to_dava_pos(rem_mesh.positions),
@@ -350,20 +506,45 @@ def install_tracked_vehicle(
         ]
         if meta.has_two_turrets and meta.stock_turret_prim is not None:
             tex_jobs.append(('turret_stock', find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'turret', turret_prim=meta.stock_turret_prim)))
+        detailed_tracks = {}
+        if spec.detailed_tracks:
+            detailed_tracks, links_pref = _read_detailed_tracks(pool, meta.pc_xml)
+            tex_jobs.append(('track_links', links_pref))
         albedo_rgba, fallback_maps = export_pbr_maps(pool, client_dir, spec.nation_dir, spec.tag, tex_jobs, record_ao_fallback=False)
 
         vis_lods = ('lod1', 'lod2', 'lod0', 'lod3', 'lod4')
-        _, chassis_meshes = read_part_primitives(pool, meta.base_path, 'Chassis', vis_lods)
+        chassis_lods = ('lod0', *vis_lods) if spec.detailed_tracks else vis_lods
+        chassis_lod, chassis_meshes = read_part_primitives(pool, meta.base_path, 'Chassis', chassis_lods)
+        bone_palettes = {}
+        if spec.detailed_tracks:
+            visual = parse_packed_xml(pool.read(f'{meta.base_path}/normal/{chassis_lod}/Chassis.visual_processed'))
+            bone_palettes = {
+                render.findtext('geometry/vertices', '').removesuffix('.vertices'):
+                    tuple(node.text for node in render.findall('node'))
+                for render in visual.iter('renderSet')
+            }
+            bind_transform = next((
+                node.findtext('transform', '') for node in visual.iter('node')
+                if node.findtext('identifier') == 'V_BlendBone'
+            ), '')
+            # The wheel positions and track splines share the chassis bind space.
+            # The Škoda's V_BlendBone reverses Z relative to its hull.
+            if tuple(map(float, bind_transform.split()[:9])) == (1, 0, 0, 0, 1, 0, 0, 0, -1):
+                chassis_meshes = {name: _reflect_chassis_longitudinal(mesh) for name, mesh in chassis_meshes.items()}
+                detailed_tracks = {side: _reflect_chassis_longitudinal(mesh) for side, mesh in detailed_tracks.items()}
+        old_hull_y = meta.hull_pos[1]
         seat_chassis_meshes(chassis_meshes, -0.015, meta)
+        for links in detailed_tracks.values():
+            links.positions[:, 1] += meta.hull_pos[1] - old_hull_y
 
         vis_nodes: list[dict] = []
         icon_parts: list = []
         wheel_pairs = _build_tracked_chassis_nodes(
-            chassis_meshes, spec, albedo_rgba, vis_nodes, icon_parts,
+            chassis_meshes, spec, albedo_rgba, vis_nodes, icon_parts, detailed_tracks, bone_palettes,
         )
         muzzle_map, has_stock_gun, has_stock_turret_gun = append_upper_body_nodes(
             pool, meta, spec.tag, spec.stock, albedo_rgba, vis_lods, vis_nodes, icon_parts,
-            double_barrel=spec.double_barrel,
+            double_barrel=spec.double_barrel, recoil_mask_depth=spec.recoil_mask_depth,
         )
         _add_track_hardpoints(vis_nodes, muzzle_map)
         add_hull_effect_hardpoints(pool, meta.base_path, meta.hull_pos, muzzle_map)
@@ -372,7 +553,7 @@ def install_tracked_vehicle(
         req_guns = tuple(g for g, p in (('gun_02', has_stock_turret_gun), ('gun_03', has_stock_gun), ('gun_05', True)) if p)
         donor_sc2, donor_scg = select_donor_sc2(
             client_dir, spec.nation_dir, turrets=req_turrets, guns=req_guns, min_wheel_pairs=wheel_pairs,
-            require_gun_mask=spec.double_barrel,
+            require_gun_mask=spec.double_barrel or spec.recoil_mask_depth is not None,
         )
         vis_dir = client_dir / f'Data/3d/Tanks/{spec.nation_dir}'
         vis_sc2, vis_scg = _build_tank_sc2_from_template(donor_sc2, donor_scg, spec.tag, vis_nodes, muzzle_dava_map=muzzle_map)
@@ -383,15 +564,17 @@ def install_tracked_vehicle(
         icon_stem = f'{spec.nation}-{spec.tag}'
         if render_icons:
             render_tank_icons(client_dir, icon_stem, icon_parts, pad_big=spec.icon_pad)
+        rapid_recoil = spec.burst or spec.gun_tag in HEAT_PER_ROUND
         write_parameters_yaml(
             client_dir, spec.nation, spec.nation_dir, spec.tag, icon_stem,
             vis_nodes, spec.armor_mm, spec.vehicle_class,
             has_stock=(spec.stock is not None), has_stock_turret_gun=has_stock_turret_gun,
             chassis_node_prefix='chassis_',
-            recoil_fwd=0.05 if spec.burst else 0.75,
-            recoil_dists=(0.14, 0.14, 0.14) if spec.burst else (0.42, 0.38, 0.36),
+            recoil_fwd=0.05 if rapid_recoil else 0.75,
+            recoil_dists=(0.14, 0.14, 0.14) if rapid_recoil else (0.42, 0.38, 0.36),
             marker_height=2.85, shadow_scale=(3.8, 7.2, 1.8),
             enable_suspension=True, suspension_travel=(0.09, 0.04),
+            fit_track_chains=spec.fit_track_chains,
             double_barrel=spec.double_barrel,
         )
         gun_fx = 'wpn_shot_large' if spec.vehicle_class == 'heavyTank' else 'wpn_shot_main'

@@ -231,6 +231,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.practice_reuse_slot = None
         self.practice_spawned = set()
         self.practice_active = set()
+        self.practice_quick_targets = {}
         self.practice_selection = 0
         self.practice_types = {}
         self.practice_game = bot_game if self.scenario_editor else None
@@ -2156,7 +2157,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _sbx_practice_menu(self, account_id, control):
         if self.scenario_editor_allowed(account_id) and self.world is not None:
-            self._practice_menu_action(self.vehicle_for(account_id), control.arg)
+            player = self.vehicle_for(account_id)
+            if control.arg >> 8:
+                self._practice_quick_action(player, control.arg >> 8, control.arg & 255)
+            else:
+                self._practice_menu_action(player, control.arg)
 
     def _sbx_pick_target(self, account_id, control):
         if (self.scenario_editor_allowed(account_id) and self.practice_game is not None
@@ -3119,6 +3124,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             speed = math.hypot(*velocity)
             vehicle.salvo_direction = tuple(v / speed for v in velocity) if speed > 1e-6 else None
         vehicle.duplet_pending = (self.hell_effects is not None
+                                  and not (barrel and barrel.locked)
                                   and self.hell_effects.has(vehicle.entity_id, uprising.DUPLET))
         if following or vehicle.duplet_pending:
             # Group the weapon's stock burst for native prediction. Duplet

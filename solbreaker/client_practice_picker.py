@@ -8,7 +8,7 @@ from . import dvpl, practice_catalog
 from .connection import atomic_write
 
 INDEX = 'solbreaker-targets.bin'
-INDEX_MAGIC = b'SBT3'
+INDEX_MAGIC = b'SBT4'
 INDEX_ROWS = 1024
 INDEX_MODULES = 8192
 INDEX_HEADER = struct.Struct('<4sII')
@@ -19,6 +19,24 @@ PAGE_ROWS = 8
 MODULE_COLUMNS = 5
 NATIONS = ('ussr', 'germany', 'usa', 'china', 'france', 'uk', 'japan', 'other', 'european')
 AMBER = [1., .67, .17, 1.]
+QUICK_MINIMAP_ANCHOR = 'SolbreakerQuickMinimap'
+
+QUICK_STRINGS = {
+    'QuickTitle': ('Targets', 'Мишени'),
+    'QuickNext': ('Next target', 'Следующая мишень'),
+    'QuickDefault': ('Default tank', 'Танк по умолчанию'),
+    'QuickChoose': ('Change', 'Сменить'),
+    'QuickPlace': ('Place target', 'Поставить мишень'),
+    'QuickAim': ('Target under reticle', 'Мишень под прицелом'),
+    'QuickMiss': ('Aim at a target, then press F7', 'Наведи прицел на мишень и нажми F7'),
+    'QuickWait': ('Reading aim…', 'Проверяем прицел…'),
+    'QuickRepair': ('Repair', 'Починить'),
+    'QuickFire0': ('Fire back: off', 'Ответный огонь: выкл.'),
+    'QuickFire1': ('Fire back: on', 'Ответный огонь: вкл.'),
+    'QuickBack': ('Back to targets', 'К мишеням'),
+    'QBlock': ('Cannot place a target here', 'Здесь нельзя поставить мишень'),
+    'QFixed': ('Target repaired', 'Мишень восстановлена'),
+}
 
 STRINGS = {
     'Picker': ('Free battle targets', 'Мишени свободного боя'),
@@ -91,6 +109,7 @@ STRINGS = {
         ('All classes', 'Все классы'), ('Light', 'Лёгкий'), ('Medium', 'Средний'),
         ('Heavy', 'Тяжёлый'), ('Tank destroyer', 'ПТ-САУ')))},
     'PickTier': ('All tiers', 'Все уровни'),
+    **QUICK_STRINGS,
 }
 
 
@@ -163,14 +182,19 @@ def module_records(game, target):
 
 def install(lab):
     game = lab/'client'
-    if (not (game/'Data/XML/item_defs/vehicles/common/nations.xml.dvpl').is_file()
+    vehicles = game/'Data/XML/item_defs/vehicles'
+    if (not (vehicles/'common/nations.xml.dvpl').is_file()
             or not all((game/f'Data/Strings/{locale}.yaml.dvpl').is_file() for locale in ('en', 'ru'))):
         return
     path = lab/'documents'/INDEX
-    if path.is_file() and path.stat().st_size == INDEX_SIZE:
-        with path.open('rb') as source:
-            if source.read(4) == INDEX_MAGIC:
-                return
+    if path.is_file():
+        cached = path.stat()
+        if (cached.st_size == INDEX_SIZE
+                and all(entry.stat().st_mtime_ns <= cached.st_mtime_ns
+                        for entry in vehicles.glob('*/list.xml.dvpl'))):
+            with path.open('rb') as source:
+                if source.read(4) == INDEX_MAGIC:
+                    return
     atomic_write(path, search_index(game))
 
 
@@ -216,20 +240,12 @@ def _row(index):
     return row
 
 
-def patch_menu(document, root, buttons):
-    document['ImportedPackages'].extend(('~res:/UI/Screens/Common/TextFieldPanel.yaml',
-                                         '~res:/UI/Screens/Common/Slider.yaml'))
-    root['components']['UIDataLocalVarsComponent']['data'].append(['int', 'solTargetCommand', '0'])
-    open_button = _button('SolTargetButton', 'Local/SbSandbox', 0., 0., 226., 40, height=70., color='orange')
-    open_button['children'][0]['classes'] = 'header3 text-color-white'
-    open_button['visible'] = False
-    open_button['components']['Anchor'] = {
-        'leftAnchorEnabled': True, 'leftAnchor': 10., 'rightAnchorEnabled': True, 'rightAnchor': 10.}
-    buttons.insert(1, open_button)
-    root['children'].append({'class': 'UITextField', 'name': 'SolTargetCommand',
-                             'visible': False, 'input': False,
-                             'bindings': [['text', 'str(solTargetCommand)']]})
+def _command_field():
+    return {'class': 'UITextField', 'name': 'SolTargetCommand', 'visible': False, 'input': False,
+            'bindings': [['text', 'str(solTargetCommand)']]}
 
+
+def _catalog_panel(back_label='Local/SbPicker'):
     search = {'prototype': 'TextFieldPanel/TextFieldPanel', 'name': 'Search',
               'size': [520., 44.], 'components': {'Anchor': {'topAnchorEnabled': True, 'topAnchor': 12.},
                                                   'SizePolicy': {'horizontalPolicy': 'Ignore',
@@ -254,12 +270,12 @@ def patch_menu(document, root, buttons):
     rows = [_row(i) for i in range(PAGE_ROWS)]
     navigation = [_button('Prev', 'Local/SbPickPrev', 0., 454., 121., 3, height=40.),
                   _button('Next', 'Local/SbPickNext', 399., 454., 121., 4, height=40., color='orange'),
-                  _button('Cancel', 'Local/SbPicker', 145., 507., 230., 52, height=40.)]
+                  _button('Cancel', back_label, 145., 507., 230., 52, height=40.)]
     status = {'class': 'UIStaticText', 'name': 'Status', 'input': False,
               'classes': 'text2 text-color-white-70', 'position': [127., 454.], 'size': [266., 40.],
               'components': {'UITextComponent': {'align': ['HCENTER', 'VCENTER'],
                                                 'fitting': 'FITTING_REDUCE'}}}
-    root['children'].append({
+    return {
         'prototype': 'Common/ResizableDialog', 'name': 'SolTargetPicker',
         'visible': False, 'size': [560., 619.],
         'components': {'Anchor': {'hCenterAnchorEnabled': True, 'vCenterAnchorEnabled': True},
@@ -271,7 +287,96 @@ def patch_menu(document, root, buttons):
                                                                    'verticalValue': 563.}},
              'children': [_mark('Accent', 0., 0., 520.), search, *filters, *rows, *navigation, status]},
         ],
-    })
+    }
+
+
+def patch_quick_hud(document, root):
+    packages = document.setdefault('ImportedPackages', [])
+    changed = False
+    for path in ('~res:/UI/Screens/Common/TextFieldPanel.yaml', '~res:/UI/Screens/Common.yaml'):
+        if path not in packages:
+            packages.append(path)
+            changed = True
+    local_vars = root['components']['UIDataLocalVarsComponent']['data']
+    if not any(item[1] == 'solTargetCommand' for item in local_vars):
+        local_vars.append(['int', 'solTargetCommand', '0'])
+        changed = True
+
+    dock = _button('Dock', 'Local/SbQuickTitle', 0., 0., 133., 40, height=31.)
+    dock['components']['UIAttachLayoutSlaveComponent'] = _attach_above_minimap(8.)
+    dock['children'][0]['components']['Anchor'] = {
+        'leftAnchorEnabled': True, 'leftAnchor': 29., 'rightAnchorEnabled': True, 'rightAnchor': 34.}
+    dock['children'].append(_quick_text('Key', 'F7', 102., 0., 24., 31.))
+    for i, (x, y, w, h) in enumerate(((10., 15., 4., 1.), (19., 15., 4., 1.), (16., 9., 1., 4.),
+                                     (16., 18., 1., 4.), (16., 15., 1., 1.))):
+        dock['children'].append(_rail(f'Tick{i}', x, y, w, h, active=True))
+
+    panel = {
+        'class': 'UIControl', 'name': 'Panel', 'input': False, 'visible': False, 'size': [285., 228.],
+        'components': {
+            'UIAttachLayoutSlaveComponent': _attach_above_minimap(43.),
+            'Background': {'drawType': 'DRAW_FILL', 'color': [.055, .065, .08, .96]},
+        },
+        'children': [
+            _mark('Accent', 0., 0., 285.),
+            _quick_text('NextLabel', 'Local/SbQuickNext', 11., 6., 174., 22.),
+            _quick_text('Selected', 'Local/SbQuickWait', 11., 28., 174., 23., emphasis=True),
+            _button('Choose', 'Local/SbQuickChoose', 187., 16., 87., 1, height=34.),
+            _button('Place', 'Local/SbQuickPlace', 11., 57., 263., 53, height=36., color='orange'),
+            _rail('Divider', 11., 103., 263., 1.),
+            _quick_text('AimedLabel', 'Local/SbQuickAim', 11., 107., 263., 20.),
+            _quick_text('Aimed', 'Local/SbQuickMiss', 11., 129., 263., 22., emphasis=True),
+            _button('Repair', 'Local/SbQuickRepair', 11., 153., 83., 54, height=30.),
+            _button('Remove', 'Local/SbTargetRemove', 100., 153., 174., 56, height=30.),
+            _button('Fire', 'Local/SbQuickFire0', 11., 190., 263., 58, height=30.),
+        ],
+    }
+    quick = {
+        'class': 'UIControl', 'name': 'SolQuickTargets', 'input': False, 'visible': False,
+        'components': {'Anchor': {f'{edge}AnchorEnabled': True
+                                  for edge in ('left', 'right', 'top', 'bottom')},
+                       'StyleSheet': {'styles': '~res:/UI/Screens/Fonts.yaml'}},
+        'children': [dock, panel, _command_field(), _catalog_panel('Local/SbQuickBack'),
+                     module_panel()],
+    }
+    old = next((node for node in root['children'] if node.get('name') == quick['name']), None)
+    if old == quick:
+        return changed
+    if old is not None:
+        root['children'].remove(old)
+    root['children'].insert(-1, quick)
+    return True
+
+
+def _attach_above_minimap(gap):
+    return {'attachId': QUICK_MINIMAP_ANCHOR, 'masterAlign': 'TopLeft',
+            'slaveAlign': 'BottomLeft', 'additionalOffset': [8., -gap]}
+
+
+def _quick_text(name, value, x, y, width, height, *, emphasis=False):
+    weight = '75Bold' if emphasis else '55Roman'
+    return {'class': 'UIStaticText', 'name': name, 'input': False, 'position': [x, y],
+            'size': [width, height], 'components': {'UITextComponent': {
+                'text': value, 'align': ['LEFT', 'VCENTER'], 'fitting': 'FITTING_REDUCE',
+                'fontPath': f'~res:/Fonts/HelveticaNeueWorld-{weight}.ttf',
+                'fontSize': 17. if emphasis else 14.,
+                'colorInheritType': 'COLOR_IGNORE_PARENT',
+                'color': [.96, .97, .99, 1.] if emphasis else [.78, .82, .87, 1.],
+            }}}
+
+
+def patch_menu(document, root, buttons):
+    document['ImportedPackages'].extend(('~res:/UI/Screens/Common/TextFieldPanel.yaml',
+                                         '~res:/UI/Screens/Common/Slider.yaml'))
+    root['components']['UIDataLocalVarsComponent']['data'].append(['int', 'solTargetCommand', '0'])
+    open_button = _button('SolTargetButton', 'Local/SbSandbox', 0., 0., 226., 40, height=70., color='orange')
+    open_button['children'][0]['classes'] = 'header3 text-color-white'
+    open_button['visible'] = False
+    open_button['components']['Anchor'] = {
+        'leftAnchorEnabled': True, 'leftAnchor': 10., 'rightAnchorEnabled': True, 'rightAnchor': 10.}
+    buttons.insert(1, open_button)
+    root['children'].append(_command_field())
+    root['children'].append(_catalog_panel())
     root['children'].append(module_panel())
     root['children'].append(_sandbox_panel('SolSandboxHub', 'Sandbox', 354., [
         _button('Targets', 'Local/SbPicker', 0., 10., 520., 52, height=52.),

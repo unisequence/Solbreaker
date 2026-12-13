@@ -38,6 +38,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define FIELD(p, o) (*(uint32_t *)((uintptr_t)(p) + (o)))
 #define STDCALL __attribute__((stdcall))
 #define THISCALL __attribute__((thiscall))
+#define HEAT_ARC_SEGMENTS 40u
 #define BOOST 1u
 #define FLIGHT 2u
 #define ASCEND 4u
@@ -68,6 +69,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define TOGGLE_MAP_BORDER (1u << 25)
 #define TANK_STATS (1u << 29)
 #define PRACTICE_MENU (1u << 30)
+#define QUICK_TARGETS_CAP 0x2000u
 #define SMOOTH_GROUND_MARKER 0x1000u
 #define PRACTICE_FEEDBACK (1u << 31)
 #define MAP_BORDER_OPEN (1u << 26)
@@ -111,6 +113,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 /* The pinned keyboard registry uses 0 through 0x32 for stock actions. */
 #define FIRST_SANDBOX_ACTION 0x33u
 #define SANDBOX_ACTION_COUNT 15u
+#define PLACE_TARGET_KEY (1u << 3)
 #define TELEPORT_KEY (1u << 5)
 #define RESTORE_HP_KEY (1u << 9)
 #define GOD_MODE_KEY (1u << 10)
@@ -170,7 +173,7 @@ static const NativeString binding_captions[][2] = {
     {{"Local/SbAbl2", 12, 15}, {"", 0, 15}},
     {{"Local/SbAbl3", 12, 15}, {"", 0, 15}},
 };
-static const uint8_t visible_bindings[] = {1, 2, 6, 10, 11, 13, 14};
+static const uint8_t visible_bindings[] = {1, 2, 3, 6, 10, 11, 13, 14};
 #define VISIBLE_SANDBOX_ACTIONS (sizeof(visible_bindings) - 2u)
 
 typedef struct { float x, y, z; } Vector;
@@ -187,7 +190,8 @@ typedef struct {
     uint32_t state, ends, shown, ident;
 } AbilitySlot;
 enum { PICKER_RECORDS = 1024, PICKER_ROWS = 8, PICKER_MODULES = 8192, PICKER_SLOTS = 4, MODULE_COLUMNS = 5, TANK_STAT_COUNT = 11 };
-#define PICKER_MAGIC 0x33544253u  /* SBT3 */
+#define PICKER_MAGIC 0x34544253u  /* SBT4 */
+#define PICKER_MAGIC_V3 0x33544253u
 typedef struct {
     uint16_t id;
     uint8_t tier, nation, kind, reserved;
@@ -216,6 +220,16 @@ typedef struct {
     const PickerEntry *module_entry;
     unsigned module_selected[PICKER_SLOTS];
 } TargetPicker;
+
+typedef struct {
+    void *root, *dock, *panel, *command;
+    void *selected, *aimed, *choose, *place, *repair, *remove, *fire, *fire_label;
+    void *capture_window;
+    unsigned last, serial, open, hotkey, shown, ready, dirty;
+    unsigned model, target, returns_fire;
+    uint32_t requested_at;
+} QuickTargets;
+enum { QUICK_OPEN = 6, QUICK_SPAWN, QUICK_HEAL, QUICK_REMOVE, QUICK_RETURN_FIRE };
 #define LEGACY_PROFILE_BYTES 102
 #define LEGACY_ROOM_BYTES 57
 #define EXTRA_TEAM_SLOTS 22u
@@ -334,11 +348,16 @@ typedef struct {
     void *salvo_arc;
     void *salvo_steps[55];
     uint32_t salvo_start, salvo_duration, salvo_lit, salvo_playing, salvo_fx_playing, salvo_fx_fired;
-    void *autocannon_hud, *autocannon_lock, *autocannon_bars[10];
+    void *autocannon_hud, *autocannon_fill[2], *autocannon_bars[2][HEAT_ARC_SEGMENTS];
     uint32_t autocannon_active, autocannon_status, autocannon_held, autocannon_report;
+    uint32_t autocannon_heat_started;
+    float autocannon_heat_from, autocannon_heat_drawn[2];
+    void *magazine_hud, *magazine_fill, *magazine_count, *magazine_stock;
+    uint32_t magazine_status, magazine_applied, magazine_checked;
     uint8_t stats[TANK_STAT_COUNT];
     TargetPicker picker;
     SetupEditor setup;
+    QuickTargets quick;
     AbilitySlot abilities[7];
     uint32_t ability_token, pending_abilities;
     unsigned supply_level, supply_displayed, supply_pulse_activity;
@@ -757,11 +776,19 @@ static int foreground(uint32_t delta, Sandbox *s) {
            && pid == (*(Process *)(0x036ef330u + delta))();
 }
 
-static int battle_input_active(uint32_t delta) {
+static void *battle_window(uint32_t delta) {
     typedef void *(*CurrentWindow)(void);
-    void *window = ((CurrentWindow)(0x00ab0560u + delta))();
+    return ((CurrentWindow)(0x00ab0560u + delta))();
+}
+
+static int battle_input_active(uint32_t delta) {
+    void *window = battle_window(delta);
     return window && FIELD(window, 0xb0) == 2 && *(uint8_t *)((uintptr_t)window + 0xa7);
 }
+
+static void quick_targets_close(uint32_t delta, Sandbox *s, int recapture);
+static void quick_targets_update(uint32_t delta, Sandbox *s);
+static void bind_quick_targets(uint32_t delta, Sandbox *s, void *root);
 
 static void clear_view(Sandbox *s) {
     __atomic_store_n(&s->active_view, 0, __ATOMIC_RELAXED);
@@ -814,6 +841,11 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->sense_item_own = s->sense_item_last_trigger = 0;
     s->autocannon_active = s->autocannon_status = s->autocannon_held = s->autocannon_report = 0;
     boss_visible(s->autocannon_hud, 0, delta);
+    s->magazine_status = s->magazine_applied = 0;
+    boss_visible(s->magazine_hud, 0, delta);
+    quick_targets_close(delta, s, 0);
+    boss_visible(s->quick.root, 0, delta);
+    s->quick.shown = 0;
     temporal_audio_gain(delta, s, 100u);
     s->temporal_release_gain = 0;
     clear_view(s);
@@ -1023,6 +1055,7 @@ static void sandbox_notice(uint32_t delta, Sandbox *s, uint32_t index) {
         {"Local/SbTmGone", 14, 15}, {"Local/SbTmFull", 14, 15},
         {"Local/SiWait", 12, 15}, {"Local/SiBusy", 12, 15},
         {"Local/SiLoad", 12, 15}, {"Local/SiMiss", 12, 15},
+        {"Local/SbQBlock", 14, 15}, {"Local/SbQFixed", 14, 15},
     };
     void *controller = s->notice_controller;
     void *localization = (void *)FIELD(0x471eea0u + delta, 0);
@@ -1512,13 +1545,86 @@ static void supplier_pulse_message(uint32_t delta, const uint32_t *first, const 
     }
 }
 
+static float autocannon_segment_fill(float level, unsigned index) {
+    float fill = level - (float)index;
+    return fill < 0.f ? 0.f : fill > 1.f ? 1.f : fill;
+}
+
+static void autocannon_hud_frame(uint32_t delta, Sandbox *s, uint32_t now) {
+    if (!s->autocannon_hud || !s->autocannon_active) return;
+    unsigned locked = (s->autocannon_status & 0x100u) != 0;
+    float target = (s->autocannon_status & 0x0fu) * (HEAT_ARC_SEGMENTS / 10u);
+    uint32_t elapsed = now - s->autocannon_heat_started;
+    float level = target;
+    if (elapsed < 150u) {
+        float remaining = 1.f - elapsed / 150.f;
+        level += (s->autocannon_heat_from - target) * remaining * remaining;
+    }
+    float previous = s->autocannon_heat_drawn[locked];
+    if (level == previous) return;
+
+    typedef void (THISCALL *SetPoint)(void *, const Point *);
+    SetPoint set_scale = (SetPoint)(0xcff760u + delta);
+    for (unsigned i = 0; i < HEAT_ARC_SEGMENTS; ++i) {
+        void *segment = s->autocannon_bars[locked][i];
+        float before = autocannon_segment_fill(previous, i);
+        float after = autocannon_segment_fill(level, i);
+        if (!segment || before == after) continue;
+        if (after > 0.f) set_scale(segment, &(Point){after, 1.f});
+        if ((before > 0.f) != (after > 0.f)) boss_visible(segment, after > 0.f, delta);
+    }
+    s->autocannon_heat_drawn[locked] = level;
+}
+
 static void autocannon_hud(uint32_t delta, Sandbox *s) {
     if (!s->autocannon_hud) return;
-    unsigned level = s->autocannon_status & 0x0fu;
+    unsigned locked = (s->autocannon_status & 0x100u) != 0;
+    autocannon_hud_frame(delta, s, clock_ms(delta));
+    boss_visible(s->autocannon_fill[0], !locked, delta);
+    boss_visible(s->autocannon_fill[1], locked, delta);
     boss_visible(s->autocannon_hud, s->autocannon_active, delta);
-    for (unsigned i = 0; i < 10u; ++i)
-        boss_visible(s->autocannon_bars[i], i < level, delta);
-    boss_visible(s->autocannon_lock, !!(s->autocannon_status & 0x100u), delta);
+}
+
+static void magazine_hud(uint32_t delta, Sandbox *s, uint32_t now) {
+    if (!s->magazine_hud || !s->magazine_fill || !s->magazine_count) return;
+    unsigned capacity = s->magazine_status >> 8;
+    unsigned count = s->magazine_status & 0xffu;
+    if (capacity <= 1u && !s->magazine_stock) return;
+
+    // The reticle can rebuild Shells after a settings change. Reacquire the live
+    // control before touching it and keep its stock layout and reload handlers.
+    void *stock = find_control(s->battle_controls_root, "**/Shells", delta);
+    typedef void (THISCALL *SetPoint)(void *, const Point *);
+    SetPoint set_scale = (SetPoint)(0xcff760u + delta);
+    s->magazine_checked = now;
+    if (capacity <= 1u) {
+        if (stock && stock == s->magazine_stock) set_scale(stock, &(Point){1.f, 1.f});
+        boss_visible(s->magazine_hud, 0, delta);
+        s->magazine_stock = 0;
+        s->magazine_applied = 0;
+        return;
+    }
+    if (!stock) {
+        boss_visible(s->magazine_hud, 0, delta);
+        s->magazine_stock = 0;
+        return;
+    }
+    if (stock != s->magazine_stock) {
+        set_scale(stock, &(Point){.001f, .001f});
+        s->magazine_stock = stock;
+        s->magazine_applied = 0;
+    }
+    if (s->magazine_applied != s->magazine_status) {
+        boss_visible(s->magazine_hud, 1, delta);
+        boss_visible(s->magazine_fill, count != 0, delta);
+        if (count) set_scale(s->magazine_fill, &(Point){(float)count / capacity, 1.f});
+        NativeString text = {{0}, 0, 15};
+        if (count >= 100u) text.text[text.size++] = '0' + count / 100u;
+        if (count >= 10u) text.text[text.size++] = '0' + count / 10u % 10u;
+        text.text[text.size++] = '0' + count % 10u;
+        ((void (THISCALL *)(void *, const NativeString *))(0xb8e900u + delta))(s->magazine_count, &text);
+        s->magazine_applied = s->magazine_status;
+    }
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1528,6 +1634,17 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
     typedef int (*Original)(uint32_t, const uint32_t *, const uint32_t *,
                             const uint32_t *, const uint32_t *);
 #endif
+    if (first && end == first+6 && first[0] == 0x31534654u && first[1] == 0x47525451u) {
+        Sandbox *s = state(delta, 0);
+        if (s && s->thread == thread_id() && s->token && first[2] == s->token
+                && s->quick.open && first[3] == s->quick.serial) {
+            s->quick.model = first[4] & 65535u;
+            s->quick.target = first[4] >> 16;
+            s->quick.returns_fire = !!first[5];
+            s->quick.ready = s->quick.dirty = 1;
+        }
+        return 1;
+    }
     if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x54525254u
             && second == second_end) {
         Sandbox *s = state(delta, 0);
@@ -1598,8 +1715,21 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
             && second == second_end) {
         Sandbox *s = state(delta, 0);
         uint32_t status = first[2];
-        if (s && s->token && s->thread == thread_id()
+        if (s && s->thread == thread_id() && (status >> 31) && !(status & ~0x8000ffffu)) {
+            unsigned capacity = (status >> 8) & 0xffu;
+            if ((status & 0xffu) <= capacity) {
+                s->magazine_status = status & 0xffffu;
+                magazine_hud(delta, s, clock_ms(delta));
+            }
+        } else if (s && s->token && s->thread == thread_id()
                 && !(status & ~0x10fu) && (status & 0x0fu) <= 10u) {
+            uint32_t now = clock_ms(delta);
+            unsigned locked = (s->autocannon_status & 0x100u) != 0;
+            autocannon_hud_frame(delta, s, now);
+            s->autocannon_heat_from = s->autocannon_active
+                ? s->autocannon_heat_drawn[locked]
+                : (status & 0x0fu) * (HEAT_ARC_SEGMENTS / 10u);
+            s->autocannon_heat_started = now;
             s->autocannon_active = 1u;
             s->autocannon_status = status;
             autocannon_hud(delta, s);
@@ -1868,6 +1998,8 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     unsigned feedback = (capabilities >> 11) & 7;
                     if ((capabilities & PRACTICE_FEEDBACK) && feedback < 5)
                         sandbox_notice(delta, s, 29 + feedback);
+                    else if ((capabilities & PRACTICE_FEEDBACK) && feedback < 7)
+                        sandbox_notice(delta, s, 38 + feedback - 5);
                     if (capabilities & MAP_BORDER_NOTICES)
                         sandbox_notice(delta, s, (capabilities & MAP_BORDER_OPEN) ? 26 :
                                        (capabilities & MAP_BORDER_CLOSED) ? 27 : 28);
@@ -1894,7 +2026,8 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                               | ((capabilities & 0x4000) ? RESTORE_HP_KEY : 0)
                               | ((capabilities & 0x10000) ? GOD_MODE_KEY : 0)
                               | ((capabilities & REMOVE_TARGET) ? REMOVE_TARGET_KEY : 0)
-                              | (capabilities & (PICK_TARGET | TARGET_AI | TOGGLE_MAP_BORDER | TANK_STATS | PRACTICE_MENU));
+                              | (capabilities & (PICK_TARGET | TARGET_AI | TOGGLE_MAP_BORDER |
+                                                 TANK_STATS | PRACTICE_MENU | QUICK_TARGETS_CAP));
             s->last_report = 0;
         }
         return 1;
@@ -1928,6 +2061,8 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         s->role_token = s->role_state = s->role_keys = 0;
         s->swap_token = 0;
         s->battle_controls_root = 0;
+        if (s->quick.open && s->picker.menu == s->quick.root) s->picker.menu = 0;
+        __builtin_memset(&s->quick, 0, sizeof(s->quick));
         __builtin_memset(&s->vote, 0, sizeof(s->vote));
         __builtin_memset(&s->draw, 0, sizeof(s->draw));
         s->sense_objective_end = 0;
@@ -1945,8 +2080,12 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         s->salvo_arc = 0;
         __builtin_memset(s->salvo_steps, 0, sizeof(s->salvo_steps));
         s->salvo_start = s->salvo_duration = s->salvo_lit = s->salvo_playing = s->salvo_fx_playing = s->salvo_fx_fired = 0;
-        s->autocannon_hud = s->autocannon_lock = 0;
+        s->autocannon_hud = 0;
+        __builtin_memset(s->autocannon_fill, 0, sizeof(s->autocannon_fill));
         __builtin_memset(s->autocannon_bars, 0, sizeof(s->autocannon_bars));
+        __builtin_memset(s->autocannon_heat_drawn, 0, sizeof(s->autocannon_heat_drawn));
+        s->magazine_hud = s->magazine_fill = s->magazine_count = s->magazine_stock = 0;
+        s->magazine_status = s->magazine_applied = 0;
         s->temporal_panel = s->temporal_label = 0;
         s->recovery_panel = s->recovery_label = 0;
         __builtin_memset(s->recovery_rings, 0, sizeof(s->recovery_rings));
@@ -2006,7 +2145,7 @@ static void report_autocannon(uint32_t delta, Sandbox *s, uint32_t now, uint32_t
 static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     resume_sense_aim(delta, s, now);
     range_ability_hud(delta, s, now);
-    if (!foreground(delta, s) || !s->key_state || !battle_input_active(delta)) {
+    if (s->quick.open || !foreground(delta, s) || !s->key_state || !battle_input_active(delta)) {
         report_autocannon(delta, s, now, 0);
         s->previous_keys = SANDBOX_KEYS | JUMP_KEY | ABILITY_KEYS;
         s->pending_actions = 0;
@@ -2043,6 +2182,7 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
         sandbox_notice(delta, s, 4 + !!(s->toggles & MISSILE_VIEW));
     }
     if (changes & JUMP_KEY) s->pending_actions |= GRAVITY_JUMP;
+    if (changes & PLACE_TARGET_KEY) s->pending_actions |= SPAWN_TARGET;
     if (changes & TELEPORT_KEY) s->pending_actions |= TELEPORT;
     if (changes & GOD_MODE_KEY) {
         s->toggles ^= GOD_MODE;
@@ -3102,6 +3242,12 @@ void THISCALL sandbox_draw(void *scene) {
         temporal_audio_update(delta, s, now);
         temporal_update_hud(delta, s, now);
     }
+    if (s && s->autocannon_active && s->autocannon_hud && s->thread == thread_id())
+        autocannon_hud_frame(delta, s, clock_ms(delta));
+    if (s && s->magazine_hud && s->magazine_status > 0x1ffu && s->thread == thread_id()) {
+        uint32_t now = clock_ms(delta);
+        if (now - s->magazine_checked >= 250u) magazine_hud(delta, s, now);
+    }
     if (s && s->salvo_duration && s->salvo_arc && s->thread == thread_id()) {
         uint32_t now = clock_ms(delta);
         uint32_t elapsed = now - s->salvo_start;
@@ -3126,7 +3272,8 @@ void THISCALL sandbox_draw(void *scene) {
                 if (s->salvo_steps[i]) boss_visible(s->salvo_steps[i], i < lit, delta);
         }
     }
-    if (s && s->owner && s->thread == thread_id() && (s->role_state || s->swap_token || s->picker.menu))
+    if (s && s->owner && s->thread == thread_id()
+            && (s->role_state || s->swap_token || s->picker.menu || s->quick.root))
         boss_picker_update(delta, s);
     if (!s || s->thread != thread_id() || s->scene != (uint32_t)scene) {
         draw(scene);
@@ -3269,6 +3416,8 @@ void THISCALL sandbox_boss_menu_open(void *menu, uint32_t action) {
     typedef void (THISCALL *Open)(void *, uint32_t);
     typedef void (THISCALL *ShowExit)(void *);
     uint32_t delta = sandbox_delta();
+    Sandbox *s = state(delta, 0);
+    if (s && s->thread == thread_id()) quick_targets_close(delta, s, 0);
     void *context = (void *)FIELD(menu, 0x164);
     void *logic = context ? ((Get)FIELD(FIELD(context, 0), 0xa0))(context) : 0;
     void *avatar = logic && FIELD(logic, 0) == 0x03801fc4u + delta
@@ -3797,11 +3946,12 @@ BOSS_UI static int target_catalog(uint32_t delta, TargetPicker *p) {
         p->catalog = (*(Allocate *)(0x036ef224u + delta))(0, sizeof(*p->catalog), 0x3000, 4);
         if (!p->catalog) return 0;
     }
-    if (p->catalog->magic != PICKER_MAGIC &&
+    if (p->catalog->magic != PICKER_MAGIC && p->catalog->magic != PICKER_MAGIC_V3 &&
             !read_setting(delta, "..\\documents\\solbreaker-targets.bin",
                           p->catalog, sizeof(*p->catalog)))
         p->catalog->magic = 0;
-    return p->catalog->magic == PICKER_MAGIC && p->catalog->count <= PICKER_RECORDS
+    return (p->catalog->magic == PICKER_MAGIC || p->catalog->magic == PICKER_MAGIC_V3)
+        && p->catalog->count <= PICKER_RECORDS
         && p->catalog->modules_count <= PICKER_MODULES;
 }
 
@@ -4070,6 +4220,164 @@ BOSS_UI static void target_render_modules(uint32_t delta, const TargetPicker *p)
     }
 }
 
+BOSS_UI static void quick_capture(uint32_t delta, void *window, unsigned mode) {
+    /* Window::SetCursorCapture also updates DAVA's mouse event routing. */
+    typedef void (THISCALL *SetCapture)(void *, unsigned);
+    ((SetCapture)(0xab9eb0u + delta))(window, mode);
+}
+
+BOSS_UI static void bind_quick_targets(uint32_t delta, Sandbox *s, void *root) {
+    QuickTargets *q = &s->quick;
+    if (q->open) {
+        if (s->picker.menu == q->root) s->picker.menu = 0;
+        if (q->capture_window && q->capture_window == battle_window(delta)
+                && FIELD(q->capture_window, 0xb0) == 0)
+            quick_capture(delta, q->capture_window, 2);
+        q->open = q->ready = 0;
+        q->capture_window = 0;
+    }
+    q->root = find_control(root, "SolQuickTargets", delta);
+    q->command = 0;
+    if (!q->root) return;
+    q->dock = find_control(q->root, "Dock", delta);
+    q->panel = find_control(q->root, "Panel", delta);
+    q->command = find_control(q->root, "SolTargetCommand", delta);
+    q->selected = find_control(q->panel, "Selected", delta);
+    q->aimed = find_control(q->panel, "Aimed", delta);
+    q->choose = find_control(q->panel, "Choose", delta);
+    q->place = find_control(q->panel, "Place", delta);
+    q->repair = find_control(q->panel, "Repair", delta);
+    q->remove = find_control(q->panel, "Remove", delta);
+    q->fire = find_control(q->panel, "Fire", delta);
+    q->fire_label = find_control(q->fire, "Caption", delta);
+    q->last = q->command ? picker_value(q->command, delta) : 0;
+    q->shown = 0;
+}
+
+BOSS_UI static void quick_targets_show_panel(uint32_t delta, Sandbox *s) {
+    QuickTargets *q = &s->quick;
+    TargetPicker *p = &s->picker;
+    if (p->menu == q->root) {
+        boss_visible(p->panel, 0, delta);
+        boss_visible(p->modules_panel, 0, delta);
+        p->menu = 0;
+        p->module_entry = 0;
+        p->open = 0;
+    }
+    boss_visible(q->dock, 1, delta);
+    boss_visible(q->panel, q->open, delta);
+}
+
+BOSS_UI static void quick_targets_close(uint32_t delta, Sandbox *s, int recapture) {
+    QuickTargets *q = &s->quick;
+    if (!q->open) return;
+    q->open = q->ready = 0;
+    quick_targets_show_panel(delta, s);
+    if (recapture && q->capture_window && q->capture_window == battle_window(delta)
+            && FIELD(q->capture_window, 0xb0) == 0)
+        quick_capture(delta, q->capture_window, 2);
+    q->capture_window = 0;
+}
+
+BOSS_UI static void quick_target_name(uint32_t delta, TargetPicker *p, void *label,
+                                      unsigned id, const char *fallback) {
+    if (id && target_catalog(delta, p)) {
+        for (unsigned i = 0; i < p->catalog->count; ++i) {
+            const PickerEntry *entry = &p->catalog->entry[i];
+            if (entry->id != id) continue;
+            target_text(delta, label, entry->key, entry->key[0] == '#');
+            return;
+        }
+    }
+    target_text(delta, label, fallback, 1);
+}
+
+BOSS_UI static int quick_request(uint32_t delta, Sandbox *s, unsigned action) {
+    return send_control_value(delta, s, PRACTICE_MENU, (Vector){0, 0, 0},
+                              (s->quick.serial << 8) | action);
+}
+
+BOSS_UI static void quick_targets_update(uint32_t delta, Sandbox *s) {
+    typedef int16_t (STDCALL *Key)(int);
+    QuickTargets *q = &s->quick;
+    if (!q->command) return;
+    unsigned available = s->token && (s->allowed_keys & QUICK_TARGETS_CAP);
+    if (q->shown != available) {
+        q->shown = available;
+        if (!available) quick_targets_close(delta, s, 1);
+        boss_visible(q->root, available, delta);
+    }
+    unsigned pressed = available && s->key_state && foreground(delta, s)
+                       && ((Key)s->key_state)(0x76) < 0; /* F7 */
+    unsigned toggle = pressed && !q->hotkey;
+    q->hotkey = pressed;
+    unsigned value = picker_value(q->command, delta);
+    unsigned action = value != q->last ? value % 64 : 0;
+    q->last = value;
+    if (!available) return;
+    if (toggle || action == 40) {
+        if (q->open) {
+            quick_targets_close(delta, s, 1);
+        } else if (battle_input_active(delta) || !s->picker.menu) {
+            q->requested_at = clock_ms(delta);
+            unsigned serial = q->requested_at & 0xffffffu;
+            q->serial = serial && serial != q->serial ? serial : q->serial % 0xffffffu + 1;
+            if (!quick_request(delta, s, QUICK_OPEN)) return;
+            q->capture_window = battle_input_active(delta) ? battle_window(delta) : 0;
+            q->open = q->dirty = 1;
+            q->ready = 0;
+            quick_targets_show_panel(delta, s);
+            if (q->capture_window) quick_capture(delta, q->capture_window, 0);
+        }
+        action = 0;
+    }
+    if (!q->open) return;
+    uint32_t now = clock_ms(delta);
+    if (!q->ready && now - q->requested_at >= 1500u) {
+        q->requested_at = now;
+        quick_request(delta, s, QUICK_OPEN);
+    }
+    if (q->dirty) {
+        q->dirty = 0;
+        quick_target_name(delta, &s->picker, q->selected, q->ready ? q->model : 0,
+                          q->ready ? "Local/SbQuickDefault" : "Local/SbQuickWait");
+        quick_target_name(delta, &s->picker, q->aimed, q->ready ? q->target : 0,
+                          q->ready ? "Local/SbQuickMiss" : "Local/SbQuickWait");
+        boss_visible(q->choose, !!(s->allowed_keys & PICK_TARGET), delta);
+        boss_visible(q->place, q->ready, delta);
+        unsigned aimed = q->ready && q->target;
+        boss_visible(q->repair, aimed, delta);
+        boss_visible(q->remove, aimed, delta);
+        boss_visible(q->fire, aimed, delta);
+        if (aimed)
+            target_text(delta, q->fire_label, q->returns_fire ? "Local/SbQuickFire1" :
+                        "Local/SbQuickFire0", 1);
+    }
+    TargetPicker *p = &s->picker;
+    if (p->menu == q->root) {
+        if (action == 52) quick_targets_show_panel(delta, s);
+        return;
+    }
+    if (action == 1 && (s->allowed_keys & PICK_TARGET)) {
+        p->panel = find_control(q->root, "SolTargetPicker", delta);
+        p->modules_panel = find_control(q->root, "SolTargetModules", delta);
+        if (!bind_picker_controls(delta, p)) return;
+        p->menu = q->root;
+        p->command = q->command;
+        p->stock = p->hub = p->ai = p->stats = p->target_menu = 0;
+        p->module_entry = 0;
+        p->last = 0; /* update_target_picker consumes the current catalog-open event. */
+        boss_visible(q->dock, 0, delta);
+        boss_visible(q->panel, 0, delta);
+    } else if (q->ready) {
+        unsigned op = action == 53 ? QUICK_SPAWN :
+                      action == 54 && q->target ? QUICK_HEAL :
+                      action == 56 && q->target ? QUICK_REMOVE :
+                      action == 58 && q->target ? QUICK_RETURN_FIRE : 0;
+        if (op) quick_request(delta, s, op);
+    }
+}
+
 BOSS_UI static int target_confirm(uint32_t delta, Sandbox *s, unsigned flags, unsigned selection) {
     uint32_t now = clock_ms(delta);
     if ((s->last_report && now - s->last_report < 55) ||
@@ -4077,6 +4385,10 @@ BOSS_UI static int target_confirm(uint32_t delta, Sandbox *s, unsigned flags, un
         return 0;
     s->last_report = now ? now : 1;
     TargetPicker *p = &s->picker;
+    if (s->quick.open && p->menu == s->quick.root) {
+        quick_targets_show_panel(delta, s);
+        return 1;
+    }
     void *menu = p->menu;
     boss_visible(p->panel, 0, delta);
     boss_visible(p->modules_panel, 0, delta);
@@ -4094,7 +4406,7 @@ BOSS_UI static int target_confirm(uint32_t delta, Sandbox *s, unsigned flags, un
 BOSS_UI static void update_target_picker(uint32_t delta, Sandbox *s) {
     TargetPicker *p = &s->picker;
     if (!p->menu) return;
-    if (battle_input_active(delta)) {
+    if (battle_input_active(delta) && p->menu != s->quick.root) {
         p->menu = 0;
         return;
     }
@@ -4330,6 +4642,7 @@ BOSS_UI static void temporal_roster(uint32_t delta, Sandbox *s, uint32_t entity)
 BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root) {
     if (s->battle_controls_root == root) return;
     s->battle_controls_root = root;
+    bind_quick_targets(delta, s, root);
     sense_draw_bind(delta, &s->draw, root);
     s->vote.control = find_control(root, "SolSenseVote", delta);
     s->vote.timer = s->vote.control ? find_control(s->vote.control, "Instruction/Timer", delta) : 0;
@@ -4389,13 +4702,27 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
     s->aim_time_label = find_control(root, "SolAimTime", delta);
     s->aim_tenths = 0;
     s->autocannon_hud = find_control(root, "SolAutocannonHeat", delta);
-    s->autocannon_lock = s->autocannon_hud ? find_control(s->autocannon_hud, "Locked", delta) : 0;
-    for (unsigned i = 0; i < 10u; ++i) {
-        char name[] = "Heat0";
-        name[4] += i;
-        s->autocannon_bars[i] = s->autocannon_hud ? find_control(s->autocannon_hud, name, delta) : 0;
+    for (unsigned layer = 0; layer < 2u; ++layer) {
+        void *fill = s->autocannon_hud
+            ? find_control(s->autocannon_hud, layer ? "Locked" : "Warm", delta) : 0;
+        s->autocannon_fill[layer] = fill;
+        for (unsigned i = 0; i < HEAT_ARC_SEGMENTS; ++i) {
+            char name[] = "Segment00";
+            name[7] += i / 10u;
+            name[8] += i % 10u;
+            void *segment = fill ? find_control(fill, name, delta) : 0;
+            s->autocannon_bars[layer][i] = segment;
+            boss_visible(segment, 0, delta);
+        }
+        s->autocannon_heat_drawn[layer] = 0.f;
     }
     autocannon_hud(delta, s);
+    s->magazine_hud = find_control(root, "SolMagazine", delta);
+    s->magazine_fill = s->magazine_hud ? find_control(s->magazine_hud, "Track/Fill", delta) : 0;
+    s->magazine_count = s->magazine_hud ? find_control(s->magazine_hud, "Count", delta) : 0;
+    s->magazine_stock = 0;
+    s->magazine_applied = 0;
+    magazine_hud(delta, s, clock_ms(delta));
     s->salvo_arc = find_control(root, "SolSalvoArc", delta);
     s->salvo_duration = s->salvo_lit = 0;
     if (s->salvo_arc) {
@@ -4505,6 +4832,7 @@ BOSS_UI static void boss_respawn_menu(void *menu, uint32_t delta) {
 
 BOSS_UI static void boss_picker_update(uint32_t delta, Sandbox *s) {
     typedef int16_t (STDCALL *Key)(int);
+    quick_targets_update(delta, s);
     update_target_picker(delta, s);
     if (s->swap_value && picker_value(s->swap_value, delta) != s->swap_sent &&
             send_control_value(delta, s, CHANGE_TANK, (Vector){0, 0, 0}, 0)) {

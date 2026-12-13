@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from solbreaker import sandbox
 from solbreaker.arena import Arena
-from solbreaker.battle import autocannon_hud_message, event_messages, shooting_message
+from solbreaker.battle import autocannon_hud_message, event_messages, magazine_hud_message, shooting_message
 from solbreaker.vehicle_data import Shell, Weapon
 
 
@@ -47,6 +47,9 @@ class AutocannonTests(unittest.TestCase):
                       event_messages(self.arena, self.arena.players[1], events))
         self.assertIn(shooting_message(self.vehicle.entity_id),
                       event_messages(self.arena, self.arena.players[2], events))
+        magazine = magazine_hud_message(self.vehicle, 22)
+        self.assertIn(magazine, event_messages(self.arena, self.arena.players[1], events))
+        self.assertNotIn(magazine, event_messages(self.arena, self.arena.players[2], events))
 
     def test_overheat_locks_and_cools_with_trigger_held(self):
         cold = self.vehicle.autocannon.dispersion
@@ -63,11 +66,21 @@ class AutocannonTests(unittest.TestCase):
         heat = autocannon_hud_message(0x10a)
         self.assertIn(heat, event_messages(self.arena, self.arena.players[1], events))
         self.assertNotIn(heat, event_messages(self.arena, self.arena.players[2], events))
-        for i in range(20, 128):
+        clip = self.vehicle.clip
+        shots = self.vehicle.shots
+        for i in range(20, 131):
             if i % 6 == 0:
                 self.arena.sandbox_control(1, self.control(True))
             self.tick(i)
-        self.assertGreater(self.vehicle.shots, 3)
+            self.arena.fire(1, 1. + i / 60.)
+        self.assertTrue(barrel.locked)
+        self.assertEqual(self.vehicle.shots, shots)
+        self.assertEqual(self.vehicle.clip, clip)
+        for i in range(131, 135):
+            self.tick(i)
+        self.assertFalse(barrel.locked)
+        self.assertEqual(self.vehicle.shots, shots + 1)
+        self.assertEqual(self.vehicle.clip, clip - 1)
 
     def test_trigger_expires_and_cannot_activate_an_ordinary_gun(self):
         self.vehicle.autocannon.per_round = .03
@@ -78,6 +91,41 @@ class AutocannonTests(unittest.TestCase):
         self.assertEqual(self.vehicle.shots, 9)
         self.assertEqual(self.arena.vehicle_for(2).shots, 0)
         self.assertEqual(self.vehicle.autocannon.heat, 0.)
+
+    def test_production_autocannons_hold_a_long_burst_and_unlock_at_quarter_heat(self):
+        from solbreaker.autocannon import HEAT_PER_ROUND, ROUND_INTERVAL, UNLOCK_HEAT, Barrel
+
+        for gun, heat in HEAT_PER_ROUND.items():
+            with self.subTest(gun=gun):
+                barrel = Barrel(heat)
+                for shot in range(1, 25):
+                    barrel.fired(shot * ROUND_INTERVAL)
+                    if barrel.locked:
+                        break
+                self.assertTrue(barrel.locked)
+                self.assertGreaterEqual(shot, 19)
+                self.assertLessEqual(shot, 23)
+                for _ in range(119):
+                    barrel.cool(1 / 60)
+                self.assertTrue(barrel.locked)
+                self.assertGreater(barrel.heat, UNLOCK_HEAT)
+                barrel.cool(1 / 60)
+                self.assertFalse(barrel.locked)
+                self.assertAlmostEqual(barrel.heat, UNLOCK_HEAT)
+
+    def test_heat_arc_uses_controls_blitz_can_load(self):
+        import yaml
+        from solbreaker.client_motion_blur import _autocannon_hud
+
+        arc = _autocannon_hud()
+        serialized = yaml.safe_dump(arc)
+        self.assertFalse(any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(serialized)))
+        self.assertEqual([layer['name'] for layer in arc['children']], ['Background', 'Warm', 'Locked'])
+        for layer in arc['children'][1:]:
+            self.assertEqual([segment['name'] for segment in layer['children']],
+                             [f'Segment{i:02d}' for i in range(40)])
+            self.assertTrue(all(not segment['visible'] and segment['pivot'] == [1., .5]
+                                for segment in layer['children']))
 
     def test_bots_fire_only_with_a_visible_target_and_a_cool_barrel(self):
         target = self.arena.vehicle_for(2)

@@ -875,7 +875,8 @@ def _ammo_rows(counts, selected, ammo, clip):
 
 def ammo_message(vehicle):
     counts = vehicle.ammo_by_shell or {vehicle.shell_id:vehicle.ammo}
-    return _ammo_rows(counts.items(), vehicle.shell_id, vehicle.ammo, vehicle.clip)
+    return (_ammo_rows(counts.items(), vehicle.shell_id, vehicle.ammo, vehicle.clip)
+            + magazine_hud_message(vehicle, vehicle.clip))
 
 
 def _can_view_reload(arena, player, vehicle):
@@ -1226,6 +1227,15 @@ def salvo_hud_message(duration_ms):
 
 def autocannon_hud_message(indicator):
     return b'\x13' + variable8(96, b'\x03TFS1HEAT' + struct.pack('<I', indicator) + b'\0')
+
+
+def magazine_hud_message(vehicle, clip):
+    # Older DLLs consume this envelope and ignore values outside the heat mask.
+    weapon = getattr(vehicle.definition, 'weapon', None)
+    capacity = getattr(weapon, 'clip', 1)
+    if not 0 <= clip <= capacity <= 255:
+        return b''
+    return autocannon_hud_message(0x80000000 | capacity << 8 | clip)
 
 
 # Detailed pose followed by gun and engine properties for the same entity.

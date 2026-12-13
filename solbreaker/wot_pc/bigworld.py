@@ -119,6 +119,7 @@ class PrimitiveMesh:
     groups: tuple[tuple[int, int, int, int], ...]  # (start_idx, num_prims, start_vert, num_verts)
     tangents: np.ndarray | None = None
     binormals: np.ndarray | None = None
+    rigid_bones: np.ndarray | None = None  # -1 for vertices influenced by multiple bones
 
 
 def _unpack_norm_10_10_10_2(packed: np.ndarray) -> np.ndarray:
@@ -182,6 +183,11 @@ def parse_primitive_pair(indices_bytes: bytes, vertices_bytes: bytes) -> Primiti
 
     tangents = None
     binormals = None
+    rigid_bones = None
+    if inner_fmt == 'set3/xyznuviiiwwtbpc' and stride == 40:
+        # This packed format stores the primary matrix-row index at byte 26
+        # and its weight at byte 30. Each bone occupies three matrix rows.
+        rigid_bones = np.where(raw[:, 30] == 255, raw[:, 26].astype(np.int16) // 3, -1)
     if stride >= 32 and 'tb' in inner_fmt:
         tangents = (raw[:, stride - 8:stride - 5].astype(np.float32) / 127.5) - 1.0
         tlen = np.linalg.norm(tangents, axis=1, keepdims=True)
@@ -198,6 +204,7 @@ def parse_primitive_pair(indices_bytes: bytes, vertices_bytes: bytes) -> Primiti
         groups=tuple(groups),
         tangents=tangents,
         binormals=binormals,
+        rigid_bones=rigid_bones,
     )
 
 
@@ -306,6 +313,31 @@ def _orient_tris(pos: np.ndarray, nrm: np.ndarray, tris: np.ndarray) -> np.ndarr
     if agree < 0.5:
         tris = tris[:, (0, 2, 1)]
     return np.ascontiguousarray(tris, dtype='<u2')
+
+
+def _connected_triangles(pos: np.ndarray, tris: np.ndarray, precision: float = 1000.) -> list[list[int]]:
+    """Find connected mesh components across UV and normal seams."""
+    if not len(tris):
+        return []
+    _, vertices = np.unique(np.round(pos * precision).astype(np.int64), axis=0, return_inverse=True)
+    parents = list(range(int(vertices.max()) + 1))
+
+    def root(vertex):
+        while parents[vertex] != vertex:
+            parents[vertex] = parents[parents[vertex]]
+            vertex = parents[vertex]
+        return vertex
+
+    welded = vertices[tris]
+    for a, b, c in welded:
+        first = root(a)
+        parents[root(b)] = first
+        parents[root(c)] = first
+
+    components: dict[int, list[int]] = {}
+    for index, first in enumerate(welded[:, 0]):
+        components.setdefault(root(first), []).append(index)
+    return list(components.values())
 
 
 def _extract_submesh(mesh: PrimitiveMesh, tri_mask: np.ndarray) -> PrimitiveMesh:

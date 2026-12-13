@@ -37,6 +37,61 @@ class _ArenaPracticeMixin:
         notice = sandbox.TARGET_FIRE_ON if controls.practice_return_fire else sandbox.TARGET_FIRE_OFF
         self.emit('practice_notice', player.entity_id, notice=notice)
 
+    def _practice_quick_action(self, player, session, action):
+        state = self.practice_quick_targets.get(player.entity_id)
+        if action == sandbox.QUICK_OPEN and (state is None or state[0] != session):
+            entity, _ = self.aim_hit(player, ray=self._ability_ray(player))
+            target = self.vehicles.get(entity) if entity in self._owned_targets(player) else None
+            state = session, target, self._practice_placement_point(player)
+            self.practice_quick_targets[player.entity_id] = state
+        if state is None or state[0] != session:
+            return
+        _, target, point = state
+        if action == sandbox.QUICK_SPAWN:
+            self._spawn_practice_target(player, point=point)
+        elif action != sandbox.QUICK_OPEN:
+            target = self._practice_quick_target(player, target)
+            if target is None:
+                self.emit('practice_feedback', player.entity_id, notice=sandbox.MENU_MISS)
+            elif action == sandbox.QUICK_HEAL:
+                target.health = target.max_health
+                self.emit('health', player.entity_id, target.entity_id, health=target.health)
+                self._repair_tracks(target, self.simulation_time)
+                self.emit('practice_feedback', player.entity_id, notice=sandbox.MENU_REPAIRED)
+            elif action == sandbox.QUICK_REMOVE:
+                self._remove_practice_targets({target.entity_id})
+                self._practice_controls(player).practice_reuse_slot = target.entity_id
+                self.emit('practice_feedback', player.entity_id, notice=sandbox.MENU_REMOVED)
+            elif action == sandbox.QUICK_RETURN_FIRE:
+                entity = target.entity_id
+                if entity in self.practice_gunners:
+                    del self.practice_gunners[entity]
+                    self._cancel_burst(target)
+                    self._stop_fire(target, self.simulation_time, 'practice_return_fire')
+                else:
+                    self.practice_gunners[entity] = TrainingBot(entity)
+        self._emit_practice_quick_state(player, state)
+
+    def _practice_quick_target(self, player, target):
+        # A respawn can reuse an entity ID but always creates a new Vehicle.
+        if (target is not None and target.alive and target.entity_id in self._owned_targets(player)
+                and self.vehicles.get(target.entity_id) is target):
+            return target
+        return None
+
+    def _emit_practice_quick_state(self, player, state):
+        session, target, _ = state
+        target = self._practice_quick_target(player, target)
+        controls = self._practice_controls(player)
+        selected = controls.practice_target
+        if selected is None and (slots := self.practice_types.get(controls.practice_selection)):
+            scene = self.practice_default_scenes.get(slots[0])
+            selected = scene.definition if scene is not None else None
+        self.emit('practice_quick_state', player.entity_id, session=session,
+                  selected=int.from_bytes(selected.descriptor[:2], 'little') if selected else 0,
+                  target_model=int.from_bytes(target.descriptor[:2], 'little') if target else 0,
+                  returns_fire=bool(target and target.entity_id in self.practice_gunners))
+
     def _practice_menu_action(self, player, action):
         if action == sandbox.MENU_SPAWN:
             self._spawn_practice_target(player)
@@ -84,6 +139,8 @@ class _ArenaPracticeMixin:
             return
         controls.practice_target = selected
         self.emit('practice_catalog_status', player.entity_id, selected=True)
+        if (state := self.practice_quick_targets.get(player.entity_id)) is not None:
+            self._emit_practice_quick_state(player, state)
 
     def _make_practice_scene(self, definition):
         from collections import ChainMap
@@ -104,7 +161,15 @@ class _ArenaPracticeMixin:
             raise
         return scene
 
-    def _spawn_practice_target(self, player_vehicle):
+    def _practice_placement_point(self, player):
+        point = player.gun.point
+        if point is None:
+            _, point = self.aim_hit(player)
+        elif player.gun.local:
+            point = tuple(a+b for a,b in zip(point, player.pose.position))
+        return point
+
+    def _spawn_practice_target(self, player_vehicle, *, point=None):
         now = self.simulation_time
         controls = self._practice_controls(player_vehicle)
         if self.world is None or now < controls.practice_next_spawn:
@@ -133,11 +198,8 @@ class _ArenaPracticeMixin:
         if entity is None:
             self.emit('practice_notice', player_vehicle.entity_id, notice=sandbox.TARGET_SLOTS_FULL)
             return
-        point = player_vehicle.gun.point
         if point is None:
-            _, point = self.aim_hit(player_vehicle)
-        elif player_vehicle.gun.local:
-            point = tuple(a+b for a,b in zip(point, player_vehicle.pose.position))
+            point = self._practice_placement_point(player_vehicle)
         x, _, z = point
         yaw = player_vehicle.pose.yaw
         if controls.practice_return_fire:
@@ -160,6 +222,7 @@ class _ArenaPracticeMixin:
             if new_scene and self.world.assets_for(entity) is not assets:
                 self.world.release_practice_scene(assets)
         if pose is None:
+            self.emit('practice_feedback', player_vehicle.entity_id, notice=sandbox.MENU_BLOCKED)
             return
         new = entity not in self.practice_spawned
         new_model = changed and not new and self.vehicles[entity].descriptor != assets.definition.descriptor

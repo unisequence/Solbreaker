@@ -1,6 +1,7 @@
 """Install the opt-in camera blur shader in an idle prepared client."""
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import yaml
@@ -24,7 +25,7 @@ from .client_sense_hud import (
     _supply_bonus_icon,
     _supply_pulse_hud,
     supply_consumables,
-    supply_hud_anchors,
+    battle_hud_anchors,
 )
 
 SHADER = Path('Materials/Shaders/2d/scene-blit-fp.sl.dvpl')
@@ -38,6 +39,7 @@ LABEL_KEY = '#solbreaker:MotionBlur'
 
 
 def battle_framebuffer(source):
+    from .client_practice_picker import patch_quick_hud
     from .client_time_stop import patch_hud
 
     document = yaml.safe_load(dvpl.decode(source))
@@ -49,6 +51,12 @@ def battle_framebuffer(source):
         if old_heat is not None:
             root['children'].remove(old_heat)
         root['children'].insert(-1, heat_hud)
+    magazine = _magazine_hud()
+    old_magazine = next((node for node in root['children'] if node.get('name') == magazine['name']), None)
+    if old_magazine != magazine:
+        if old_magazine is not None:
+            root['children'].remove(old_magazine)
+        root['children'].insert(-1, magazine)
     vote_hud = _lobby_vote_hud()
     old_vote = next((node for node in root['children'] if node.get('name') == 'SolSenseVote'), None)
     if old_vote != vote_hud:
@@ -77,12 +85,14 @@ def battle_framebuffer(source):
         salvo_hud = next((node for node in root['children'] if node.get('name') == 'SolSalvoArc'), None)
         salvo_current = salvo_hud == _salvo_arc_hud()
         if supplier is not None:
+            quick_changed = patch_quick_hud(document, root)
             artwork, = (node['components']['Background'] for node in supplier['children']
                         if node.get('path', '').endswith('/icon'))
             artwork_current = artwork['sprite'] == '~res:/SolbreakerSupply/role'
-            if (artwork_current and badge_current and bonus_current and salvo_current
+            if (not quick_changed and artwork_current and badge_current and bonus_current and salvo_current
                     and old_passives == passive_hud
                     and old_vote == vote_hud and old_draw == draw_hud and old_heat == heat_hud
+                    and old_magazine == magazine
                     and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam', 'SolSalvoArc'} <= names):
                 return source
             artwork['sprite'] = '~res:/SolbreakerSupply/role'
@@ -94,6 +104,7 @@ def battle_framebuffer(source):
             root['children'][:] = [node for node in root['children']
                                    if node.get('name') not in ('SolBossPicker', 'SolRangeAbilities')]
             patch_boss_screen(document)
+            patch_quick_hud(document, root)
             root['children'].insert(-1, _range_ability_hud())
         if 'SolAutoRecovery' not in names:
             root['children'].insert(-1, _recovery_warning_hud())
@@ -109,6 +120,7 @@ def battle_framebuffer(source):
             root['children'].insert(-1, _salvo_arc_hud())
         return dvpl.encode(yaml.safe_dump(document, sort_keys=False).encode())
     patch_boss_screen(document)
+    patch_quick_hud(document, root)
     patch_hud(root)
     root['children'].insert(-1, _range_ability_hud())
     root['children'].insert(-1, _recovery_warning_hud())
@@ -134,23 +146,60 @@ def battle_framebuffer(source):
 
 
 def _autocannon_hud():
-    def tile(name, x, y, width, height, color, *, visible=True):
+    size = 240.
+    radius = 111.
+    step = 76. / 40
+    length = 2 * radius * math.sin(math.radians(step / 2)) + .15
+
+    def segment(index, thickness, color):
+        angle = 6. - (index + .5) * step
+        radians = math.radians(angle)
         return {
-            'class': 'UIControl', 'name': name, 'input': False, 'visible': visible,
-            'position': [float(x), float(y)], 'size': [float(width), float(height)],
-            'components': {'Background': {'drawType': 'DRAW_FILL', 'color': color}},
+            'class': 'UIControl', 'name': f'Segment{index:02d}', 'input': False,
+            'position': [round(size / 2 + radius * math.cos(radians) - .5 * length * math.sin(radians), 3),
+                         round(size / 2 + radius * math.sin(radians) + .5 * length * math.cos(radians), 3)],
+            'size': [round(length, 3), thickness], 'pivot': [1., .5], 'angle': angle + 90.,
+            'components': {'Background': {'drawType': 'DRAW_FILL', 'color': list(color)}},
         }
+
+    def fill(name, color):
+        return {'class': 'UIControl', 'name': name, 'input': False, 'visible': False,
+                'children': [dict(segment(i, 4., color), visible=False) for i in range(40)]}
 
     return {
         'class': 'UIControl', 'name': 'SolAutocannonHeat', 'input': False, 'visible': False,
-        'size': [64., 13.],
-        'components': {'Anchor': {'hCenterAnchorEnabled': True, 'hCenterAnchor': 102.,
-                                  'vCenterAnchorEnabled': True, 'vCenterAnchor': 42.}},
+        'size': [size, size],
+        'components': {'Anchor': {'hCenterAnchorEnabled': True, 'vCenterAnchorEnabled': True}},
         'children': [
-            tile('Background', 0, 0, 64, 13, [.06, .07, .08, .74]),
-            *(tile(f'Heat{i}', 3 + 6 * i, 3, 4, 7, [1., .54, .12, 1.], visible=False)
-              for i in range(10)),
-            tile('Locked', 0, 11, 64, 2, [1., .16, .08, 1.], visible=False),
+            {'class': 'UIControl', 'name': 'Background', 'input': False,
+             'children': [segment(i, 6., [.13, .14, .16, .88]) for i in range(40)]},
+            fill('Warm', [1., .63, .22, 1.]),
+            fill('Locked', [1., .25, .17, 1.]),
+        ],
+    }
+
+
+def _magazine_hud():
+    return {
+        'class': 'UIControl', 'name': 'SolMagazine', 'input': False, 'visible': False,
+        'size': [56., 22.],
+        'components': {'Anchor': {'hCenterAnchorEnabled': True, 'hCenterAnchor': -92.,
+                                  'vCenterAnchorEnabled': True, 'vCenterAnchor': 76.}},
+        'children': [
+            {'class': 'UIControl', 'name': 'Track', 'input': False,
+             'position': [0., 17.], 'size': [56., 5.],
+             'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [.13, .14, .16, .86]}},
+             'children': [
+                 {'class': 'UIControl', 'name': 'Fill', 'input': False,
+                  'position': [1., 1.], 'size': [54., 3.],
+                  'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [.73, .90, .43, 1.]}}},
+             ]},
+            {'class': 'UIStaticText', 'name': 'Count', 'input': False, 'size': [56., 16.],
+             'components': {'UITextComponent': {
+                 'text': '0', 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': 15.,
+                 'align': ['HCENTER', 'VCENTER'], 'color': [.95, .96, .91, 1.],
+                 'shadowColor': [.10, .11, .13, 1.], 'shadowOffset': [0., 1.],
+             }}},
         ],
     }
 
@@ -305,6 +354,7 @@ def graphics_slider(source):
 
 def install_motion_blur(lab, manifest, *, copied=False):
     from .client_boss_supply import install as install_supply
+    from .client_practice_picker import STRINGS as PICKER_STRINGS
     from .client_ui import STRINGS_EN, STRINGS_RU, _StringsLoader, _local_labels, local_directory
     from .connection import atomic_write
 
@@ -316,7 +366,7 @@ def install_motion_blur(lab, manifest, *, copied=False):
     overrides = dict(manifest.get('ui_overrides', {}))
     for relative, patch in ((SHADER, motion_blur_shader), (BATTLE, battle_framebuffer),
                             (GRAPHICS, graphics_slider), (CONSUMABLES, supply_consumables),
-                            (HUD_LAYER, supply_hud_anchors)):
+                            (HUD_LAYER, battle_hud_anchors)):
         original = (source/'Data'/relative).read_bytes()
         recorded = previous if isinstance(previous, str) and relative == SHADER else (
             previous.get(relative.as_posix()) if isinstance(previous, dict) else None)
@@ -366,6 +416,8 @@ def install_motion_blur(lab, manifest, *, copied=False):
             'provisions/fortuneStrong/Name': 'Удача II' if locale == 'ru' else 'Fortune II',
         })
         local_labels = _local_labels(relative)
+        for key in (*PICKER_STRINGS, 'Spawn', 'Full', 'Picked', 'NoTank'):
+            labels[f'Local/Sb{key}'] = local_labels[f'Local/Sb{key}']
         for key in (
             'Local/Sense/PortableProblems/Name', 'Local/Sense/Draw/Description/248',
             'Local/Sense/Fish/Name', 'Local/Sense/Draw/Description/247',

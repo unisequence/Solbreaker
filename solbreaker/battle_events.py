@@ -100,6 +100,7 @@ def _handle_time_stop(w, ctx, event, actor, own, client_actor, d, media):
             result += w.avatar_method(7, struct.pack('<BI', 0, shell))
         counts = d['counts']
         result += w._ammo_rows(counts, shell, dict(counts)[shell], d['clip'])
+        result += w.magazine_hud_message(actor, d['clip'])
         if d['remaining'] is not None:
             remaining = d['remaining']
             pump = d['pump']
@@ -173,7 +174,7 @@ def _handle_time_stop(w, ctx, event, actor, own, client_actor, d, media):
 
 _PRACTICE_KINDS = frozenset((
     'practice_retire', 'practice_spawn', 'practice_clear', 'sandbox_restore_hp',
-    'practice_notice', 'practice_feedback', 'practice_catalog_status',
+    'practice_notice', 'practice_feedback', 'practice_catalog_status', 'practice_quick_state',
     'sandbox_ai', 'sandbox_map_border',
 ))
 
@@ -249,6 +250,12 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
     elif kind == 'practice_catalog_status' and own:
         result += sandbox_advertisement(arena, account_id=player.account_id,
             notice=TARGET_SELECTED if d['selected'] else TARGET_UNAVAILABLE)
+    elif kind == 'practice_quick_state' and own:
+        from .sandbox import token
+
+        payload = struct.pack('<IIHHI', token(arena), d['session'], d['selected'],
+                              d['target_model'], d['returns_fire'])
+        result += b'\x13' + variable8(96, b'\x06TFS1QTRG' + payload + b'\0')
     elif kind == 'sandbox_ai' and own:
         result += sandbox_advertisement(
             arena, account_id=player.account_id,
