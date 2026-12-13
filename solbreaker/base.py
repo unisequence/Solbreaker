@@ -1304,9 +1304,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if (cache is None or frame is None or getattr(arena, 'solo', False)
                 or getattr(arena, 'postbattle_complete', False) or getattr(arena, 'time_stop', None) is not None):
             return motion_messages(arena, player, frame)
-        key = arena.result_id, player.team
+        obs_both = getattr(player, 'observer_mode', 0) == 2
+        key = (arena.result_id, 'observer_both') if obs_both else (arena.result_id, player.team)
         if key not in cache:
-            cache[key] = world_motion_messages(arena, frame, team=player.team)
+            cache[key] = world_motion_messages(
+                arena, frame, team=None if obs_both else player.team, observer_both=obs_both)
         return motion_messages(arena, player, frame, world_messages=cache[key])
 
     def tick_client(self, addr, client, now):
@@ -1896,7 +1898,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     def start_shared(self, account_ids, teams=(1,2), map_id=None, *, bot_counts=(0, 0),
                      room_mode='encounter', room_settings=None, room_lineup=None, sense_members=None,
-                     sense_bot_seed=None):
+                     sense_bot_seed=None, observer_modes=None):
         """Attach independent sessions to one authoritative world."""
         self.require_arena_capacity()
         from .roster import validate_teams
@@ -1914,7 +1916,9 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         capacity = room_team_capacity(spec.map_id, room_mode, room_settings)
         battle_capacity = room_battle_capacity(spec.map_id, room_mode, room_settings)
         bot_counts = room_bot_counts(bot_counts, capacity)
-        validate_teams([*teams, *([1]*bot_counts[0]), *([2]*bot_counts[1])],
+        obs = dict(observer_modes or {})
+        fighter_teams = [t for a, t in zip(account_ids, teams) if not obs.get(a)]
+        validate_teams([*fighter_teams, *([1]*bot_counts[0]), *([2]*bot_counts[1])],
                        practice=practice or sense or lobby, capacity=capacity,
                        total_capacity=battle_capacity,
                        exact_total=bool(room_settings and room_settings.large_teams))
@@ -1935,13 +1939,15 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             if client.reliable_window_used >= 250:
                 raise ValueError('Participant channel is stalled')
             selected.append((addr,client))
-        accounts = [dict(self.server.accounts.get(a).identity(), team=t) for a,t in zip(account_ids,teams)]
+        accounts = [dict(self.server.accounts.get(a).identity(), team=t,
+                         **({'observer_mode': obs[a]} if obs.get(a) else {}))
+                    for a,t in zip(account_ids,teams)]
         if (sense or lobby) and room_settings and room_settings.sense_autopilot:
             for account in accounts:
                 account['sense_autopilot'] = True
-        if any(teams.count(team) + bots > capacity for team, bots in enumerate(bot_counts, 1)):
+        if any(fighter_teams.count(team) + bots > capacity for team, bots in enumerate(bot_counts, 1)):
             raise ValueError(f'This map supports up to {capacity} participants per team')
-        if len(teams) + sum(bot_counts) > battle_capacity:
+        if len(fighter_teams) + sum(bot_counts) > battle_capacity:
             raise ValueError(f'This room supports up to {battle_capacity} battle participants')
         if room_mode == 'supremacy' and not getattr(spec, 'strategic_points', ()):
             raise ValueError('This map has no Supremacy capture points')
@@ -2008,12 +2014,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             identity = uuid.uuid4().hex
             roster_seed = sense_bot_seed or identity
             definition = definitions.get(account_ids[0], self.definition)
-            human_definitions = tuple(definitions.get(account_id, definition) for account_id in account_ids)
+            fighter_ids = [a for a in account_ids if not obs.get(a)]
+            human_definitions = tuple(definitions.get(account_id, definition) for account_id in fighter_ids)
             if room_lineup is not None:
-                roster = custom_room_bot_roster(self.game, human_definitions, teams, room_lineup,
+                roster = custom_room_bot_roster(self.game, human_definitions, fighter_teams, room_lineup,
                                                 capacity=capacity, seed=roster_seed, bot_counts=bot_counts)
             else:
-                roster = select_room_bot_roster(self.game, definition, teams=teams, bot_counts=bot_counts,
+                roster = select_room_bot_roster(self.game, definition, teams=fighter_teams, bot_counts=bot_counts,
                                                 seed=roster_seed, human_definitions=human_definitions, capacity=capacity)
             if sense_bot_seed is not None:
                 import random

@@ -125,6 +125,9 @@ class Navigation:
         self._shared_landmarks = False
         self._landmark_builder = None
         self._edges = np.zeros(self.nx*self.nz,dtype=np.uint8)
+        self._component = np.zeros(self.nx*self.nz,dtype=np.int32)
+        self._component_sizes = {}
+        self._main_component = 0
         self._offsets = tuple(dz*self.nx+dx for dx,dz,_ in self.NEIGHBOURS)
         self._search_directions = tuple((dx, dz * self.nx, length)
                                         for dx, dz, length in self.NEIGHBOURS)
@@ -477,7 +480,8 @@ class Navigation:
         Initial work belongs to loading. A destruction touches only affected
         cells and their neighbours, not a full-map rebuild in a battle tick.
         """
-        nodes=np.arange(self.nx*self.nz) if nodes is None else nodes
+        full = nodes is None
+        nodes=np.arange(self.nx*self.nz) if full else nodes
         z,x=np.divmod(nodes,self.nx)
         flat=self.walkable.ravel();height=self.heights.ravel()
         masks=np.zeros(len(nodes),dtype=np.uint8)
@@ -497,6 +501,94 @@ class Navigation:
                     &(np.abs(height[target]-height[vertical])<=limit))
             masks |= allowed.astype(np.uint8)<<bit
         self._edges[nodes]=masks
+        if full:
+            self._rebuild_components()
+        else:
+            self._merge_components(nodes)
+
+    def _rebuild_components(self):
+        edges = self._edges
+        comp = np.zeros(len(edges), dtype=np.int32)
+        offsets = self._offsets
+        dirs_by_mask = _DIRECTIONS_BY_MASK
+        cid = 0
+        best_id = 0
+        best_size = 0
+        sizes = {}
+        for seed in np.flatnonzero(edges):
+            seed = int(seed)
+            if comp[seed]:
+                continue
+            cid += 1
+            comp[seed] = cid
+            queue = [seed]
+            head = 0
+            while head < len(queue):
+                node = queue[head]
+                head += 1
+                for bit in dirs_by_mask[int(edges[node])]:
+                    other = node + offsets[bit]
+                    if not comp[other]:
+                        comp[other] = cid
+                        queue.append(other)
+            sizes[cid] = head
+            if head > best_size:
+                best_size = head
+                best_id = cid
+        self._component = comp
+        self._component_sizes = sizes
+        self._main_component = best_id
+
+    def _merge_components(self, nodes):
+        edges = self._edges
+        comp = self._component
+        offsets = self._offsets
+        dirs_by_mask = _DIRECTIONS_BY_MASK
+        for raw in nodes:
+            node = int(raw)
+            mask = int(edges[node])
+            if not mask:
+                continue
+            seen = set()
+            if comp[node]:
+                seen.add(int(comp[node]))
+            for bit in dirs_by_mask[mask]:
+                other_c = int(comp[node + offsets[bit]])
+                if other_c:
+                    seen.add(other_c)
+            if not seen:
+                target = int(comp.max()) + 1
+                comp[node] = target
+            else:
+                target = self._main_component if self._main_component in seen else min(seen)
+                comp[node] = target
+                if len(seen) > 1:
+                    for old_id in seen:
+                        if old_id != target:
+                            comp[comp == old_id] = target
+            for bit in dirs_by_mask[mask]:
+                other = node + offsets[bit]
+                if not comp[other]:
+                    comp[other] = target
+
+    def ground_components(self):
+        """Label connected walkable cells using the same edges as pathfinding."""
+        labels = array('i', [-1]) * len(self._edges)
+        offsets = self._offsets
+        edges = self._edges.tobytes()
+        for node in np.flatnonzero(self.walkable).tolist():
+            if labels[node] >= 0:
+                continue
+            labels[node] = node
+            pending = [node]
+            while pending:
+                current = pending.pop()
+                for bit in _DIRECTIONS_BY_MASK[edges[current]]:
+                    target = current + offsets[bit]
+                    if labels[target] == -1:
+                        labels[target] = node
+                        pending.append(target)
+        return labels
 
     def ground_components(self):
         """Label connected walkable cells using the same edges as pathfinding."""
@@ -598,10 +690,14 @@ class Navigation:
         z=math.floor((position[2]-self.bounds[1])/self.cell)
         return z*self.nx+x if 0<=x<self.nx and 0<=z<self.nz else None
 
-    def nearest(self, position, rings=6, *, blocked=()):
+    def nearest(self, position, rings=6, *, blocked=(), component=0):
         node=self.node(position)
         if node is None:return None
         z,x=divmod(node,self.nx)
+        edges = self._edges
+        comp = self._component
+        prefer_multi = self._component_sizes.get(self._main_component, 0) >= 1000
+        fallback = None
         for r in range(rings+1):
             best=None
             for dz in range(-r,r+1):
@@ -611,10 +707,21 @@ class Navigation:
                     if 0<=xx<self.nx and 0<=zz<self.nz and self.walkable[zz,xx]:
                         candidate=zz*self.nx+xx
                         if candidate in blocked:continue
+                        mask = int(edges[candidate])
                         rank=((self.point(candidate)[0]-position[0])**2+(self.point(candidate)[2]-position[2])**2,candidate)
-                        if best is None or rank<best:best=rank
+                        if component:
+                            if int(comp[candidate]) == component:
+                                if best is None or rank<best:best=rank
+                            elif fallback is None or rank<fallback:
+                                fallback = rank
+                        elif (not prefer_multi) or (mask & (mask - 1)):
+                            if best is None or rank<best:best=rank
+                        elif mask and (fallback is None or rank<fallback):
+                            fallback = rank
+                        elif fallback is None:
+                            fallback = (math.inf, candidate)
             if best is not None:return best[1]
-        return None
+        return fallback[1] if fallback is not None else None
 
     def traversable(self, a, b, *, blocked=(), climb_edges=None):
         az,ax=divmod(a,self.nx);bz,bx=divmod(b,self.nx)
@@ -690,8 +797,15 @@ class Navigation:
         Explicit restart reconnects from the live position to a compatible tail.
         """
         blocked=self._blocked_snapshot(blocked)
-        a,b=self.nearest(start,blocked=blocked),self.nearest(goal,blocked=blocked)
-        if a is None or b is None:
+        a=self.nearest(start,blocked=blocked)
+        start_comp=int(self._component[a]) if a is not None else 0
+        b=self.nearest(goal,blocked=blocked)
+        if b is not None and start_comp and int(self._component[b]) != start_comp:
+            b_comp = int(self._component[b])
+            main_size = self._component_sizes.get(self._main_component, 0)
+            if main_size >= 1000 and self._component_sizes.get(b_comp, 0) < min(500, main_size // 4):
+                b = self.nearest(goal, rings=12, blocked=blocked, component=start_comp)
+        if a is None or b is None or (start_comp and int(self._component[b]) != start_comp and self._component_sizes.get(self._main_component, 0) >= 1000):
             self.cancel(entity)
             return None
         climb_edges=self.actor_climb_edges.get(entity)
@@ -772,9 +886,15 @@ class Navigation:
 
     def step(self, budget=EXPANSIONS_PER_STEP):
         expanded=work=0
+        quantum = 32
+        current_entity = None
+        current_used = 0
         # Count heap pops too: stale entries must not evade the frame budget.
         while self.queue and work<budget:
             entity=self.queue.popleft();s=self.searches.get(entity)
+            if entity != current_entity:
+                current_entity = entity
+                current_used = 0
             if s is None or s.done:continue
             if s.generation!=self.generation:
                 # Leave a completed fallback available until the director
@@ -783,7 +903,7 @@ class Navigation:
             if s.tracing:
                 # Reconstruct/cache one vertex per work unit. Long paths do
                 # not add an unbudgeted Python loop to their completion tick.
-                work+=1;self.stats['path_work']+=1
+                work+=1;current_used+=1;self.stats['path_work']+=1
                 if len(s.nodes_back)>=self.MAX_PATH_NODES:
                     s.done=True;s.tracing=False;s.reuse=None
                     s.frontier.clear();s.costs.clear();s.parents.clear()
@@ -826,15 +946,22 @@ class Navigation:
                     self.routes[s.goal]=s.route;self.routes.move_to_end(s.goal)
                     if len(self.routes)>self.MAX_CACHED_ROUTES:self.routes.popitem(last=False)
                     self.stats['completed']+=1
-                else:self.queue.append(entity)
+                elif current_used < quantum:
+                    self.queue.appendleft(entity)
+                else:
+                    self.queue.append(entity)
                 continue
             if not s.frontier or s.expanded>=self.MAX_SEARCH_NODES:
                 s.done=True;s.frontier.clear();s.costs.clear();s.parents.clear()
                 self.stats['failed']+=1;continue
             _,cost,node=heapq.heappop(s.frontier)
-            expanded+=1;work+=1;s.expanded+=1
+            expanded+=1;work+=1;current_used+=1;s.expanded+=1
             if cost!=s.costs[node]:
-                self.queue.append(entity);continue
+                if current_used < quantum:
+                    self.queue.appendleft(entity)
+                else:
+                    self.queue.append(entity)
+                continue
             reused=s.reuse is not None and node in s.reuse.reverse_index
             if node==s.goal or reused:
                 s.tracing=True;s.trace_node=node
@@ -842,7 +969,10 @@ class Navigation:
                     s.tail_at=len(s.reuse.path)-1
                     s.tail_stop=len(s.reuse.path)-1-s.reuse.reverse_index[node]
                     self.stats['reused']+=1
-                self.queue.append(entity)
+                if current_used < quantum:
+                    self.queue.appendleft(entity)
+                else:
+                    self.queue.append(entity)
                 continue
             mask=int(self._edges[node])
             if s.climb_edges is not None:mask &= int(s.climb_edges[node])
@@ -864,7 +994,10 @@ class Navigation:
                 h = (self._estimate(other, s.goal, s.landmark_terms) if s.landmark_terms
                      else self.heuristic(other, s.goal))
                 heapq.heappush(s.frontier,(new+h,new,other))
-            self.queue.append(entity)
+            if current_used < quantum:
+                self.queue.appendleft(entity)
+            else:
+                self.queue.append(entity)
         self.stats['expanded']+=expanded
         self.stats['max_expanded_per_step']=max(self.stats['max_expanded_per_step'],expanded)
         self.stats['max_work_per_step']=max(self.stats['max_work_per_step'],work)

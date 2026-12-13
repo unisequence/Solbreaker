@@ -1910,10 +1910,26 @@ def register_vehicle_and_modules(
         ET.SubElement(price_el, 'gold')
     ET.SubElement(entry, 'tags').text = spec.vehicle_class
     ET.SubElement(entry, 'level').text = str(spec.tier)
-    if roles := getattr(spec, 'combat_roles', None):
-        combat_role = ET.SubElement(entry, 'combatRole')
-        ET.SubElement(combat_role, 'arcade').text = roles[0]
-        ET.SubElement(combat_role, 'hellgames').text = roles[1]
+    combat_roles = getattr(spec, 'combat_roles', None)
+    if isinstance(combat_roles, (tuple, list)) and len(combat_roles) >= 2:
+        combat_roles = {'arcade': combat_roles[0], 'hellgames': combat_roles[1]}
+    elif not combat_roles:
+        if nation == 'france' and spec.vehicle_class == 'lightTank':
+            combat_roles = {'arcade': 'stormtrooper', 'hellgames': 'vampire_2'}
+        elif nation == 'uk' and spec.vehicle_class == 'mediumTank':
+            combat_roles = {'arcade': 'devastator', 'hellgames': 'hunter'}
+        elif nation == 'ussr' and spec.vehicle_class == 'heavyTank':
+            if getattr(spec, 'double_barrel', False):
+                combat_roles = {'arcade': 'close_assault', 'hellgames': 'berserk'}
+            else:
+                combat_roles = {'arcade': 'halfheavy', 'hellgames': 'hunter_2'}
+    if combat_roles:
+        cr = ET.SubElement(entry, 'combatRole')
+        for mode_name, role_name in combat_roles.items():
+            ET.SubElement(cr, mode_name).text = role_name
+    if list_path.is_symlink():
+        list_path.unlink()
+    list_path.write_bytes(dvpl.encode(ET.tostring(list_root, encoding='utf-8')))
 
     if spec.tree_row is not None:
         register_tech_tree_entries(client_dir, nation, {spec.tag: (spec.tier, spec.tree_row)})

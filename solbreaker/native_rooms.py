@@ -26,7 +26,7 @@ from .training_config import SHARED_BATTLE_MODES, SENSE_MODE, RoomBattleSettings
 # ClientPrebattle::IsTrainingCreator (0x171cd40) checks the entire mask.
 OWNER_ROLE = 0x27e7f
 NO_RESPONSE = 202
-COMMANDS = {400,401,402,403,404,406,411,414,415,523,524}
+COMMANDS = {400,401,402,403,404,406,409,411,414,415,523,524}
 BOT_PREFIX = re.compile(r'^\[bots\s+([0-9]|1[0-9]|2[0-9])\s*:\s*([0-9]|1[0-9]|2[0-9])\]', re.IGNORECASE)
 SETTING_PREFIX = re.compile(r'^\[(mode|lives|time|ammo|teams|difficulty)\b', re.IGNORECASE)
 SETTING_VALUE = re.compile(r'^\[(?:mode|lives|time|ammo|teams|difficulty)\s+([a-z_]+|[0-9]{1,2})\]', re.IGNORECASE)
@@ -263,6 +263,38 @@ class NativeRooms:
     def map_ids(self):
         return tuple(self.endpoint.map_catalog)
 
+    def _random_map_id(self, *, battle_mode='encounter', large_teams=False, exclude=None):
+        import secrets
+        catalog = getattr(self.endpoint, 'map_catalog', {})
+        candidates = [mid for mid in self.map_ids
+                      if mid != PROVING_GROUND_ID
+                      and catalog.get(mid) not in ('solbreaker_proving_ground', 'solbreaker_sense_lobby')]
+        if hasattr(self.endpoint, 'selected_map'):
+            if large_teams:
+                big = []
+                for mid in candidates:
+                    try:
+                        b = getattr(self.endpoint.selected_map(mid), 'bounds', None)
+                        if b is not None and min(b[2] - b[0], b[3] - b[1]) >= 430.:
+                            big.append(mid)
+                    except Exception:
+                        pass
+                if big:
+                    candidates = big
+            if battle_mode == 'supremacy':
+                sup = []
+                for mid in candidates:
+                    try:
+                        if getattr(self.endpoint.selected_map(mid), 'strategic_points', ()):
+                            sup.append(mid)
+                    except Exception:
+                        pass
+                if sup:
+                    candidates = sup
+        if exclude is not None and len(candidates) > 1:
+            candidates = [mid for mid in candidates if mid != exclude]
+        return secrets.choice(candidates) if candidates else self.map_id
+
     @property
     def manager(self):return self.endpoint.rooms
 
@@ -278,7 +310,7 @@ class NativeRooms:
         map_id=room.map_id
         roles=b''.join(field(1,field(1,m.account_id)+field(2,field(1,field(1,
             OWNER_ROLE if m.account_id==room.owner else 0)))) for m in room.members.values())
-        occupied = {member.team for member in room.members.values()}
+        occupied = {member.team for member in room.members.values() if member.observer_mode == 0}
         limits = {team: dict(minCount=0 if map_id == PROVING_GROUND_ID or (bots and team not in occupied) else 1,
                              maxCount=(room.team_capacity,)*3, level=(1,10))
                   for team, bots in zip(TEAMS, room.active_bot_counts)}
@@ -287,7 +319,7 @@ class NativeRooms:
             isOpened=True,arenaTypeID=map_id,roundLength=self.round_length(room),lifeTime=3600,gameModeID=2,
             title=room.title,isTeamKill=False,password='',startTime=0,matchID='',
             teamRoles={1:0,2:0},limits=limits,
-            roles=roles,spectatorsMaxScope=0,extraData=None,extraDataQuick=None)
+            roles=roles,spectatorsMaxScope=2,extraData=None,extraDataQuick=None)
 
     def member(self,member,in_battle=False):
         account=self.endpoint.server.accounts.get(member.account_id)
@@ -298,7 +330,7 @@ class NativeRooms:
             descriptor=self.endpoint.definition.descriptor
         data=b''.join(field(k,v) for k,v in ((1,account.id),(2,account.nickname),(3,account.id),
             (4,member.team),(5,state),(7,descriptor),
-            (8,0),(9,''),(10,1),(11,1),(12,0),(14,6),(16,1),(17,0),(18,0),(19,0),
+            (8,0),(9,''),(10,1),(11,1),(12,member.observer_mode),(14,6),(16,1),(17,1),(18,0),(19,0),
             (20,0),(21,0),(22,0),(23,0),(24,0),(26,0),(27,0),(28,''),(29,0)))
         return data+varint(6*8+1)+struct.pack('<d',time.time())
 
@@ -322,14 +354,33 @@ class NativeRooms:
         if changed:self.manager.reset_ready(room)
         return True
 
+    def _bot_placeholder(self, team, count, descriptor):
+        bot_id = 0x7fff0000 + team
+        label = f'Боты x{count}'
+        data = b''.join(field(k, v) for k, v in (
+            (1, bot_id), (2, label), (3, bot_id),
+            (4, team), (5, 4), (7, descriptor),
+            (8, 0), (9, ''), (10, 1), (11, 1), (12, 0), (14, 6), (16, 1), (17, 0), (18, 0), (19, 0),
+            (20, 0), (21, 0), (22, 0), (23, 0), (24, 0), (26, 0), (27, 0), (28, ''), (29, 0),
+        ))
+        return data + varint(6*8+1) + struct.pack('<d', time.time())
+
     def roster(self,room):
         # Members that joined through the CLI have no snapshot yet; fill it once, idle rooms only.
         if self.progression is not None and not room.arena_id:
             for m in room.members.values():
                 if m.descriptor is None:self.refresh_vehicle(m.account_id)
         arena = self.endpoint.arenas.get(room.arena_id) if room.arena_id else None
-        return b''.join(field(1,self.member(m,arena is not None and
-            m.account_id in arena.players and arena.players[m.account_id].attached)) for m in room.members.values())
+        entries = [field(1,self.member(m,arena is not None and
+            m.account_id in arena.players and arena.players[m.account_id].attached)) for m in room.members.values()]
+        if any(m.observer_mode > 0 for m in room.members.values()):
+            owner_member = room.members.get(room.owner)
+            descriptor = (owner_member.descriptor if owner_member and owner_member.descriptor is not None
+                          else self.endpoint.definition.descriptor)
+            for team, count in zip(TEAMS, room.active_bot_counts):
+                if count > 0 and not any(m.team == team and m.observer_mode == 0 for m in room.members.values()):
+                    entries.append(field(1, self._bot_placeholder(team, count, descriptor)))
+        return b''.join(entries)
 
     def snapshot(self,room):
         # Type-2 settings can start XChatServiceAgent, which dereferences this
@@ -354,7 +405,7 @@ class NativeRooms:
                 room.battle_mode,room.battle_settings,
                 statistics['createTime'],statistics['battlesCount'],
                 tuple(statistics['wins'][team] for team in (1,2)),statistics['waitPrepareClients'],
-                tuple((m.account_id,m.team,m.ready,m.inventory_id,m.descriptor) for m in room.members.values()),
+                tuple((m.account_id,m.team,m.ready,m.inventory_id,m.descriptor,m.observer_mode) for m in room.members.values()),
                 tuple((p.account_id,p.attached) for p in arena.players.values()) if arena else ())
 
     def send(self,client,payload):
@@ -456,9 +507,13 @@ class NativeRooms:
                 return
             description,lineup=split_room_lineup(description)
             description,bot_counts,override,settings=room_options(description)
-            room=self.manager.create(account,map_id=self.map_id if map_id==0 else map_id,
+            battle_mode = override or ('supremacy' if mode==1 else 'encounter')
+            chosen_map = (self._random_map_id(battle_mode=battle_mode,
+                                              large_teams=bool(settings.large_teams))
+                          if map_id == 0 else map_id)
+            room=self.manager.create(account,map_id=chosen_map,
                                      bot_counts=bot_counts,
-                                     battle_mode=override or ('supremacy' if mode==1 else 'encounter'),
+                                     battle_mode=battle_mode,
                                      battle_settings=settings,lineup=lineup)
             room.title,room.description=title,description
             if vehicle is not None:
@@ -527,9 +582,10 @@ class NativeRooms:
                 room = self.manager.owned(client.account_id)
                 description,lineup=split_room_lineup(description)
                 description,bot_counts,mode,settings=room_options(description, room)
+                battle_mode = mode or ('supremacy' if numbers[1]==1 else 'encounter')
                 changed=self.manager.rename(client.account_id,title,description,
                     map_id=map_id or None,bot_counts=bot_counts,
-                    battle_mode=mode or ('supremacy' if numbers[1]==1 else 'encounter'),
+                    battle_mode=battle_mode,
                     battle_settings=settings,lineup=lineup)
                 if map_id:
                     self.endpoint.server.event('native_room_map_changed',account_id=client.account_id,
@@ -581,13 +637,20 @@ class NativeRooms:
             elif command==404:
                 if arg2:raise ValueError('Unsupported roster flags')
                 self.manager.move(client.account_id,target,arg1)
+            elif command==409:
+                # PrebattleRequester::SetPlayerObserverMode (0x172bb86):
+                # target = account DB ID, arg1 = bothTeams (0/1), arg2 = isObserver (0/1).
+                if arg1 not in (0, 1) or arg2 not in (0, 1):
+                    raise ValueError('Invalid observer mode flags')
+                mode = 0 if not arg2 else (2 if arg1 else 1)
+                self.manager.set_observer(client.account_id, target, mode)
             elif command==414:
                 if arg1 or arg2:raise ValueError('Unsupported kick flags')
                 self.manager.kick(client.account_id,target)
             elif command==415:
-                # The client reports observer lock for its Account entity 100.
-                # Spectators are disabled; accept only the observed unlocked form.
-                if numbers!=(100,0,0):raise ValueError('Spectator mode is unavailable')
+                # Client reports observer lock for Account entity 100 (0 = unlocked, 1 = locked).
+                if target != 100 or arg1 not in (0, 1) or arg2 != 0:
+                    raise ValueError('Unsupported observer lock arguments')
                 self.manager.editable(client.account_id)
             elif command==411:
                 if target not in (1,2) or (arg1,arg2)!=(1,0):

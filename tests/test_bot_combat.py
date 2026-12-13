@@ -535,6 +535,121 @@ class CombatManeuverTests(unittest.TestCase):
                 self.assertIsNone(ai.maneuver_target)
                 self.assertEqual(director.stats['combat_moves'],1)
 
+    def test_ally_focus_ignores_disabled_and_time_stopped_bots(self):
+        director, bot, ai, near_enemy = self.scene(distance=100.)
+        far_enemy = vehicle(301, 2, (.5, 0., 110.5))
+        director.arena.vehicles[301] = far_enemy
+        ai.known[301] = (far_enemy.pose.position, 0.)
+        ai.visible.add(301)
+
+        ally_a = vehicle(201, 1, (5., 0., .5))
+        ally_a_ai = TrainingBot(201)
+        ally_a_ai.target_id = 301
+        ally_a_ai.visible.add(301)
+        ally_b = vehicle(202, 1, (10., 0., .5))
+        ally_b_ai = TrainingBot(202)
+        ally_b_ai.target_id = 301
+        ally_b_ai.visible.add(301)
+        director.arena.vehicles[201] = ally_a
+        director.arena.vehicles[202] = ally_b
+        director.arena.training_bots[201] = ally_a_ai
+        director.arena.training_bots[202] = ally_b_ai
+        director.arena.disabled_training_bots = {201}
+        director.arena.time_stop = SimpleNamespace(entity=202)
+
+        director._drive(bot, ai, 1.)
+        self.assertEqual(ai.target_id, near_enemy.entity_id)
+
+        # Once active, ally focus pulls selection to the focused target.
+        director.arena.disabled_training_bots = set()
+        director.arena.time_stop = None
+        ai.target_id = None
+        director._drive(bot, ai, 1.5)
+        self.assertEqual(ai.target_id, 301)
+
+    def test_lead_shot_blocked_by_wall_behind_hidden_tank_or_ally_behind_target(self):
+        from solbreaker.arena import Arena
+
+        arena = object.__new__(Arena)
+        bot = vehicle(200, 1, (0., 0., 0.))
+        target = vehicle(300, 2, (0., 0., 100.))
+        hidden = vehicle(301, 2, (0., 0., 20.))
+        ally = vehicle(201, 1, (0., 0., 110.))
+        bot.reload_at = 0.
+        bot.ammo = 10
+        bot.mad_cloaked = False
+        bot.gun.yaw = bot.gun.desired_yaw = 0.
+        bot.gun.pitch = bot.gun.desired_pitch = 0.
+        bot.gun.pitch_limits = lambda _: (-.2, .4)
+
+        ai = TrainingBot(200)
+        ai.visible.add(300)
+        ai.lead_active = True
+        ai.lead_point = (0., 1.2, 105.)
+        ai.sighted = (300, 0.)
+
+        arena.training_bots = {200: ai}
+        arena.vehicles = {200: bot, 300: target, 301: hidden, 201: ally}
+        arena.sense_equipment = None
+        arena.finished_at = None
+        arena.started = 1.
+        arena.mad_games_mode = False
+        arena.uprising = None
+        arena.gun_destroyed = lambda _: False
+        arena.shot_ray = lambda _: ((0., 1.2, 0.), (0., 0., 1.))
+        fired = []
+        arena._fire_vehicle = lambda b, now: fired.append(now)
+
+        # Case 1: hidden tank at 20m masks wall at 40m -> static ray must still block.
+        arena.aim_hit = lambda _: (301, (0., 1.2, 20.))
+        arena.world = SimpleNamespace(_static_rays=lambda starts, ends: [(1, 0, .38)])
+        arena._training_bot_fire(bot, target, 2., ai)
+        self.assertEqual(fired, [])
+
+        # Case 2: ally at 110m behind target at 100m -> must not fire into ally.
+        arena.aim_hit = lambda _: (201, (0., 1.2, 110.))
+        arena.world = SimpleNamespace(_static_rays=lambda starts, ends: [(-1, -1, 1.)])
+        arena._training_bot_fire(bot, target, 3., ai)
+        self.assertEqual(fired, [])
+
+        # Case 3: clear static ray and no ally on ray -> lead shot fires after reaction_seconds.
+        arena.aim_hit = lambda _: (None, None)
+        arena._training_bot_fire(bot, target, 4., ai)
+        arena._training_bot_fire(bot, target, 4.7, ai)
+        self.assertEqual(fired, [4.7])
+
+    def test_bot_auto_uses_default_consumables_repair_and_adrenaline(self):
+        from solbreaker.arena import Arena, _BOT_DEFAULT_CONSUMABLES
+        from solbreaker.consumables import ConsumableState
+
+        arena = object.__new__(Arena)
+        bot = vehicle(200, 1, (0., 0., 0.))
+        target = vehicle(300, 2, (0., 0., 80.))
+        bot.health = bot.max_health = 1000
+        bot.consumables = tuple(ConsumableState(spec) for spec in _BOT_DEFAULT_CONSUMABLES)
+        bot.tracks = {'chassis_track_L': SimpleNamespace(broken=True)}
+
+        arena.started = 1.
+        arena.finished_at = None
+        arena.ammo_racks = {}
+        arena._fire_active = lambda _: False
+        arena.gun_destroyed = lambda _: False
+        arena.injured_crew = lambda _: ()
+        activated = []
+
+        def fake_activate(v, slot, at):
+            activated.append(slot.spec.tag)
+            slot.activate(at)
+            if slot.spec.action in ('repair', 'restore'):
+                bot.tracks['chassis_track_L'].broken = False
+            return True
+
+        arena._activate_consumable = fake_activate
+        arena._training_bot_consumables(bot, target, 5.)
+        self.assertIn('largeRecoverkit', activated)
+        self.assertIn('berserk', activated)
+        self.assertFalse(bot.tracks['chassis_track_L'].broken)
+
 
 if __name__=='__main__':
     unittest.main()

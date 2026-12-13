@@ -207,7 +207,7 @@ def _vehicle_classes(game, nation):
     return result
 
 
-def _balanced_roster(game, humans, bot_counts, seed):
+def _balanced_roster(game, humans, bot_counts, seed, *, fallback_definition=None):
     game = Path(game)
     rng = random.Random(seed)
     try:
@@ -216,8 +216,8 @@ def _balanced_roster(game, humans, bot_counts, seed):
         catalog = ()
     classes = {item.key: item.vehicle_class for item in catalog}
     used = Counter((tank.nation, tank.name) for team in TEAMS for tank in humans[team])
-    fallback = next(tank for team in TEAMS for tank in humans[team])
-    anchor_tiers = {tank.tier for team in TEAMS for tank in humans[team]}
+    fallback = next((tank for team in TEAMS for tank in humans[team]), fallback_definition)
+    anchor_tiers = {tank.tier for team in TEAMS for tank in humans[team]} or {fallback.tier}
     pool = [item for item in catalog if item.available and
             any(abs(item.tier-tier) <= 1 for tier in anchor_tiers)]
     rng.shuffle(pool)
@@ -333,7 +333,7 @@ def select_room_bot_roster(game, player_definition, *, teams, bot_counts, seed, 
     if (not isinstance(bot_counts, (tuple, list)) or len(bot_counts) != len(TEAMS)
             or any(type(count) is not int or not 0 <= count <= capacity for count in bot_counts)):
         raise ValueError('Invalid room bot counts')
-    if not teams:
+    if not teams and (not any(bot_counts) or player_definition is None):
         raise ValueError('A room battle requires a human participant')
     validate_teams([*teams, *([1]*bot_counts[0]), *([2]*bot_counts[1])], capacity=capacity)
     if not any(bot_counts):
@@ -342,7 +342,7 @@ def select_room_bot_roster(game, player_definition, *, teams, bot_counts, seed, 
     if len(definitions) != len(teams):
         raise ValueError('A tank definition is required for each room participant')
     humans = {team: tuple(tank for side, tank in zip(teams, definitions) if side == team) for team in TEAMS}
-    return _balanced_roster(game, humans, bot_counts, seed)
+    return _balanced_roster(game, humans, bot_counts, seed, fallback_definition=player_definition)
 
 
 def custom_bot_roster(game, player, setup, *, capacity, seed, large_counts=None):

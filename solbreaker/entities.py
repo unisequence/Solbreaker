@@ -24,6 +24,7 @@ class Player:
     inventory_id: int | None = None
     sense_intro_until: float = 0.
     sense_intro_pending: bool = False
+    observer_mode: int = 0
 
 
 @dataclass

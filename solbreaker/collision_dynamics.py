@@ -83,10 +83,21 @@ class _CollisionDynamicsMixin:
         if not self.experimental_ground_impacts or not self.motion[entity].grounded:
             return False
         state = self.ground_motion[entity]
-        vx, _, vz = self.motion[entity].velocity
+        motion = self.motion[entity]
+        vx, vy, vz = motion.velocity
         if state.active and state.velocity is not None:
             vx, vz = state.velocity
-        self.ground_motion[entity] = GroundMotion((vx + x, vz + z), state.yaw_rate, True)
+        new_vx, new_vz = float(vx + x), float(vz + z)
+        self.ground_motion[entity] = GroundMotion((new_vx, new_vz), state.yaw_rate, True)
+        if getattr(self, '_unified_physics', None) is not None:
+            velocity = (new_vx, float(vy), new_vz)
+            self._unified_physics.set_velocity(
+                entity, velocity, self.flight_spin(entity), grounded=True
+            )
+            motion.velocity = velocity
+            pose = self.poses[entity]
+            self._synced[entity] = (pose, motion)
+            self._unified_physics._synced_kinematics[entity] = (pose, velocity, True)
         return True
 
     def deferred_impulse(self, entity, delta, spin, *, dt, max_speed, damping=None):

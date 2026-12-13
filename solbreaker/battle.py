@@ -1,6 +1,7 @@
 """Pinned client battle wire adapter; simulation lives in arena.py."""
 from dataclasses import replace
 from functools import lru_cache
+import random
 import struct
 import math
 
@@ -52,11 +53,12 @@ def arena_update(opcode, message):
     return b"\x13" + variable16(59 + 48, bytes([opcode]) + packed_blob(message))
 
 
-def vehicle_info(entity_id, name, team, account_id, descriptor, *, alive=True, camouflage=0):
+def vehicle_info(entity_id, name, team, account_id, descriptor, *, alive=True, camouflage=0, observer_mode=0):
     return (pb_int(1, entity_id) + pb_blob(2, descriptor)
             + pb_blob(3, name.encode()) + pb_int(4, team)
             + pb_int(5, int(alive)) + pb_int(6, 1) + pb_int(7, account_id)
             + (pb_int(13, camouflage) if camouflage else b'')
+            + (pb_int(14, observer_mode) if observer_mode else b'')
             + varint((18 << 3) | 5) + struct.pack("<f", 1.0))
 
 
@@ -152,7 +154,7 @@ def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_
     return b"\x0a" + struct.pack("<IB", entity_id, alias) + variable16(9, body)
 
 
-def create_avatar(account, avatar_id=AVATAR_ID, arena_id=1, map_id=6, *, game_mode=2):
+def create_avatar(account, avatar_id=AVATAR_ID, arena_id=1, map_id=6, *, game_mode=2, observer_mode=0):
     # Avatar::readBaseProperties, 0x177b1f0. arenaTypeID combines the
     # map in its low word and gameplay in its high word.
     properties = (packed_blob(account["nickname"].encode())
@@ -163,7 +165,7 @@ def create_avatar(account, avatar_id=AVATAR_ID, arena_id=1, map_id=6, *, game_mo
                   # +0xd8 is observer mode, NOT arena bonus type. Nonzero
                   # makes AvatarGameLogic ignore ammo, reload and health RPCs.
                   # +0xd9 selects the native game mode and its battle effects.
-                  + struct.pack("<BB", 0, game_mode))
+                  + struct.pack("<BB", observer_mode, game_mode))
     return variable16(5, struct.pack("<IH", avatar_id, 1) + properties)
 
 
@@ -561,14 +563,38 @@ def crew_voice_message(cue):
     return b'\x13' + variable8(96, b'\x03TFS1VOIC' + struct.pack('<I', cue) + b'\0')
 
 
+_SUPPRESSED_BATTLE_HINTS = (
+    'armor_highlight_fast_hint',
+    'armor_highlight_hint',
+    'back_to_garage',
+    'camera_hint',
+    'exit_sniper_mode_hint',
+    'movement_hint',
+    'player_armor_hint',
+    'player_spotted_hint',
+    'repair_hint',
+    'shell_select_hint',
+    'shoot_hint',
+    'sniper_mode_hint',
+    'sniper_mode_hint_repeat',
+    'stay_close_to_the_team_hint',
+    'victory_hint',
+)
+
+
 def battle_hints_message():
     """Refresh the native battle HUD after its visibility bindings are ready.
 
     Avatar48 operation 23 selects UpdateArena.battle_hints_info (field 20).
     The pinned client's ClientArena listener recalculates visibility aspect 15
-    from this update; round zero is the single-round sandbox's current round.
+    from this update. Report a veteran roundNum and exhausted HintsDiary so
+    newbie battle hints (shells, armor, repair, back-to-garage, etc.) stay off.
     """
-    return arena_update(23, pb_blob(20, pb_int(1, 0)))
+    diary = b''.join(
+        pb_blob(1, pb_blob(1, key.encode('ascii')) + pb_int(2, 999))
+        for key in _SUPPRESSED_BATTLE_HINTS
+    ) + pb_int(2, 1)
+    return arena_update(23, pb_blob(20, pb_int(1, 1000) + pb_blob(2, diary)))
 
 
 def battle_chat_config():
@@ -597,11 +623,13 @@ def initial_messages(arena, player):
         lives = resurrection.remaining(player.vehicle_id)
     result = create_avatar({'nickname':player.nickname},player.avatar_id,arena.unique_id,
                            getattr(arena,'client_map_id',getattr(arena,'map_id',6)),
-                           game_mode=game_mode)
+                           game_mode=game_mode,
+                           observer_mode=getattr(player, 'observer_mode', 0))
     abilities = ()
     if boss is not None:
         abilities = tuple((compact_id, 0) for compact_id in boss.abilities(player.vehicle_id))
-    enemy_reload = resurrection is not None and resurrection.has(player.vehicle_id, uprising.ENEMY_RELOAD)
+    enemy_reload = (getattr(player, 'observer_mode', 0) == 2
+                    or (resurrection is not None and resurrection.has(player.vehicle_id, uprising.ENEMY_RELOAD)))
     if getattr(arena, 'battle_mode', None) == 'sense_leakage':
         lives = 2  # The native spectator waits for another life after each kill.
     result += create_avatar_cell(arena.space_id, viewer_team(arena, player, player.team), future_respawns(lives), abilities,
@@ -725,6 +753,12 @@ def boss_role_messages(arena):
                  for entity_id in sorted(arena.vehicles))
 
 
+def _is_concealed(player, vehicle):
+    if player is not None and getattr(player, 'observer_mode', 0) == 2:
+        return False
+    return mad_games.concealed(vehicle, player.team if player is not None else None)
+
+
 def chameleon_pose(pose):
     # Keep the native entity and roster alias, but place the enemy copy
     # beyond the playable area until real poses are allowed again.
@@ -746,7 +780,7 @@ def vehicle_spawn_parts(arena, vehicle, alias, *, pose=None, health=None, viewer
         # Apply the boss aura at battle start or in the reconnect snapshot.
         state_modifiers=tuple(modifier for modifier in getattr(arena, 'state_modifiers', lambda _: ())(vehicle)
                               if modifier not in (big_boss.BOSS_AURA_MODIFIER, big_boss.SUPPLY_AURA_MODIFIER)),
-        hit_marks=() if (viewer is not None and mad_games.concealed(vehicle, viewer.team))
+        hit_marks=() if (viewer is not None and _is_concealed(viewer, vehicle))
         else tuple(getattr(vehicle, 'hit_marks', ())))
     armor_state = movable_armor_states_message(vehicle, entity_id=entity)
     if armor_state:
@@ -778,14 +812,25 @@ def vehicle_spawn_parts(arena, vehicle, alias, *, pose=None, health=None, viewer
 def spawn_message_parts(arena, player, *, include_owner_state=True):
     """Complete wire units; native Mercury cannot split an element header."""
     participants = participant_ids((v.entity_id,v.account_id) for v in arena.vehicles.values())
+    observer_mode = getattr(player, 'observer_mode', 0)
+    observer_entities = getattr(arena, 'observer_entities', ())
     present = tuple(present_vehicles(arena, player, include_phased=True))
     rows = b''.join(pb_blob(1,vehicle_info(vehicle_wire_id(arena, v.entity_id),battle_nickname(arena,v),viewer_team(arena, player, v.team),participants[v.entity_id],v.descriptor,
-                                         alive=v.alive or ((getattr(arena, 'unlimited_lives', False)
-                                                            or getattr(arena, 'uprising', None) is not None)
-                                                           and v.entity_id in arena.respawn_at),
-                                         camouflage=v.camouflage))
+                                         alive=(v.entity_id not in observer_entities) and (
+                                             v.alive or ((getattr(arena, 'unlimited_lives', False)
+                                                          or getattr(arena, 'uprising', None) is not None)
+                                                         and v.entity_id in arena.respawn_at)),
+                                         camouflage=v.camouflage,
+                                         observer_mode=(arena.players[v.account_id].observer_mode
+                                                        if v.account_id in arena.players else 0)))
                     for _,v in present)
     stats = b''.join(pb_blob(1,pb_int(1,vehicle_wire_id(arena, v.entity_id))+pb_int(2,v.kills)) for _,v in present)
+    watch_vid = player.vehicle_id
+    if observer_mode:
+        candidates = [vehicle_wire_id(arena, v.entity_id) for _, v in present
+                      if v.entity_id not in observer_entities and v.alive]
+        if candidates:
+            watch_vid = random.choice(candidates)
     parts = [arena_update(1,pb_blob(1,rows)),arena_update(4,pb_blob(4,stats)),
              b'\x13\xa6'+struct.pack('<I',player.vehicle_id)]
     boss = getattr(arena, 'big_boss', None)
@@ -794,13 +839,21 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
     elif getattr(arena, 'unlimited_lives', False) and arena.supremacy is None:
         parts.append(team_kill_score(arena, player))
     for alias,v in present:
-        hidden = mad_games.concealed(v, player.team)
-        health = _observer_health(arena, player, v)
-        parts.extend(vehicle_spawn_parts(arena, v, alias, health=health, viewer=player,
-                                         pose=chameleon_pose(v.pose) if hidden else None))
+        hidden = _is_concealed(player, v)
+        health = 0 if v.entity_id in observer_entities else _observer_health(arena, player, v)
+        pose = (chameleon_pose(v.pose)
+                if (v.entity_id in observer_entities or hidden) else None)
+        parts.extend(vehicle_spawn_parts(arena, v, alias, health=health, viewer=player, pose=pose))
     for parent, turret in getattr(arena, 'ram_turrets', {}).items():
         parts.append(detached_turret_message(turret, vehicle_wire_id(arena, parent), arena.simulation_time))
-    parts.append(b'\x14'+struct.pack('<III6f',player.avatar_id,arena.space_id,player.vehicle_id,0,0,0,0,0,0))
+    if observer_mode == 2 and watch_vid != player.vehicle_id:
+        # Avatar method 6 (0x18400c0) binds the observed VehicleInstance and
+        # sets AvatarGameLogic+0x618. The target must already exist. Keep the
+        # observer's own ID and entity for the separate world-ready gate.
+        parts.append(avatar_method(6, struct.pack('<I', watch_vid)))
+    parts.append(b'\x14'+struct.pack('<III6f',player.avatar_id,arena.space_id,watch_vid,0,0,0,0,0,0))
+    if observer_mode == 1:
+        parts.append(arena_update(6, pb_blob(6, pb_int(1, player.vehicle_id) + pb_int(2, 0))))
     if boss is not None:
         parts.extend(boss_role_messages(arena))
     # Creation/public vectors do not establish the owner's private crew
@@ -885,10 +938,12 @@ def _can_view_reload(arena, player, vehicle):
         return False
     if vehicle.entity_id == player.vehicle_id:
         return False
+    if getattr(player, 'observer_mode', 0) == 2:
+        return vehicle.alive
     if vehicle.team == player.team:
         return True
     state = uprising.effects(arena)
-    return (state is not None and vehicle.alive and not mad_games.concealed(vehicle, player.team)
+    return (state is not None and vehicle.alive and not _is_concealed(player, vehicle)
             and state.has(player.vehicle_id, uprising.ENEMY_RELOAD)
             and not uprising.active(vehicle, uprising.PLAY_DEAD, arena.simulation_time))
 
@@ -1124,7 +1179,7 @@ def _visible_modifiers(arena, player, vehicle, modifiers=None, *, hidden=None):
         modifiers = arena.state_modifiers(vehicle)
     if big_boss.SUPPLY_AURA_MODIFIER in modifiers:
         if hidden is None:
-            hidden = mad_games.concealed(vehicle, player.team)
+            hidden = _is_concealed(player, vehicle)
         if hidden:
             return tuple(modifier for modifier in modifiers if modifier != big_boss.SUPPLY_AURA_MODIFIER)
     return modifiers
@@ -1257,11 +1312,14 @@ def _world_motion_row(entity, pose, gun, engine):
                                   accelerator, direction)
 
 
-def world_motion_messages(arena, frame=None, *, team=None, vehicle_rows=None):
+def world_motion_messages(arena, frame=None, *, team=None, vehicle_rows=None, observer_both=False):
     """Encode the live vehicles visible to the receiving team."""
     result = bytearray()
+    observer_entities = getattr(arena, 'observer_entities', ())
     for _,v in present_vehicles(arena):
-        if mad_games.concealed(v, team):
+        if v.entity_id in observer_entities:
+            continue
+        if not observer_both and mad_games.concealed(v, team):
             continue
         row = vehicle_rows.get(v.entity_id) if vehicle_rows is not None else None
         if row is None:
@@ -1325,7 +1383,9 @@ def motion_messages(arena, player, frame=None, *, world_messages=None):
     if timeline is not None and timeline.account == player.account_id:
         return temporal_motion(arena, player, timeline)
     if world_messages is None:
-        world_messages = world_motion_messages(arena, frame, team=player.team)
+        world_messages = world_motion_messages(
+            arena, frame, team=player.team,
+            observer_both=getattr(player, 'observer_mode', 0) == 2)
     result = bytearray(world_messages)
     own = arena.vehicles[player.vehicle_id]
     sample = frame.samples[own.entity_id] if frame is not None else None

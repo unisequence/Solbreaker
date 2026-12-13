@@ -8,6 +8,7 @@ medium. ``rolling_scale`` is a local calibration, not a recovered constant.
 """
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 FIRM, MEDIUM, SOFT = 0, 1, 2
 STEERING_GRIP_FACTOR = 1.25  # Local calibration for sustained track steering.
@@ -54,15 +55,8 @@ def _positive(value, name):
 DEFAULT_MOBILITY_CONFIG = MobilityConfig()
 
 
-def resolve_terrain_mobility(resistances, surface_index=None):
-    """Pick resistance for a (firm, medium, soft) surface index.
-
-    ``surface_index`` None means unknown and explicitly selects medium.
-    """
-    try:
-        values = tuple(resistances)
-    except TypeError:
-        raise ValueError('resistances must be a sequence of 3 numbers') from None
+@lru_cache(maxsize=512)
+def _resolve_terrain_mobility_cached(values, surface_index):
     if len(values) != 3:
         raise ValueError('resistances must contain exactly 3 values')
     values = tuple(_positive(v, 'resistance') for v in values)
@@ -77,6 +71,26 @@ def resolve_terrain_mobility(resistances, surface_index=None):
     resistance = values[index]
     return TerrainMobility(resistance, min(1., values[FIRM] / resistance),
                            index, source)
+
+
+def resolve_terrain_mobility(resistances, surface_index=None):
+    """Pick resistance for a (firm, medium, soft) surface index.
+
+    ``surface_index`` None means unknown and explicitly selects medium.
+    """
+    if type(resistances) is not tuple:
+        try:
+            resistances = tuple(resistances)
+        except TypeError:
+            raise ValueError('resistances must be a sequence of 3 numbers') from None
+    try:
+        return _resolve_terrain_mobility_cached(resistances, surface_index)
+    except TypeError:
+        # Unhashable element in resistances (e.g. a dict/list in malformed input)
+        if len(resistances) != 3:
+            raise ValueError('resistances must contain exactly 3 values') from None
+        tuple(_positive(v, 'resistance') for v in resistances)
+        raise ValueError('surface_index must be an int or None') from None
 
 
 def engine_acceleration(power_watts, mass, surface_speed, resistance=1.,
@@ -113,16 +127,15 @@ def terrain_at(terrain, definition, position):
         return UNAVAILABLE_MOBILITY
     sampler = getattr(terrain, 'mobility_index', None)
     index = sampler(position[0], position[2]) if callable(sampler) else None
+    if index is not None:
+        try:
+            return resolve_terrain_mobility(coefficients, index)
+        except ValueError:
+            pass
     try:
-        fallback = resolve_terrain_mobility(coefficients)
+        return resolve_terrain_mobility(coefficients)
     except ValueError:
         return UNAVAILABLE_MOBILITY
-    if index is None:
-        return fallback
-    try:
-        return resolve_terrain_mobility(coefficients, index)
-    except ValueError:
-        return fallback
 
 
 def powered_acceleration(definition, speed, resistance, factor):

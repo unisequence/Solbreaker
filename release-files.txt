@@ -1,4 +1,3 @@
-# Reviewed source release inputs; local state and build products are excluded.
 .github/ISSUE_TEMPLATE/bug_report.yml
 .github/ISSUE_TEMPLATE/config.yml
 .github/ISSUE_TEMPLATE/feature_request.yml
@@ -637,11 +636,11 @@ start-server.ps1
 start-server.sh
 tests/__init__.py
 tests/test_account_sync.py
-tests/test_autocannon.py
 tests/test_ammo_migration.py
 tests/test_ammo_resupply.py
 tests/test_arena_input_queue.py
 tests/test_arena_owner_settlement.py
+tests/test_autocannon.py
 tests/test_ballistics.py
 tests/test_battle_chat.py
 tests/test_battle_provisions.py
@@ -672,6 +671,7 @@ tests/test_native_build.py
 tests/test_native_physics.py
 tests/test_native_windows.py
 tests/test_navigation_cache.py
+tests/test_observer.py
 tests/test_owner_input_batch.py
 tests/test_packaging.py
 tests/test_procedural_internals.py

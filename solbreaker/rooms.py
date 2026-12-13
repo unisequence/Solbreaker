@@ -18,6 +18,7 @@ class Member:
     # Cached garage snapshot; filled by NativeRooms.refresh_vehicle.
     inventory_id: int = 1
     descriptor: bytes | None = None
+    observer_mode: int = 0
 
 
 @dataclass
@@ -61,7 +62,7 @@ class Room:
     @property
     def active_bot_counts(self):
         capacity = self.team_capacity
-        humans = tuple(sum(m.team == team for m in self.members.values()) for team in TEAMS)
+        humans = tuple(sum(m.team == team and m.observer_mode == 0 for m in self.members.values()) for team in TEAMS)
         free = tuple(capacity-count for count in humans)
         if self.lineup.custom and not self.battle_settings.large_teams:
             counts = [len(self.lineup.team_slots(team, available))
@@ -213,9 +214,24 @@ class RoomManager:
     def ready(self,account,value):
         if type(value) is not bool:raise ValueError('Ready must be boolean')
         room=self.editable(account)
-        if value and room.members[account].team not in (1,2):
+        member = room.members[account]
+        if value and member.team not in (1,2) and member.observer_mode == 0:
             raise ValueError('Choose a team before becoming ready')
-        room.members[account].ready=value
+        member.ready=value
+        return room
+
+    def set_observer(self, account, target, mode):
+        if type(mode) is not int or mode not in (0, 1, 2):
+            raise ValueError('Invalid observer mode')
+        room = self.editable(account)
+        if target != account and room.owner != account:
+            raise ValueError('Only the room owner may change another participant observer mode')
+        if target not in room.members:
+            raise ValueError('Participant is not in the room')
+        member = room.members[target]
+        if member.observer_mode != mode:
+            member.observer_mode = mode
+            self.reset_ready(room)
         return room
 
     def owned(self,account):
@@ -319,20 +335,26 @@ class RoomManager:
     def start(self,account):
         room=self.editable(account)
         if room.owner!=account:raise ValueError('Only the room owner may start the battle')
-        members=[m for m in room.members.values() if m.team in TEAMS]
+        fighters = [m for m in room.members.values() if m.team in TEAMS and m.observer_mode == 0]
+        observers = [m for m in room.members.values() if m.observer_mode > 0]
+        members = fighters + observers
         from .roster import validate_teams
-        teams=[m.team for m in members]
+        fighter_teams = [m.team for m in fighters]
+        teams = [m.team if m.team in TEAMS else 1 for m in members]
         bot_counts=room.active_bot_counts
         if room.battle_mode == SENSE_MODE:
+            if observers:
+                raise ValueError('Observer mode is not supported in sense leakage')
             # The stock room displays two columns. They are seats only in FFA.
             count = len(members) + sum(bot_counts)
             if count < 2:
                 raise ValueError('Add another player or bot for sense leakage')
             teams = [1 + i % 2 for i in range(len(members))]
+            fighter_teams = teams
             bot_counts = ((count + 1)//2 - teams.count(1), count//2 - teams.count(2))
         if not members:
             raise ValueError('At least one player must join a team')
-        validate_teams(teams + [team for team, count in zip(TEAMS, bot_counts) for _ in range(count)],
+        validate_teams(fighter_teams + [team for team, count in zip(TEAMS, bot_counts) for _ in range(count)],
                        practice=room.map_id == PROVING_GROUND_ID, capacity=room.team_capacity,
                        total_capacity=room.battle_capacity,
                        exact_total=room.battle_settings.large_teams)
@@ -346,6 +368,8 @@ class RoomManager:
             options['room_lineup']=room.lineup
         if room.battle_mode != 'encounter':
             options['room_mode'] = room.battle_mode
+        if observers:
+            options['observer_modes'] = {m.account_id: m.observer_mode for m in observers}
         accounts = [m.account_id for m in members]
         sessions = getattr(self.endpoint, 'sense_sessions', None)
         if room.battle_mode == SENSE_MODE and sessions is not None:

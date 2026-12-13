@@ -150,9 +150,12 @@ class GameArenaHandler:
             player = arena.players[account]
             world = None
             if timeline is None or timeline.account != account:
-                team = player.team if arena.sense_spotting or player.team in concealed_teams else None
+                obs_both = getattr(player, 'observer_mode', 0) == 2
+                team = 'observer_both' if obs_both else (player.team if arena.sense_spotting or player.team in concealed_teams else None)
                 if team not in by_team:
-                    by_team[team] = world_motion_messages(arena, frame, team=team, vehicle_rows=rows)
+                    by_team[team] = world_motion_messages(
+                        arena, frame, team=None if obs_both else team,
+                        vehicle_rows=rows, observer_both=obs_both)
                 world = by_team[team]
             payloads.append(MotionPayload(account, frame.tick,
                 motion_messages(arena, player, frame, world_messages=world)))
@@ -266,7 +269,7 @@ class GameArenaHandler:
             if view is None:
                 roster = tuple(RosterVehicle(vehicle.entity_id, vehicle.team, vehicle.alive)
                                for _, vehicle in present_vehicles(self.arena, player)
-                               if not mad_games.concealed(vehicle, player.team))
+                               if getattr(player, 'observer_mode', 0) == 2 or not mad_games.concealed(vehicle, player.team))
                 view = build_recon_snapshot(
                     self.arena.recon, roster, player.vehicle_id,
                     battle_id=battle_id, sequence=sequence, now=self.arena.simulation_time)

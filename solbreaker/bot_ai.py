@@ -28,6 +28,7 @@ class BotProfile:
     # Radius of the bounded aim-point offset around the target centre, metres.
     aim_error: float
     aim_resample_seconds: float
+    lead_factor: float = 0.
 
 
 @dataclass
@@ -48,9 +49,9 @@ class TeamPush:
 
 # "normal" keeps the original single-bot stop and query cadence.
 DIFFICULTIES = {
-    'easy': BotProfile(32., .4, 1.2, 1.6, 1.4),
-    'normal': BotProfile(24., .25, .6, .7, 1.),
-    'hard': BotProfile(24., .15, .3, .25, .7),
+    'easy': BotProfile(32., .4, 1.2, 1.6, 1.4, .35),
+    'normal': BotProfile(24., .25, .6, .7, 1., .78),
+    'hard': BotProfile(24., .15, .3, .25, .7, .94),
 }
 DEFAULT_DIFFICULTY = 'normal'
 
@@ -60,7 +61,7 @@ _TACTICS = {
     'lightTank': ((.70, .97, .59), 1.55, 34.),
     'mediumTank': ((.59, .86, .98), 1.2, 45.),
     'heavyTank': ((.52, .73, .94), .65, 26.),
-    'AT-SPG': ((.38, .57, .81), .95, 95.),
+    'AT-SPG': ((.48, .68, .88), .95, 78.),
 }
 
 # Candidate (forward, lateral) offsets from a blocked firing position.
@@ -127,6 +128,8 @@ class TrainingBot:
         self.target_id = None
         self.sighted = None
         self.aim = None
+        self.lead_active = False
+        self.lead_point = None
         self.check_at = None
         self.check_position = None
         self.check_yaw = None
@@ -279,14 +282,19 @@ class TrainingBot:
         return (entity == target and now - since >= self.BLOCKED_FIRE_SECONDS
                 and now - sampled_at <= 2 * self.SHOT_CHECK_SECONDS)
 
-    def choose_target(self, position, candidates):
-        """Pick the nearest enemy, with hysteresis, from public positions.
+    def choose_target(self, position, candidates, *, weights=None):
+        """Pick the best enemy, with hysteresis, from public positions.
 
         ``candidates`` are ``(entity_id, position)`` pairs for living enemy
-        vehicles. Returns the chosen entity ID or ``None``.
+        vehicles. Optional ``weights`` maps entity_id -> distance multiplier
+        (< 1.0 prioritizes low-HP or team-focused targets).
         """
         x, _, z = position
-        ranked = sorted((math.hypot(p[0]-x, p[2]-z), e) for e, p in candidates)
+        if weights:
+            ranked = sorted((math.hypot(p[0]-x, p[2]-z) * weights.get(e, 1.), e)
+                            for e, p in candidates)
+        else:
+            ranked = sorted((math.hypot(p[0]-x, p[2]-z), e) for e, p in candidates)
         if not ranked:
             self.target_id = None
             return None
@@ -297,9 +305,10 @@ class TrainingBot:
         self.target_id = chosen
         return chosen
 
-    def aim_point(self, target_id, target_position, now):
-        """Return a bounded, slowly varying aim point; Arena still traverses
-        the gun at its normal rate and validates the shot by collision."""
+    def aim_point(self, target_id, target_position, now, *,
+                  target_velocity=None, shooter_position=None, shell_speed=None):
+        """Return a bounded, slowly varying aim point with optional motion lead;
+        Arena still traverses the gun at its normal rate and validates the shot."""
         if self.aim is None or self.aim[0] != target_id or now >= self.aim[1]:
             error = self.profile.aim_error
             radius = error*math.sqrt(self.random.random())
@@ -308,8 +317,32 @@ class TrainingBot:
                       radius*math.cos(angle))
             self.aim = (target_id, now+self.profile.aim_resample_seconds, offset)
         x, y, z = target_position
+        lead_x = lead_y = lead_z = 0.
+        self.lead_active = False
+        self.lead_point = None
+        if (target_velocity is not None and shooter_position is not None
+                and shell_speed and shell_speed > 50. and self.profile.lead_factor > 0.):
+            vx, vy, vz = target_velocity
+            speed_h = math.hypot(vx, vz)
+            if speed_h >= 2.5:
+                dist = math.dist(shooter_position, target_position)
+                flight = min(.9, dist / shell_speed) * self.profile.lead_factor
+                lx, lz = vx * flight, vz * flight
+                lead_h = math.hypot(lx, lz)
+                if lead_h > 18.:
+                    scale = 18. / lead_h
+                    lx *= scale
+                    lz *= scale
+                    lead_h = 18.
+                if lead_h >= .5:
+                    lead_x, lead_z = lx, lz
+                    lead_y = max(-2.5, min(2.5, vy * flight))
+                    self.lead_active = True
         dx, dy, dz = self.aim[2]
-        return (x+dx, y+self.AIM_HEIGHT+dy, z+dz)
+        point = (x+lead_x+dx, y+self.AIM_HEIGHT+lead_y+dy, z+lead_z+dz)
+        if self.lead_active:
+            self.lead_point = point
+        return point
 
     def sight_confirmed(self, target_id, visible, now):
         """Require continuous sight of one target for the reaction time."""
@@ -356,7 +389,10 @@ class BotDirector:
         self.team_pushes = {}
         self.next_push_check = 0.
         self.push_cooldowns = {}
-        self.phases = {eid:i%self.DECISION_TICKS for i,eid in enumerate(arena.training_bots)}
+        bot_count = len(arena.training_bots)
+        self.decision_ticks = self.DECISION_TICKS * 2 if bot_count > 16 else self.DECISION_TICKS
+        self.nav_budget = 48 if bot_count > 24 else None
+        self.phases = {eid: i % self.decision_ticks for i, eid in enumerate(arena.training_bots)}
         # Spawn areas are public map objectives, captured once. Patrol never
         # reads the current position of an unseen opponent to follow it.
         self.patrols = {}
@@ -638,15 +674,32 @@ class BotDirector:
     def _push_ready(self, bot, ai, target, now):
         sighting = ai.known.get(target)
         motion = getattr(self.arena.world, 'motion', {}).get(bot.entity_id)
-        nearby_rival = any(enemy != target and (
-            enemy not in ai.known or math.dist(bot.pose.position, ai.known[enemy][0]) <= 105.)
-            for enemy in ai.visible)
-        return (bot.alive and bot.entity_id not in getattr(self.arena, 'disabled_training_bots', ())
+        if not (bot.alive and bot.entity_id not in getattr(self.arena, 'disabled_training_bots', ())
                 and not self.traffic.immobilized(bot)
                 and (motion is None or motion.grounded) and bot.entity_id not in self.traffic.by_entity
-                and target in ai.visible and not nearby_rival and sighting is not None and now - sighting[1] <= .25
+                and target in ai.visible and sighting is not None and now - sighting[1] <= .35
                 and ai.cover_goal is None and ai.passing is None and now >= ai.reverse_until
-                and not ai.recovery_replan and bot.health >= .35 * bot.max_health)
+                and not ai.recovery_replan and bot.health >= .30 * bot.max_health):
+            return False
+        target_veh = self.arena.vehicles.get(target)
+        t_hp = getattr(target_veh, 'health', None)
+        t_max = getattr(target_veh, 'max_health', 0) or 0
+        target_low = (target_veh is not None and target_veh.alive
+                      and t_hp is not None and t_max > 0 and t_hp <= .35 * t_max)
+        if target_low:
+            return True
+        tpos = sighting[0]
+        enemies_near = sum(
+            1 for enemy in ai.visible
+            if enemy != target and (enemy not in ai.known or math.dist(tpos, ai.known[enemy][0]) <= 95.)
+        )
+        if enemies_near == 0:
+            return True
+        allies_near = sum(
+            1 for other in self.arena.vehicles.values()
+            if other.alive and other.team == bot.team and math.dist(tpos, other.pose.position) <= 105.
+        )
+        return allies_near > 1 + enemies_near
 
     def _update_team_pushes(self, now):
         for team, push in tuple(self.team_pushes.items()):
@@ -657,7 +710,7 @@ class BotDirector:
             return
         self.next_push_check = now + .25
         for team, (target, fired) in tuple(self.observed_shots.items()):
-            if now - fired > .9:
+            if now - fired > 2.5:
                 self.observed_shots.pop(team)
                 continue
             if team in self.team_pushes or now < self.push_cooldowns.get(team, 0.):
@@ -702,8 +755,8 @@ class BotDirector:
                         if math.dist(guard.pose.position, lead.pose.position) <= 55.:
                             goals[guard.entity_id] = guard.pose.position
                             break
-                    self.team_pushes[team] = TeamPush(target, now + .2, now + 3.2, goals)
-                    self.push_cooldowns[team] = now + 12.
+                    self.team_pushes[team] = TeamPush(target, now + .2, now + 5.0, goals)
+                    self.push_cooldowns[team] = now + 8.
                     self.stats['team_pushes'] = self.stats.get('team_pushes', 0) + 1
                     break
                 if team in self.team_pushes:
@@ -1310,7 +1363,37 @@ class BotDirector:
             if capturers:
                 candidates = capturers
         previous_target=ai.target_id
-        chosen=ai.choose_target(bot.pose.position,candidates)
+        weights = None
+        if len(candidates) > 1 and visible:
+            disabled = getattr(a, 'disabled_training_bots', ())
+            phased = getattr(getattr(a, 'time_stop', None), 'entity', None)
+            ally_focus = {}
+            for other_eid, other_ai in a.training_bots.items():
+                if (other_eid != bot.entity_id
+                        and other_eid not in disabled
+                        and other_eid != phased
+                        and a.vehicles[other_eid].team == bot.team
+                        and a.vehicles[other_eid].alive):
+                    tid = other_ai.target_id
+                    if tid is not None and tid in other_ai.visible:
+                        ally_focus[tid] = ally_focus.get(tid, 0) + 1
+            weights = {}
+            for eid, _ in candidates:
+                w = 1.
+                enemy = a.vehicles.get(eid)
+                if enemy is not None and enemy.alive:
+                    e_hp = getattr(enemy, 'health', None)
+                    e_max = getattr(enemy, 'max_health', 0) or 0
+                    if e_hp is not None and e_max > 0 and e_hp <= e_max * .35:
+                        w *= .85
+                focus_count = ally_focus.get(eid, 0)
+                if focus_count >= 2:
+                    w *= .72
+                elif focus_count == 1:
+                    w *= .84
+                if w != 1.:
+                    weights[eid] = w
+        chosen=ai.choose_target(bot.pose.position,candidates,weights=weights)
         chosen=ai.target_id=self._finisher_target(bot,ai,candidates,chosen,now)
         push = self.team_pushes.get(bot.team)
         if push is not None and bot.entity_id in push.goals and push.target in ai.visible:
@@ -1347,7 +1430,19 @@ class BotDirector:
             exposed=ai.visible_points.get(chosen)
             if exposed is not None:
                 aim_position=(exposed[0],exposed[1]-ai.AIM_HEIGHT,exposed[2])
-            bot.gun.set_point(ai.aim_point(chosen,aim_position,now),False)
+            target_vel = None
+            shell_speed = None
+            if seen and a.world is not None and chosen in a.world.motion:
+                target_vel = a.world.motion[chosen].velocity
+                shell = a.shell_for(bot) if hasattr(a, 'shell_for') else None
+                if shell is not None:
+                    shell_speed = getattr(shell, 'speed', None)
+            bot.gun.set_point(ai.aim_point(
+                chosen, aim_position, now,
+                target_velocity=target_vel,
+                shooter_position=bot.pose.position,
+                shell_speed=shell_speed,
+            ), False)
         if self.traffic.immobilized(bot):
             # Keep gun tracking during repairs and resume the same route afterward.
             bot.flags=0
@@ -1467,6 +1562,16 @@ class BotDirector:
         if seen and not travelling and distance<=ai.STOP_DISTANCE+max(0.,closing)**2/max(1.,braking):
             bot.flags=ai.controls(bot.pose,goal,now,closing_speed=closing,
                 braking_acceleration=braking,align_at_stop=align)
+            if (bot.flags == 0 and not align and ai.vehicle_class == 'heavyTank'
+                    and abs(bot.speed) < 1.5 and distance > 12.):
+                bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])
+                delta_front = wrap(bearing - bot.pose.yaw)
+                # Angle hull ~30 deg relative to threat (diamond/sidescrape).
+                side = 1. if delta_front >= 0. else -1.
+                desired = wrap(bearing - side * .52)
+                turn_err = wrap(desired - bot.pose.yaw)
+                if abs(turn_err) > .14:
+                    bot.flags = ai.RIGHT if turn_err > 0. else ai.LEFT
             if ai.route_watch_pause_at is None:ai.route_watch_pause_at=now
             return
         self._prune_route_obstacles(bot,ai,now)
@@ -1587,7 +1692,10 @@ class BotDirector:
             disabled = {*disabled, phased}
         if nav:
             nav.refresh(a.world.destroyed)
-            nav.step()
+            if self.nav_budget is not None and a.step_count >= 600:
+                nav.step(self.nav_budget)
+            else:
+                nav.step()
         due=[]
         for eid,ai in a.training_bots.items():
             bot=a.vehicles[eid]
@@ -1597,7 +1705,7 @@ class BotDirector:
                 if nav:nav.cancel(eid)
                 continue
             bot.last_input=now
-            if a.step_count%self.DECISION_TICKS==self.phases[eid]:due.append(eid)
+            if a.step_count%self.decision_ticks==self.phases[eid]:due.append(eid)
         self._perceive(due,now)
         if self.observed_shots or self.team_pushes:
             self._update_team_pushes(now)

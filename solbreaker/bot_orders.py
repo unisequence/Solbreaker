@@ -303,9 +303,11 @@ class BotOrders:
                               self._distance2(home, point.position), point.base_id, point,
                               'defend' if threatened else 'capture'))
             assignments = {}
-            # One capturer and one responder per team leave the majority
-            # available for combat, pursuit and ordinary patrol routes.
-            remaining = {'capture': 1, 'defend': 1}
+            # Scale capturers and responders with team size so multi-cap
+            # supremacy maps actually contest more than one point at a time.
+            capture_slots = 3 if len(available) >= 10 else (2 if len(available) >= 5 else 1)
+            defend_slots = 2 if len(available) >= 8 else 1
+            remaining = {'capture': capture_slots, 'defend': defend_slots}
             for _, _, _, point, kind in sorted(tasks):
                 if not remaining[kind]:
                     continue

@@ -24,8 +24,14 @@ from .aiming import GunAim, aim_time_remaining, disperse_shot, dispersion_tangen
 from .roster import TEAMS, validate_teams, training_spawn, training_yaw
 from .sense_leakage import match as sense_rules
 from .orientation import matrix
-from .consumables import (ACTIVE, COOLDOWN, GRAVITY_JUMP_SPEC, HEAL, READY, RESTORE,
-                          SHIELDED_SHELL_KINDS, ConsumableState)
+from .consumables import (ACTIVE, BOOST, COOLDOWN, GRAVITY_JUMP_SPEC, HEAL, READY, REPAIR,
+                          RESTORE, SHIELDED_SHELL_KINDS, ConsumableSpec, ConsumableState)
+
+_BOT_DEFAULT_CONSUMABLES = (
+    ConsumableSpec('largeRecoverkit', 20, (20 << 8) | 0xfb, 0., 100., action=RESTORE),
+    ConsumableSpec('largeRepairkit', 5, (5 << 8) | 0xfb, 0., 75., action=REPAIR),
+    ConsumableSpec('berserk', 18, (18 << 8) | 0xfb, 15., 75., reload_speed_factor=1.2, action=BOOST),
+)
 
 from .loadout_effects import ANTI_HE_PROVISION
 from .internal_geometry import GeometryConfiguration, PreparedInternalGeometry
@@ -222,6 +228,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.range_abilities = proving_ground_rules.ABILITIES if self.proving_ground and solo else ()
         self.practice_clock_repeats = self.practice and not self.proving_ground and settings.minutes is None
         self.practice_slots = set()
+        self.observer_entities = set()
         self.practice_numbers = {}
         self.practice_client_ids = {}
         self.practice_next_client_id = sandbox.PRACTICE_ENTITY_BASE
@@ -392,7 +399,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 raise ValueError('Invalid room bot roster')
             from .map_catalog import room_battle_capacity, room_team_capacity
             battle_capacity = room_battle_capacity(self.map_id, room_mode, settings)
-            validate_teams(teams + [row.team for row in bot_roster],
+            fighter_teams = [t for a, t in zip(accounts, teams) if not a.get('observer_mode')]
+            validate_teams(fighter_teams + [row.team for row in bot_roster],
                            practice=self.proving_ground is not None or shared_sense,
                            capacity=room_team_capacity(self.map_id, room_mode, settings),
                            total_capacity=battle_capacity,
@@ -406,7 +414,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         slots = dict.fromkeys(TEAMS,0)
         for i,account in enumerate(accounts):
             team = teams[i]
-            player = Player(account['id'],account['nickname'],entity_base+101+i,entity_base+200+i,team)
+            obs_mode = int(account.get('observer_mode', 0) or 0)
+            player = Player(account['id'],account['nickname'],entity_base+101+i,entity_base+200+i,team,
+                            observer_mode=obs_mode)
             player.inventory_id = account.get('inventory_id')
             self.players[player.account_id] = player
             slot = slots[team]
@@ -415,7 +425,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             else:
                 x,z = training_spawn(map_spec,team,slot)
                 yaw = training_yaw(map_spec,team,slot)
-            slots[team] += 1
+            if not obs_mode:
+                slots[team] += 1
             if sense_mode:
                 team = player.team = i + 1
             pose = Pose((x,terrain.height(x,z),z),yaw)
@@ -424,7 +435,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.vehicles[player.vehicle_id] = Vehicle(player.vehicle_id,player.account_id,
                     player.nickname,team,actual_descriptor,pose,
                     camouflage=account.get('camouflage', 0))
-            self.spawn_slots[player.vehicle_id] = (team, slot)
+            if obs_mode:
+                self.observer_entities.add(player.vehicle_id)
+                self.vehicles[player.vehicle_id].health = 0
+            else:
+                self.spawn_slots[player.vehicle_id] = (team, slot)
             own = self.vehicles[player.vehicle_id]
             own.definition = assets.definition if assets else None
             if player.account_id in self.autopilot_accounts:
@@ -559,6 +574,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         ai = self.training_bots[eid] = TrainingBot(eid, bot_difficulty, vehicle_class=kind)
                         if self.training_bot is None:
                             self.training_bot = ai
+                        if not self.practice and not target.consumables:
+                            target.consumables = tuple(
+                                ConsumableState(spec) for spec in _BOT_DEFAULT_CONSUMABLES
+                            )
                     target.definition = definition
                     if self.sandbox_enabled and self.bot_roster and (not sense_mode or self.sense_sandbox):
                         target.sandbox_preset = self.bot_roster[index].sandbox_preset
@@ -716,6 +735,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if entity in self.practice_slots:
                     self.practice_default_scenes[entity] = scene
                     self._park_practice_target(vehicle)
+                elif entity in self.observer_entities:
+                    self._park_practice_target(vehicle)
+                    if getattr(self.world, '_unified_physics', None) is not None:
+                        self.world._unified_physics.set_presence(entity, False)
             if self.sense_match and self.map_spec and self.map_spec.key != proving_ground_rules.MAP_KEY:
                 environment = getattr(self.world.assets, 'environment', None)
                 if environment is not None and environment.water:
@@ -1034,7 +1057,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         # wounded loader/gunner. Combined roles belong to one person. LOCAL
         # multi-holder boundary: a role penalty is binary, never compounded
         # into a quarter rate when two people have the same role.
-        return .5 if any(role in person.spec.roles for person in self.injured_crew(vehicle)) else 1.
+        crew = self.crews.get(vehicle.entity_id)
+        if not crew:
+            return 1.
+        for person in crew.values():
+            if person.injured and role in person.spec.roles:
+                return .5
+        return 1.
 
     def state_modifiers(self, vehicle):
         """Complete immutable supported state-modifier snapshot."""
@@ -3180,22 +3209,45 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         visible,impact = self.aim_hit(bot)
         blocked = False
+        gun = bot.gun
+        low, high = gun.pitch_limits(gun.yaw)
+        pitch = max(low, min(high, gun.desired_pitch))
+        aimed = abs(wrap(gun.desired_yaw - gun.yaw)) <= .08 and abs(pitch - gun.pitch) <= .06
         if visible != target.entity_id and impact is not None and not self.gun_destroyed(bot):
             blocker = self.vehicles.get(visible)
             known = (blocker is None or blocker.team == bot.team
                      or visible in controller.visible or visible in controller.seen_obstacles)
             # Ignore a gun still traversing or a ray that simply missed the
             # target. The obstructed point must be in front of the target.
-            gun = bot.gun
-            low, high = gun.pitch_limits(gun.yaw)
-            pitch = max(low, min(high, gun.desired_pitch))
-            blocked = (known and abs(wrap(gun.desired_yaw - gun.yaw)) <= .08
-                       and abs(pitch - gun.pitch) <= .06
+            blocked = (known and aimed
                        and math.dist(bot.pose.position, impact) + .75
                            < math.dist(bot.pose.position, target.pose.position))
         controller.observe_firing_lane(target.entity_id, blocked, now)
-        if (visible == target.entity_id if ai is None else
-                controller.sight_confirmed(target.entity_id, visible == target.entity_id, now)):
+        lead_on_target = False
+        if (visible != target.entity_id
+                and getattr(controller, 'lead_active', False) is True
+                and not blocked
+                and not self.gun_destroyed(bot)
+                and target.entity_id in controller.visible
+                and abs(wrap(gun.desired_yaw - gun.yaw)) <= .045
+                and abs(pitch - gun.pitch) <= .045):
+            lead_clear = True
+            # Never fire a lead shot into an ally anywhere along the aim ray.
+            blocker = self.vehicles.get(visible) if visible is not None else None
+            if blocker is not None and blocker.team == bot.team:
+                lead_clear = False
+            # Independently verify static geometry all the way to lead_point so a
+            # closer hidden hull cannot mask a wall behind it.
+            lead_point = getattr(controller, 'lead_point', None)
+            if lead_clear and lead_point is not None and hasattr(self.world, '_static_rays'):
+                origin, _ = self.shot_ray(bot)
+                hit, = self.world._static_rays([origin], [lead_point])
+                if hit[0] >= 0 and hit[2] < .995:
+                    lead_clear = False
+            lead_on_target = lead_clear
+        on_target = visible == target.entity_id or lead_on_target
+        if (on_target if ai is None else
+                controller.sight_confirmed(target.entity_id, on_target, now)):
             if not controller.reacted_to_reveal(target, now):
                 return
             if self.mad_games_mode:
@@ -3214,6 +3266,44 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         if frame is not None and frame.health - bot.health >= bot.max_health * .15:
                             self._activate_uprising_time_jump(bot, ability, now)
             self._fire_vehicle(bot,now)
+
+    def _training_bot_consumables(self, bot, target, now):
+        """Use repair/medkit/extinguisher/adrenaline for bots at decision cadence."""
+        if not bot.alive or self.finished_at or not self.started:
+            return
+        on_fire = self._fire_active(bot)
+        tracks_broken = any(t.broken for t in bot.tracks.values())
+        gun_or_rack_damaged = self.gun_destroyed(bot) or (
+            (rack := self.ammo_racks.get(bot.entity_id)) is not None and rack.damaged
+        )
+        needs_repair = tracks_broken or gun_or_rack_damaged
+        needs_heal = bool(self.injured_crew(bot))
+        in_duel = (target is not None and target.alive
+                   and math.dist(bot.pose.position, target.pose.position) <= 140.
+                   and bot.health > bot.max_health * .2)
+        for slot in bot.consumables:
+            if slot is None or now < slot.ready_at:
+                continue
+            action = slot.spec.action
+            if action == 'extinguish' and on_fire:
+                if self._activate_consumable(bot, slot, now):
+                    on_fire = False
+            elif action == 'repair' and needs_repair:
+                if self._activate_consumable(bot, slot, now):
+                    needs_repair = False
+            elif action == HEAL and needs_heal:
+                if self._activate_consumable(bot, slot, now):
+                    needs_heal = False
+            elif action == RESTORE and (on_fire or needs_repair or needs_heal):
+                if self._activate_consumable(bot, slot, now):
+                    on_fire = needs_repair = needs_heal = False
+            elif (action == BOOST and in_duel
+                  and slot.spec.reload_speed_factor > 1.
+                  and slot.spec not in mad_games.ACTIVE_SPECS
+                  and slot.spec not in uprising.ACTIVE_ABILITIES
+                  and slot.spec not in big_boss.ACTIVE_SPECS):
+                self._activate_consumable(bot, slot, now)
+                in_duel = False
 
     def _training_bot_closing_speed(self, bot, target):
         """Relative horizontal approach speed from real motion, in m/s."""
@@ -3701,8 +3791,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         # the exact simulation timestamp, preserving completed reload work.
         # The interval factor only rescales an intershot (or its ready total);
         # a magazine reload keeps its timer through NewAutoloader changes.
-        expiries = sorted({s.active_until for s in vehicle.consumables if s and s.uses and
-                           vehicle.consumable_clock < s.active_until <= now})
+        expiries = None
+        clock = vehicle.consumable_clock
+        for s in vehicle.consumables:
+            if s and s.uses and clock < s.active_until <= now:
+                if expiries is None:
+                    expiries = {s.active_until}
+                else:
+                    expiries.add(s.active_until)
+        timestamps = (*sorted(expiries), now) if expiries is not None else (now,)
         # Pump refills complete up to each split first; the running refill then
         # rescales by the reload rate only, never by the intershot factor.
         boss = self._is_boss(vehicle)
@@ -3726,16 +3823,26 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         item_mobility = self.sense_equipment and self.sense_equipment.mobility(vehicle)
         item_engine = item_mobility.engine if item_mobility else 1.
         item_traverse = item_mobility.traverse if item_mobility else 1.
-        for at in (*expiries, now):
+        for at in timestamps:
             self._advance_pump(vehicle, at, now)
             manual_cloak = self.hell_effects is not None and uprising.active(vehicle, uprising.MOONWALK, at)
             # Modifiers come from active specs. Ready and cooling slots
             # contribute only identity factors and need no view or timer.
-            active = [state.spec for state in vehicle.consumables
-                      if state and state.uses and at < state.active_until
-                      and not (manual_cloak and state.spec is uprising.RESPAWN_CLOAK)]
-            rate = math.prod((spec.reload_speed_factor for spec in active), start=role_rate)
-            interval = math.prod(spec.interval_factor for spec in active)
+            active = None
+            for state in vehicle.consumables:
+                if (state and state.uses and at < state.active_until
+                        and not (manual_cloak and state.spec is uprising.RESPAWN_CLOAK)):
+                    if active is None:
+                        active = [state.spec]
+                    else:
+                        active.append(state.spec)
+            if active is None:
+                active = ()
+                rate = role_rate
+                interval = 1.
+            else:
+                rate = math.prod((spec.reload_speed_factor for spec in active), start=role_rate)
+                interval = math.prod(spec.interval_factor for spec in active)
             old_ammo_factor = self.applied_ammo_reload_factors.get(vehicle.entity_id, 1.)
             old_crew_factor = self.applied_crew_reload_factors.get(vehicle.entity_id, 1.)
             rack = self.ammo_racks.get(vehicle.entity_id)
@@ -4746,7 +4853,16 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     damage[vehicle.entity_id] = min(vehicle.health, amount)
             details.update(ram_damage_a=damage.get(actor, 0),
                            ram_damage_b=damage.get(target, 0))
-        self.emit('ground_impact', actor, target, **details)
+        if damage.get(actor) or damage.get(target):
+            self.emit('ground_impact', actor, target, **details)
+        else:
+            pair = (actor, target) if actor < target else (target, actor)
+            throttle = getattr(self, '_ground_impact_logged_at', None)
+            if throttle is None:
+                throttle = self._ground_impact_logged_at = {}
+            if at - throttle.get(pair, -1e9) >= .5:
+                throttle[pair] = at
+                self.emit('ground_impact', actor, target, **details)
         for entity, source in ((actor, target), (target, actor)):
             if damage.get(entity):
                 defender = self.vehicles[entity]
@@ -5621,7 +5737,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         vehicle.last_input = now
             driving = []
             for vehicle in self.vehicles.values():
-                if vehicle.entity_id in flying or vehicle.entity_id == loop_entity:
+                if (vehicle.entity_id in flying or vehicle.entity_id == loop_entity
+                        or vehicle.entity_id in self.observer_entities):
                     continue
                 attached = self._player_attached(vehicle)
                 airborne = self.world is not None and not self.world.motion[vehicle.entity_id].grounded
@@ -5951,12 +6068,18 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         if now >= state.ready_at and (role != big_boss.BOMBER
                                                       or self.aim_hit(bot)[0] == target.entity_id):
                             self._activate_boss_role_ability(bot, state, now)
+                decision_due = (
+                    self.bot_director is not None
+                    and self.step_count % self.bot_director.decision_ticks == self.bot_director.phases[eid]
+                )
+                if decision_due and bot.alive and not self.finished_at:
+                    self._training_bot_consumables(bot, target, now)
                 if self.sense_abilities and bot.alive and not self.finished_at:
                     if eid == getattr(self.time_stop, 'entity', None):
                         continue
                     if (target is not None and not mad_games.concealed(target, bot.team)
                             and self.training_bots[eid].reacted_to_reveal(target, now)
-                            and self.step_count % self.bot_director.DECISION_TICKS == self.bot_director.phases[eid]):
+                            and decision_due):
                         self.sense_abilities.think(self, bot, target, now)
                     if eid == getattr(self.time_stop, 'entity', None):
                         continue
