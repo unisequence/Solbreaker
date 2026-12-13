@@ -106,7 +106,7 @@ CZECH_LT_BRANCH_SPECS = {
         gun_tag='_57_mm_automaticky_dvojkanon_535S', clip=(30, _AUTOCANNON_RPM), max_ammo=150,
         custom_shells=_shells('_57_mm_automaticky_dvojkanon_535S', 512, 57,
                               (27, 186, 172), (22, 239, 218), (44, 50, 50)),
-        speed_fwd=65, speed_bwd=25, hull_hp=1320, turret_hp=330, armor_mm=30,
+        speed_fwd=65, speed_bwd=25, hull_hp=1280, turret_hp=320, armor_mm=30,
         reload_s=18., aim_s=2., disp=.40, vision_m=245, price=3592000,
         tree_row=11, tex_stem='LPT_67_Selma', icon_pad=0.88, recoil_mask_depth=0.42, next_unlock=('Cz34_Vz_71_Tesak', 231000),
         module_names={
@@ -127,7 +127,7 @@ CZECH_LT_BRANCH_SPECS = {
             gun_id=2035, gun_tag='_50_mm_protiletadlovy_dvojkanon_ZK_500',
             gun_template='_57mm_pvkan_m_43', gun_prim='Gun_05',
             gun_reload_s=17., gun_aim_s=2.2, gun_disp=.42, gun_xp=39000,
-            turret_id=2035, turret_hp_stock=280, turret_vision_stock=235, turret_xp=20100,
+            turret_id=2035, turret_hp_stock=270, turret_vision_stock=235, turret_xp=20100,
             gun_clip=(32, _AUTOCANNON_RPM), gun_max_ammo=160,
             custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500', 515, 50,
                                   (23, 173, 162), (19, 222, 198), (36, 50, 50)),
@@ -141,7 +141,7 @@ CZECH_LT_BRANCH_SPECS = {
         gun_tag='_57_mm_automaticky_dvojkanon_535T', clip=(30, _AUTOCANNON_RPM), max_ammo=150,
         custom_shells=_shells('_57_mm_automaticky_dvojkanon_535T', 518, 57,
                               (32, 192, 178), (26, 247, 232), (50, 50, 50)),
-        speed_fwd=65, speed_bwd=27, hull_hp=1520, turret_hp=380, armor_mm=30,
+        speed_fwd=65, speed_bwd=27, hull_hp=1360, turret_hp=340, armor_mm=30,
         reload_s=17., aim_s=2., disp=.40, vision_m=255, price=6100000,
         tree_row=11, tex_stem='Vz_71_Tesak', icon_pad=0.9, recoil_mask_depth=0.92,
         module_names={
