@@ -407,7 +407,7 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
 _WEAPON_DAMAGE_KINDS = frozenset((
     'shot', 'missile_move', 'ammo', 'shell_selected', 'reload', 'pump_reload',
     'module_state', 'module_repair', 'state_modifiers', 'armor_states',
-    'ram_detonated', 'ram_shockwave', 'ram_turret_created', 'ram_turret_restored',
+    'ram_detonated', 'ammo_bay_exploded', 'ram_shockwave', 'ram_turret_created', 'ram_turret_restored',
     'ram_turret_removed', 'explosion', 'impact', 'hit_marks', 'shot_end', 'splash',
     'feedback', 'fire_started', 'fire_stopped', 'damage_statistics', 'blocked_statistics',
     'assisted_statistics', 'health', 'killed',
@@ -489,7 +489,7 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         # Arena stores a complete immutable snapshot on the event.  Every
         # observer needs it because property16 controls public geometry.
         result += w.movable_armor_states_message(actor, d['states'], entity_id=client_actor)
-    elif kind == 'ram_detonated':
+    elif kind in ('ram_detonated', 'ammo_bay_exploded'):
         result += w.ammo_bay_explosion_message(client_target, client_actor)
     elif kind == 'ram_shockwave':
         result += w.provision_effect_message(client_actor, big_boss.BLAST_WAVE.compact_id)
@@ -576,7 +576,8 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
                                                     hit_effect=d['hit_effect'])
         result += w.vehicle_property(client_target, 3, struct.pack('<h', d['health']))
         healed = d.get('healed')
-        result += w.health_changed(client_target, d['health'], 0 if hidden else client_actor,
+        health_value = -1 if d.get('ammo_bay_exploded') and d['health'] <= 0 else d['health']
+        result += w.health_changed(client_target, health_value, 0 if hidden else client_actor,
             healing_marker=bool(healed and event.target != player.vehicle_id
                                 and arena.vehicles[event.target].team == player.team))
         if healed and (own or event.target == player.vehicle_id):
@@ -593,7 +594,10 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         # The vehicle still dies in the world. Keep its roster entry active
         # while it waits for the next life and update kills independently.
         if not d.get('keep_roster'):
-            result += w.arena_update(6, w.pb_blob(6, w.pb_int(1, client_target) + w.pb_int(2, client_actor)))
+            killed_pb = w.pb_int(1, client_target) + w.pb_int(2, client_actor)
+            if d.get('ammo_bay_exploded'):
+                killed_pb += w.pb_int(5, 1)
+            result += w.arena_update(6, w.pb_blob(6, killed_pb))
         if actor is not None:
             result += w.arena_update(5, w.pb_blob(5, w.pb_blob(1, w.pb_int(1, client_actor) + w.pb_int(2, actor.kills))))
             ctx.update_team_score = ctx.update_team_score or (

@@ -34,6 +34,7 @@ def register_shell(
     *,
     damage_armor: int,
     caliber_mm: int | None = None,
+    damage_devices: int | None = None,
 ) -> None:
     """Register or update a unique shell in <nation>/components/shells.xml.dvpl from a native template."""
     import copy
@@ -64,6 +65,11 @@ def register_shell(
     if arm is None:
         arm = ET.SubElement(dmg, 'armor')
     arm.text = str(damage_armor)
+    if damage_devices is not None:
+        dev = dmg.find('devices')
+        if dev is None:
+            dev = ET.SubElement(dmg, 'devices')
+        dev.text = str(damage_devices)
     if caliber_mm is not None:
         caliber = cloned.find('caliber')
         if caliber is None:

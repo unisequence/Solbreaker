@@ -19,9 +19,10 @@ _COMMON = dict(
 )
 
 
-def _shells(gun, start_id, caliber_mm, ap, apcr, he):
+def _shells(gun, start_id, caliber_mm, ap, apcr, he, *, damage_devices=None):
     return tuple(
-        ShellOverride(f'{gun}_{kind}', start_id + offset, damage, near, far, caliber_mm=caliber_mm)
+        ShellOverride(f'{gun}_{kind}', start_id + offset, damage, near, far,
+                      caliber_mm=caliber_mm, damage_devices=damage_devices)
         for offset, (kind, (damage, near, far)) in enumerate(
             zip(('AP', 'APCR', 'HE'), (ap, apcr, he)))
     )
@@ -34,7 +35,8 @@ CZECH_LT_BRANCH_SPECS = {
         gun_tag='_75mm_Skoda_A26', gun_template='_75mm_Skoda_A18',
         gun_effects='wpn_shot_mid_mb', clip=(5, 45), max_ammo=80,
         custom_shells=_shells('_75mm_Skoda_A26', 500, 75,
-                              (115, 155, 138), (100, 208, 189), (150, 38, 38)),
+                              (115, 155, 138), (100, 208, 189), (150, 38, 38),
+                              damage_devices=45),
         speed_fwd=60, speed_bwd=20, hull_hp=960, turret_hp=240, armor_mm=30,
         reload_s=12., aim_s=2., disp=.40, vision_m=230, price=1441300,
         tree_row=11, tex_stem='Skoda_T_17', icon_pad=0.91, recoil_mask_depth=0.61,
@@ -60,7 +62,8 @@ CZECH_LT_BRANCH_SPECS = {
             turret_id=2031, turret_hp_stock=190, turret_vision_stock=220, turret_xp=9700,
             gun_clip=(5, 45), gun_max_ammo=100,
             custom_shells=_shells('_6_6_cm_Pak_5_800', 503, 66,
-                                  (100, 139, 127), (85, 189, 170), (120, 33, 33)),
+                                  (100, 139, 127), (85, 189, 170), (120, 33, 33),
+                                  damage_devices=38),
         ),
         description='Czechoslovak light tank with a five-round magazine.',
         description_ru='Чехословацкий лёгкий танк с кассетой на пять снарядов.',
@@ -70,7 +73,8 @@ CZECH_LT_BRANCH_SPECS = {
         vehicle_id=231, chassis_id=2032, turret_id=2032, gun_id=2032,
         gun_tag='_37_mm_automaticky_dvojkanon', clip=(32, _AUTOCANNON_RPM), max_ammo=160,
         custom_shells=_shells('_37_mm_automaticky_dvojkanon', 506, 37,
-                              (20, 163, 152), (16, 217, 195), (32, 37, 37)),
+                              (20, 163, 152), (16, 217, 195), (32, 37, 37),
+                              damage_devices=10),
         speed_fwd=60, speed_bwd=23, hull_hp=1120, turret_hp=280, armor_mm=20,
         reload_s=17., aim_s=2.4, disp=.42, vision_m=240, price=2614000,
         tree_row=11, tex_stem='Vz_64_Blesk', icon_pad=0.94, recoil_mask_depth=0.37, next_unlock=('Cz28_LPT_67_Selma', 151000),
@@ -95,7 +99,8 @@ CZECH_LT_BRANCH_SPECS = {
             turret_id=2033, turret_hp_stock=230, turret_vision_stock=230, turret_xp=16500,
             gun_clip=(36, _AUTOCANNON_RPM), gun_max_ammo=180,
             custom_shells=_shells('_30_mm_protiletadlovy_dvojkanon_vz_53', 509, 30,
-                                  (16, 151, 136), (13, 199, 176), (26, 30, 30)),
+                                  (16, 151, 136), (13, 199, 176), (26, 30, 30),
+                                  damage_devices=8),
         ),
         description='Czechoslovak light tank with a 37 mm autocannon.',
         description_ru='Чехословацкий лёгкий танк с 37-мм автоматической пушкой.',
@@ -105,7 +110,8 @@ CZECH_LT_BRANCH_SPECS = {
         vehicle_id=232, chassis_id=2034, turret_id=2034, gun_id=2034,
         gun_tag='_57_mm_automaticky_dvojkanon_535S', clip=(30, _AUTOCANNON_RPM), max_ammo=150,
         custom_shells=_shells('_57_mm_automaticky_dvojkanon_535S', 512, 57,
-                              (27, 186, 172), (22, 239, 218), (44, 50, 50)),
+                              (27, 186, 172), (22, 239, 218), (44, 50, 50),
+                              damage_devices=14),
         speed_fwd=65, speed_bwd=25, hull_hp=1280, turret_hp=320, armor_mm=30,
         reload_s=18., aim_s=2., disp=.40, vision_m=245, price=3592000,
         tree_row=11, tex_stem='LPT_67_Selma', icon_pad=0.88, recoil_mask_depth=0.42, next_unlock=('Cz34_Vz_71_Tesak', 231000),
@@ -130,7 +136,8 @@ CZECH_LT_BRANCH_SPECS = {
             turret_id=2035, turret_hp_stock=270, turret_vision_stock=235, turret_xp=20100,
             gun_clip=(32, _AUTOCANNON_RPM), gun_max_ammo=160,
             custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500', 515, 50,
-                                  (23, 173, 162), (19, 222, 198), (36, 50, 50)),
+                                  (23, 173, 162), (19, 222, 198), (36, 50, 50),
+                                  damage_devices=12),
         ),
         description='Czechoslovak light tank with a 57 mm autocannon.',
         description_ru='Чехословацкий лёгкий танк с 57-мм автоматической пушкой.',
@@ -140,7 +147,8 @@ CZECH_LT_BRANCH_SPECS = {
         vehicle_id=233, chassis_id=2036, turret_id=2036, gun_id=2036,
         gun_tag='_57_mm_automaticky_dvojkanon_535T', clip=(30, _AUTOCANNON_RPM), max_ammo=150,
         custom_shells=_shells('_57_mm_automaticky_dvojkanon_535T', 518, 57,
-                              (32, 192, 178), (26, 247, 232), (50, 50, 50)),
+                              (32, 192, 178), (26, 247, 232), (50, 50, 50),
+                              damage_devices=15),
         speed_fwd=65, speed_bwd=27, hull_hp=1360, turret_hp=340, armor_mm=30,
         reload_s=17., aim_s=2., disp=.40, vision_m=255, price=6100000,
         tree_row=11, tex_stem='Vz_71_Tesak', icon_pad=0.9, recoil_mask_depth=0.92,
@@ -160,7 +168,8 @@ SQUALL = TrackedSpec(
     vehicle_id=234, chassis_id=2037, turret_id=2037, gun_id=2037,
     gun_tag='_50_mm_protiletadlovy_dvojkanon_ZK_500S', clip=(35, _AUTOCANNON_RPM), max_ammo=175,
     custom_shells=_shells('_50_mm_protiletadlovy_dvojkanon_ZK_500S', 521, 50,
-                          (20, 182, 168), (16, 236, 215), (32, 50, 50)),
+                          (20, 182, 168), (16, 236, 215), (32, 50, 50),
+                          damage_devices=12),
     speed_fwd=55, speed_bwd=21, hull_hp=880, turret_hp=220, armor_mm=30,
     reload_s=17., aim_s=2.2, disp=.40, vision_m=240, price=6200,
     tree_row=None, tex_stem='Vz_68_Squall', icon_pad=0.86, recoil_mask_depth=0.47, premium=True,

@@ -4490,7 +4490,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                       damage=damage, direct_he=direct and he)
         if damage:
             damage = self._damage_health(target, damage, event.shooter, fire_at, shell_hit=True,
-                                         hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect))
+                                         hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect),
+                                         ammo_bay_exploded=bool(detonate_ammo_rack and enemy))
             if (self.sense_match and direct and damage and enemy and shooter.alive
                     and shell is not None and shell.healing_level is not None):
                 level = shell.healing_level
@@ -4529,7 +4530,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _damage_health(self, target, amount, source, at, *, shell_hit, hit_effect=None,
                        kinetic=False, manual_respawn=False, reflected=False, reflector_hit=False,
-                       ram_blast_energy=0.):
+                       ram_blast_energy=0., ammo_bay_exploded=False):
         if self.sense_lobby:
             return 0
         """True clamped HP damage, shared death/stats, no invented impact RPC."""
@@ -4588,9 +4589,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage)
         health_before_hit = target.health
         target.health -= damage
+        ammo_detonated = bool(ammo_bay_exploded and not target.alive)
         if ram_blast_energy and not target.alive:
             self.emit('ram_detonated', source, target.entity_id, energy=ram_blast_energy,
                       position=target.pose.position, at=at)
+        elif ammo_detonated:
+            self.emit('ammo_bay_exploded', source or 0, target.entity_id, at=at)
         self._reset_base_capture(target, source)
         target.damage_received += damage
         visible_teams = mad_games.visible_teams(target)
@@ -4601,6 +4605,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._publish_mad_visibility(target, was_hidden, at)
         self.emit('health', source or 0, target.entity_id, health=target.health,
                   visible_teams=visible_teams,
+                  **({'ammo_bay_exploded': True} if ammo_detonated else {}),
                   **({'received_damage': damage} if shell_hit and shooter is not None
                      and shooter.entity_id != target.entity_id else {}),
                   **({'reflector_hit':True} if reflector_hit else {}),
@@ -4690,7 +4695,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     delay = 8.
                 self.respawn_at[target.entity_id] = at + delay
             self.emit('killed', source or 0, target.entity_id,
-                      keep_roster=respawning and (self.unlimited_lives or self.uprising is not None))
+                      keep_roster=respawning and (self.unlimited_lives or self.uprising is not None),
+                      **({'ammo_bay_exploded': True} if ammo_detonated else {}))
+            if ammo_detonated and self.terrain is not None:
+                aiming = getattr(target.definition, 'aiming', None)
+                if aiming is None or aiming.yaw_limits is None:
+                    self._detach_ram_turret(target, shooter or target, at)
             if respawning and self.sense_match:
                 generation, ids = self.sense_abilities.prepare_respawn(target)
                 self.emit('sense_respawn', target.entity_id, seconds=delay,

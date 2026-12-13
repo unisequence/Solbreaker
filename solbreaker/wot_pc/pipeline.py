@@ -51,6 +51,7 @@ class ShellOverride:
     pen100: int
     pen500: int | None = None
     caliber_mm: int | None = None
+    damage_devices: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1556,7 +1557,8 @@ def _prepare_custom_shots(
     for idx, sh in enumerate(custom_shells):
         tmpl_sh = tmpl_shots[min(idx, len(tmpl_shots) - 1)]
         register_shell(client_dir, nation, sh.tag, sh.shell_id, tmpl_sh,
-                       damage_armor=sh.damage, caliber_mm=sh.caliber_mm)
+                       damage_armor=sh.damage, caliber_mm=sh.caliber_mm,
+                       damage_devices=sh.damage_devices)
         p500 = sh.pen500 if sh.pen500 is not None else (sh.pen100 if idx >= 2 else max(1, int(sh.pen100 * 0.94)))
         out.append((sh.tag, sh.pen100, p500))
     return out
