@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.6.0
+
+- Imported the Czechoslovak light tank branch (Škoda T 17, Vz. 64 Blesk, LPT-67 Šelma,
+  Vz. 71 Tesák, and Vz. 68 Squall) with held-fire autocannons, barrel heat buildup,
+  overheat lockout, a heat-arc HUD indicator, and `fast_guns` Wwise audio.
+- Tuned Czech LT health pools (Šelma 1600 HP, Tesák 1700 HP) and per-shell module
+  damage so autocannon bursts do not trigger instant ammo-rack detonations.
+- Wired native Blitz 11.21 ammo-rack detonation handling: `showAmmoBayExplosion`,
+  floating `AmmoBangIcon` damage marker, kill-feed ammo-rack icon, and detached turret
+  physics for turreted vehicles.
+- Added tournament observer mode with live tank attachment on battle start, team-panel
+  switching, free camera (`C`), and full spotting/reload updates for both teams.
+- Improved bot patrol/combat navigation, filtered small maps out of random 15v15
+  selection, disabled intrusive battle hints, and allowed asymmetric 30-tank rooms to
+  start.
+- Redesigned the desktop launcher with a compact navigation rail, server toggle,
+  expanded diagnostics and replay viewer, styled dropdown/spinbox controls, and
+  offline ZIP update installation with confirmation prompts.
+- Fixed Steam QR sign-in for World of Tanks depot downloads, atomic launcher update
+  staging, safe cleanup of launcher-owned temporary Blitz depots, and Battle Settings
+  return navigation after saving (`localReturnLevels = 1`).
+- Batched each native Rapier3D physics tick into a single Rayon pool dispatch,
+  cutting 15v15 p99 tick times by 21–29%.
+
+### Русский
+
+- Добавлена ветка чехословацких ЛТ (Škoda T 17, Vz. 64 Blesk, LPT-67 Šelma, Vz. 71
+  Tesák и Vz. 68 Squall) со стрельбой очередями по удержанию ЛКМ, перегревом ствола,
+  дугой перегрева в HUD и звуками `fast_guns` в Wwise.
+- Настроены прочность (Šelma — 1600 ХП, Tesák — 1700 ХП) и урон по модулям у снарядов
+  чешских ЛТ, чтобы очереди автопушек не подрывали БК мгновенно.
+- Подключены штатные механизмы подрыва боеукладки Blitz 11.21: эффект взрыва
+  `showAmmoBayExplosion`, иконка `AmmoBangIcon` у урона, плашка БК в логе убийств
+  и отлёт башни для башенных машин.
+- Добавлен режим турнирного наблюдателя с мгновенной привязкой камеры к живому танку,
+  переключением по ушам команд, свободной камерой (`C`) и полным засветом/КД обеих команд.
+- Доработаны навигация и бой ботов, из рандомайзера 15×15 убраны маленькие карты,
+  отключены навязчивые боевые подсказки, разрешён старт несимметричных комнат до 30 танков.
+- Обновлён интерфейс лаунчера: компактная боковая панель, управление сервером,
+  расширенные логи и реплеи, переработанные выпадающие списки, а также установка
+  обновлений из локального ZIP-архива с подтверждением.
+- Исправлены вход по QR в Steam для загрузки файлов WoT, атомарное применение
+  обновлений лаунчера, очистка временных депо Blitz и возврат из экрана настроек боя
+  после сохранения.
+- Каждый тик нативной физики Rapier3D теперь выполняется за один dispatch пула Rayon,
+  что снизило p99-время тика 15×15 на 21–29%.
+
 ## 0.6.0-rc.6
 
 - Fixed a hang on “Synchronizing data” on slower servers. The server loads the

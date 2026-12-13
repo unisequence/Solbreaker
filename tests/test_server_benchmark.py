@@ -181,7 +181,7 @@ class BattleMotionCacheTests(unittest.TestCase):
         players = [SimpleNamespace(team=team, vehicle_id=vehicle)
                    for team, vehicle in [(1, 3), (1, 4), (2, 5)]]
 
-        def encode_world(arena, frame, *, team):
+        def encode_world(arena, frame, *, team, observer_both=False):
             return bytes([team])
 
         def encode_player(arena, player, frame, *, world_messages=None):
