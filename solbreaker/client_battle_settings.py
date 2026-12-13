@@ -981,8 +981,9 @@ def _room_header(document):
 
 
 def patch_room(document):
-    """Keep room metadata in the native map and mode row, outside the notes."""
+    """Keep room metadata in its own row below map/mode so it never overlaps Description."""
     root, header = _room_header(document)
+    panel, = [node for node in _walk(root) if node.get('name') == 'DescriptionPanel']
     params = root['components']['UIDataParamsComponent']['params']
     room_params = tuple((f'roomHeader{name}', default) for name, default in
                         (('Mode', -1), ('Minutes', -1), ('Bots1', 0), ('Bots2', 0),
@@ -992,14 +993,19 @@ def patch_room(document):
     params.extend(['int', name, str(default), str(default)] for name, default in room_params)
     header['children'][:] = [child for child in header['children']
                              if child.get('name') != 'RoomOptionsSummary']
+    flow = header.get('components', {}).get('FlowLayout')
+    if isinstance(flow, dict):
+        flow['hDynamicSpacing'] = False
+        flow['hSpacing'] = 24.0
+    panel['children'][:] = [child for child in panel['children']
+                            if child.get('name') != 'RoomOptionsSummaryRow']
     summary = {
         'class': 'UIStaticText', 'name': 'RoomOptionsSummary',
         'classes': 'text2 text-color-blue', 'input': False,
         'components': {'UITextComponent': {'colorInheritType': 'COLOR_IGNORE_PARENT'},
                        'SizePolicy': {'horizontalPolicy': 'PercentOfContent',
                                       'verticalPolicy': 'PercentOfContent'}},
-        'bindings': [['visible', 'roomHeaderMode >= 0'],
-                     ['UITextComponent.text',
+        'bindings': [['UITextComponent.text',
                       'localize("Local/BattleSettings/RoomHeaderTime") + " " + '
                       '(when roomHeaderMinutes < 0 -> localize("Local/BattleSettings/ModeDefault"), '
                       'roomHeaderMinutes == 0 -> localize("Local/BattleSettings/NoTimer"), '
@@ -1011,7 +1017,19 @@ def patch_room(document):
                       'roomHeaderDifficulty == 2 -> localize("Local/BattleSettings/Hard"), '
                       'localize("Local/BattleSettings/Normal"))']]
     }
-    header['children'].append(summary)
+    row = {
+        'class': 'UIControl', 'name': 'RoomOptionsSummaryRow', 'input': False,
+        'components': {
+            'SizePolicy': {'horizontalPolicy': 'PercentOfParent',
+                           'verticalPolicy': 'PercentOfMaxChild'},
+            'FlowLayout': {'enabled': True, 'hPadding': '10.000000', 'useRtl': True},
+        },
+        'bindings': [['visible', 'roomHeaderMode >= 0']],
+        'children': [summary],
+    }
+    insert_at = next((i + 1 for i, c in enumerate(panel['children'])
+                      if c.get('name') == 'HorizContainer2'), 1)
+    panel['children'].insert(insert_at, row)
 
 BATTLE_SETTINGS_UI_VERSION = 82
 

@@ -4,16 +4,18 @@ from dataclasses import asdict, replace
 from datetime import datetime
 import json
 import os
+import platform
 import re
 from pathlib import Path
 import sys
+import zipfile
 
-from PySide6.QtCore import QLockFile, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QLockFile, QPointF, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget,
-    QVBoxLayout, QWidget)
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
+    QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__, benchmark_submission, discovery, updates
 from .management import PROJECT, Manager, Settings, friendly_error, has_prepared_copy, log_tail, read_log
@@ -44,29 +46,107 @@ def application_icon():
     return icon
 
 
+def rail_icon(kind, color='#9d94b8'):
+    canvas = QPixmap(24, 24)
+    canvas.fill(Qt.transparent)
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.Antialiasing)
+    c = QColor(color)
+    pen = QPen(c, 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    if kind == 'play':
+        path = QPainterPath()
+        path.moveTo(8.0, 5.5)
+        path.lineTo(18.5, 12.0)
+        path.lineTo(8.0, 18.5)
+        path.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        p.drawPath(path)
+    elif kind == 'server':
+        p.drawRoundedRect(QRectF(3.5, 4.5, 17.0, 5.8), 1.8, 1.8)
+        p.drawRoundedRect(QRectF(3.5, 13.7, 17.0, 5.8), 1.8, 1.8)
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(QPointF(7.2, 7.4), 1.1, 1.1)
+        p.drawEllipse(QPointF(7.2, 16.6), 1.1, 1.1)
+    elif kind == 'replays':
+        p.drawEllipse(QRectF(4.0, 4.0, 16.0, 16.0))
+        path = QPainterPath()
+        path.moveTo(10.2, 8.8)
+        path.lineTo(15.6, 12.0)
+        path.lineTo(10.2, 15.2)
+        path.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        p.drawPath(path)
+    elif kind == 'bench':
+        p.drawLine(QPointF(4.0, 18.5), QPointF(20.0, 18.5))
+        p.drawLine(QPointF(6.5, 18.5), QPointF(6.5, 12.5))
+        p.drawLine(QPointF(12.0, 18.5), QPointF(12.0, 6.5))
+        p.drawLine(QPointF(17.5, 18.5), QPointF(17.5, 10.0))
+    elif kind == 'logs':
+        p.drawLine(QPointF(5.0, 6.5), QPointF(19.0, 6.5))
+        p.drawLine(QPointF(5.0, 12.0), QPointF(15.0, 12.0))
+        p.drawLine(QPointF(5.0, 17.5), QPointF(17.5, 17.5))
+    elif kind == 'settings':
+        p.drawEllipse(QRectF(8.8, 8.8, 6.4, 6.4))
+        for x1, y1, x2, y2 in (
+            (12.0, 3.5, 12.0, 6.0), (12.0, 18.0, 12.0, 20.5),
+            (3.5, 12.0, 6.0, 12.0), (18.0, 12.0, 20.5, 12.0),
+            (5.8, 5.8, 7.6, 7.6), (16.4, 16.4, 18.2, 18.2),
+            (5.8, 18.2, 7.6, 16.4), (16.4, 7.6, 18.2, 5.8),
+        ):
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+    p.end()
+    return QIcon(canvas)
+
+
 STYLE = '''
-QWidget { background: #f8f7fb; color: #312c3c; font-size: 14px; }
-QWidget#sidebar { background: #efedf5; }
+QWidget { background: #f8f7fb; color: #312c3c; font-size: 13px; }
+QWidget#sidebar { background: #efedf5; border-right: 1px solid #e3deec; }
 QLabel { background: transparent; }
-QLabel#mark { background: #28232f; border-radius: 9px; padding: 6px; }
-QLabel#brand { font-size: 21px; font-weight: 700; }
-QLabel#heading { font-size: 27px; font-weight: 700; }
-QLabel#muted { color: #776d85; }
-QLabel#subheading { font-size: 19px; font-weight: 600; }
+QLabel#mark { background: transparent; border-radius: 10px; padding: 2px; }
+QLabel#brand { font-size: 20px; font-weight: 700; }
+QLabel#heading { font-size: 22px; font-weight: 700; }
+QLabel#muted { color: #776d85; font-size: 12px; }
+QLabel#sectionTag { color: #776d85; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; }
+QLabel#subheading { font-size: 16px; font-weight: 600; }
 QLabel#ready { color: #715593; font-weight: 600; }
-QLabel#error { color: #a34d67; background: #fbecf2; padding: 12px; border-radius: 6px; }
-QFrame#panel { background: #ffffff; border: 1px solid #e3deec; border-radius: 10px; }
-QPushButton { background: #ffffff; border: 1px solid #d5cce2; padding: 11px 17px; border-radius: 6px; }
+QLabel#error { color: #a34d67; background: #fbecf2; padding: 12px; border-radius: 8px; }
+QFrame#panel { background: #ffffff; border: 1px solid #e3deec; border-radius: 14px; }
+QFrame#launchDock { background: #ffffff; border: 1px solid #d5cce2; border-radius: 14px; }
+QFrame#passportCard { background: #ffffff; border: 1px solid #e3deec; border-radius: 12px; }
+QPushButton { background: #ffffff; border: 1px solid #d5cce2; padding: 8px 14px; border-radius: 8px; }
 QPushButton:hover { background: #f0ebf7; border-color: #b29cc9; }
-QPushButton:focus { border: 2px solid #9675b4; }
+QPushButton:focus { border: 1px solid #9675b4; }
 QPushButton:disabled { color: #a39aaa; background: #f1eef5; border-color: #e7e1ee; }
-QPushButton#primary { background: #8364a4; color: #ffffff; border-color: #8364a4; font-weight: 600; }
+QPushButton#primary { background: #8364a4; color: #ffffff; border-color: #8364a4; font-weight: 700; border-radius: 11px; }
 QPushButton#primary:hover { background: #70518e; }
 QPushButton#primary:disabled { background: #c8bbd7; border-color: #c8bbd7; }
-QPushButton#nav, QPushButton#benchmarkNav { text-align: left; background: transparent; border: 0; padding: 13px 15px; color: #7c708c; }
-QPushButton#benchmarkNav:hover { background: #f0ebf7; color: #54396f; }
-QPushButton#benchmarkNav:focus { border: 1px solid #9675b4; padding: 12px 14px; }
-QPushButton#benchmarkNav:disabled { background: transparent; color: #a39aaa; }
+QPushButton#linkBtn { background: transparent; border: 0; color: #715593; padding: 2px 4px; font-size: 12px; font-weight: 600; }
+QPushButton#linkBtn:hover { text-decoration: underline; background: transparent; }
+QPushButton#filterBtn { background: #f1eef5; border: 1px solid #e3deec; padding: 5px 10px; border-radius: 7px; font-size: 12px; color: #776d85; }
+QPushButton#filterBtn:hover { color: #312c3c; border-color: #b29cc9; }
+QPushButton#filterBtn:checked { background: #e5dcee; border-color: #9675b4; color: #54396f; font-weight: 600; }
+QToolButton#nav, QToolButton#benchmarkNav, QToolButton#replaysNav {
+    background: transparent; border: 1px solid transparent; border-radius: 11px;
+    padding: 7px 4px; color: #7c708c; font-size: 10px;
+}
+QToolButton#nav:hover, QToolButton#benchmarkNav:hover, QToolButton#replaysNav:hover {
+    background: #f0ebf7; color: #54396f;
+}
+QToolButton#nav:checked, QToolButton#replaysNav:checked {
+    background: #e5dcee; border-color: #b29cc9; color: #54396f; font-weight: 600;
+}
+QToolButton#benchmarkNav:disabled { background: transparent; color: #a39aaa; }
+QPushButton#versionBadge {
+    background: #ffffff; border: 1px solid #d5cce2; border-radius: 9px;
+    padding: 5px 4px; color: #54396f; font-size: 10px; font-weight: 600;
+}
+QPushButton#versionBadge:hover { background: #f0ebf7; border-color: #b29cc9; }
+QPushButton#versionBadge:disabled { color: #a39aaa; background: #f1eef5; border-color: #e7e1ee; }
 QLabel#updateTitle { font-size: 13px; font-weight: 600; }
 QLabel#benchmarkMetrics { color: #776d85; font-size: 12px; }
 QLabel#updateVersion { font-size: 12px; color: #776d85; }
@@ -74,55 +154,53 @@ QComboBox#updateChannel { padding: 7px 9px; }
 QPushButton#updateAction { background: #e5dcee; color: #54396f; border-color: #d5cce2;
     padding: 8px 12px; font-weight: 600; }
 QPushButton#updateAction:hover { background: #f0ebf7; border-color: #b29cc9; }
-QPushButton#updateAction:focus { border-color: #9675b4; }
 QPushButton#updateAction:disabled { color: #a39aaa; background: #f1eef5; border-color: #e7e1ee; }
-QPushButton#nav:checked { background: #e5dcee; color: #54396f; font-weight: 600; }
-QLineEdit, QSpinBox, QComboBox { background: #ffffff; border: 1px solid #d5cce2; border-radius: 5px; padding: 9px; selection-background-color: #dac8ee; }
+QLineEdit, QSpinBox, QComboBox { background: #ffffff; border: 1px solid #d5cce2; border-radius: 8px; padding: 8px 10px; selection-background-color: #dac8ee; }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: #9675b4; }
-QRadioButton { padding: 8px 0; spacing: 10px; }
+QRadioButton { background: transparent; padding: 6px 0; spacing: 8px; }
 QRadioButton::indicator { width: 15px; height: 15px; border: 1px solid #b6a4c9; border-radius: 8px; background: #ffffff; }
 QRadioButton::indicator:checked { background: #9675b4; border: 3px solid #eee6f7; }
-QCheckBox { padding: 7px 0; }
-QPlainTextEdit { background: #f1edf6; border: 1px solid #ddd3e7; border-radius: 6px; padding: 10px; }
-QProgressBar { border: 0; background: #e6deef; height: 5px; border-radius: 2px; }
-QProgressBar::chunk { background: #9675b4; }
-QScrollArea { border: 0; }
-QScrollBar:vertical { background: #f4eff8; width: 9px; }
+QCheckBox { background: transparent; padding: 4px 0; }
+QPlainTextEdit { background: #f1edf6; border: 1px solid #ddd3e7; border-radius: 10px; padding: 10px; }
+QProgressBar { border: 0; background: #e6deef; height: 4px; border-radius: 2px; }
+QProgressBar::chunk { background: #9675b4; border-radius: 2px; }
+QScrollArea { border: 0; background: transparent; }
+QScrollBar:vertical { background: #f4eff8; width: 8px; border-radius: 4px; }
 QScrollBar::handle:vertical { background: #cbbbdc; min-height: 30px; border-radius: 4px; }
 '''
 
 
-DARK_PALETTE = {'#f8f7fb': '#0b0a0e',
- '#312c3c': '#f0ecf5',
- '#efedf5': '#08070b',
- '#28232f': '#08070b',
- '#776d85': '#aaa3b6',
- '#715593': '#d3b6f0',
- '#a34d67': '#e4a6ad',
- '#fbecf2': '#35212b',
- '#ffffff': '#131017',
- '#e3deec': '#302a39',
- '#d5cce2': '#393240',
- '#f0ebf7': '#211a2b',
- '#b29cc9': '#9c83bd',
- '#9675b4': '#ccb1ed',
- '#a39aaa': '#82788f',
- '#f1eef5': '#18151f',
- '#e7e1ee': '#2b2534',
- '#8364a4': '#cfb4ef',
- '#70518e': '#e2cdf7',
- '#c8bbd7': '#514359',
- '#7c708c': '#b0a8bc',
- '#e5dcee': '#251d32',
- '#54396f': '#e5d1fa',
- '#dac8ee': '#534265',
- '#b6a4c9': '#927fa7',
- '#eee6f7': '#30243d',
- '#f1edf6': '#0e0c12',
- '#ddd3e7': '#342a40',
- '#e6deef': '#2d233a',
- '#f4eff8': '#141019',
- '#cbbbdc': '#4a3b5b'}
+DARK_PALETTE = {'#f8f7fb': '#0b0a10',
+ '#312c3c': '#edeaf5',
+ '#efedf5': '#08070d',
+ '#28232f': '#08070d',
+ '#776d85': '#968eae',
+ '#715593': '#c8b6f7',
+ '#a34d67': '#f0a6b3',
+ '#fbecf2': '#341e27',
+ '#ffffff': '#13111c',
+ '#e3deec': '#252034',
+ '#d5cce2': '#2d2640',
+ '#f0ebf7': '#1d182b',
+ '#b29cc9': '#4a3d6b',
+ '#9675b4': '#c4b5fd',
+ '#a39aaa': '#6c6482',
+ '#f1eef5': '#110f19',
+ '#e7e1ee': '#231e31',
+ '#8364a4': '#d2c2ff',
+ '#70518e': '#e1d5ff',
+ '#c8bbd7': '#3c3450',
+ '#7c708c': '#8a82a3',
+ '#e5dcee': '#231c36',
+ '#54396f': '#f2edff',
+ '#dac8ee': '#4c3e6b',
+ '#b6a4c9': '#8d7da8',
+ '#eee6f7': '#2c233f',
+ '#f1edf6': '#09080e',
+ '#ddd3e7': '#252034',
+ '#e6deef': '#201b2e',
+ '#f4eff8': '#0e0c14',
+ '#cbbbdc': '#3d3354'}
 
 
 def theme_style(name):
@@ -218,38 +296,81 @@ def connection_matches(settings, local):
 class LauncherBanner(QFrame):
     def __init__(self):
         super().__init__()
-        self.cover = QPixmap(str(ASSETS/'launcher-cover.png'))
-        self.setMaximumHeight(190)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 8, 24, 10)
-        layout.addStretch()
+        hero = ASSETS/'launcher-hero.png'
+        self.cover = QPixmap(str(hero if hero.is_file() else ASSETS/'launcher-cover.png'))
+        self.setMinimumHeight(280)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setAccessibleName('Solbreaker — ' + COMPATIBILITY)
-        self.version = label(COMPATIBILITY)
-        self.version.setStyleSheet('color: #ddd6e8; background: transparent;')
-        layout.addWidget(self.version)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 22)
+        layout.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        build_short = COMPATIBILITY.replace('Compatible with build ', '').split('_')[0]
+        self.version = label(build_short)
+        self.version.setWordWrap(False)
+        self.version.setStyleSheet(
+            'color: #d8cff5; background: rgba(8, 7, 13, 165);'
+            'border: 1px solid rgba(255, 255, 255, 28); border-radius: 6px;'
+            'padding: 3px 9px; font-size: 11px; font-weight: 600;')
+        top.addWidget(self.version)
+        top.addStretch()
+        self.status_badge = label(tr('ГОТОВ К ЗАПУСКУ'))
+        self.status_badge.setWordWrap(False)
+        top.addWidget(self.status_badge)
+        layout.addLayout(top)
+
+        layout.addStretch()
+
+        title = QLabel('<span style="color:#ffffff;">SOL</span><span style="color:#d8c8ff;">BREAKER</span>')
+        title.setTextFormat(Qt.RichText)
+        title.setStyleSheet('background: transparent; font-size: 32px; font-weight: 700; letter-spacing: 4px;')
+        layout.addWidget(title)
+
+        self.subtitle = label(tr('Режим, карта и настройки ботов выбираются в игре.'))
+        self.subtitle.setStyleSheet('color: #c2b9dc; background: transparent; font-size: 12px;')
+        layout.addWidget(self.subtitle)
+        self.set_ready(True)
+
+    def set_ready(self, ready):
+        if ready:
+            self.status_badge.setText(tr('ГОТОВ К ЗАПУСКУ'))
+            self.status_badge.setStyleSheet(
+                'color: #a7f3d0; background: rgba(16, 185, 129, 48);'
+                'border: 1px solid rgba(52, 211, 153, 85); border-radius: 6px;'
+                'padding: 3px 9px; font-size: 10px; font-weight: 700; letter-spacing: 0.6px;')
+        else:
+            self.status_badge.setText(tr('НУЖНА НАСТРОЙКА'))
+            self.status_badge.setStyleSheet(
+                'color: #fde68a; background: rgba(245, 158, 11, 48);'
+                'border: 1px solid rgba(251, 191, 36, 90); border-radius: 6px;'
+                'padding: 3px 9px; font-size: 10px; font-weight: 700; letter-spacing: 0.6px;')
 
     def sizeHint(self):
-        return QSize(super().sizeHint().width(), 190)
-
-    def minimumSizeHint(self):
-        size = super().minimumSizeHint()
-        size.setHeight(max(size.height(), 76))
-        return size
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.version.setVisible(event.size().height() >= 92)
+        return QSize(480, 380)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         shape = QPainterPath()
-        shape.addRoundedRect(QRectF(self.rect()), 9, 9)
+        shape.addRoundedRect(rect, 14, 14)
         painter.setClipPath(shape)
-        painter.fillRect(self.rect(), QColor('#15111b'))
+        painter.fillRect(self.rect(), QColor('#100e17'))
         if not self.cover.isNull():
             image = self.cover.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
             painter.drawPixmap((self.width()-image.width())//2, (self.height()-image.height())//2, image)
+        grad = QLinearGradient(0, 0, 0, self.height())
+        grad.setColorAt(0.0, QColor(11, 10, 16, 36))
+        grad.setColorAt(0.45, QColor(11, 10, 16, 12))
+        grad.setColorAt(0.80, QColor(11, 10, 16, 185))
+        grad.setColorAt(1.0, QColor(11, 10, 16, 238))
+        painter.fillRect(self.rect(), grad)
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor('#2a243b'), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(rect, 14, 14)
 
 
 class SetupWizard(QDialog):
@@ -821,131 +942,164 @@ class Window(QMainWindow):
         self.refresh_status()
         self.poll()
 
+    def _make_rail_button(self, text, icon_kind, obj_name, callback, *, checkable=False):
+        btn = QToolButton()
+        btn.setObjectName(obj_name)
+        btn.setText(text)
+        btn.setIcon(rail_icon(icon_kind, '#9d94b8' if self.manager.settings.gui_theme == 'dark' else '#7c708c'))
+        btn.setIconSize(QSize(20, 20))
+        btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        btn.setFixedWidth(80)
+        btn.setMinimumHeight(52)
+        btn.setCheckable(checkable)
+        btn.clicked.connect(callback)
+        return btn
+
+    def _version_badge(self):
+        wrap = QWidget()
+        wrap.setFixedSize(78, 48)
+        wrap.setStyleSheet('background: transparent;')
+        version_text = re.sub(
+            r'(a|b|rc)(\d+)$',
+            lambda m: '-' + {'a': 'alpha', 'b': 'beta', 'rc': 'rc'}[m[1]] + '.' + m[2],
+            __version__,
+        )
+        parts = version_text.split('-', 1)
+        line1 = parts[0]
+        line2 = parts[1] if len(parts) > 1 else 'release'
+
+        btn = QPushButton(f'{line1}\n{line2}', wrap)
+        btn.setObjectName('versionBadge')
+        btn.setGeometry(4, 6, 70, 40)
+        btn.setToolTip(f'Solbreaker {version_text} — ' + tr('Обновить'))
+        btn.clicked.connect(self.start_update if self.update_kind else (lambda: self.select(2)))
+        self.update_button = btn
+
+        check = QLabel('✓', wrap)
+        check.setAlignment(Qt.AlignCenter)
+        check.setGeometry(60, 1, 16, 16)
+        check.setAttribute(Qt.WA_TransparentForMouseEvents)
+        check.setStyleSheet(
+            'background: #132c24; color: #6ee7b7; border: 1px solid #34d399;'
+            'border-radius: 8px; font-size: 9px; font-weight: 700;')
+        self.version_check_badge = check
+        return wrap
+
     def build_ui(self):
         QApplication.instance().setProperty('solbreaker_language', self.manager.settings.gui_language)
         self.fields = {}
         self.wizard = None
+        self.log_source = 'all'
+        self.log_level = 'all'
+        self.log_query = ''
+        self.log_entries = []
         self.setWindowTitle('Solbreaker')
         icon = application_icon()
         QApplication.instance().setWindowIcon(icon)
         self.setWindowIcon(icon)
-        self.resize(1120, 700)
-        self.setMinimumSize(920, 640)
+        self.resize(1080, 680)
+        self.setMinimumSize(920, 620)
         root = QWidget()
         self.setCentralWidget(root)
         horizontal = QHBoxLayout(root)
         horizontal.setContentsMargins(0, 0, 0, 0)
         horizontal.setSpacing(0)
+
+        # Compact 92px Icon Rail (Variant C)
         sidebar = QWidget()
         sidebar.setObjectName('sidebar')
-        sidebar.setMinimumWidth(200)
+        sidebar.setFixedWidth(92)
         navigation = QVBoxLayout(sidebar)
-        navigation.setContentsMargins(20, 24, 20, 24)
+        navigation.setContentsMargins(6, 18, 6, 14)
+        navigation.setSpacing(6)
+        navigation.setAlignment(Qt.AlignHCenter)
+
         logo = QLabel()
         logo.setObjectName('mark')
-        logo.setFixedSize(66, 66)
+        logo.setFixedSize(46, 46)
         logo.setAlignment(Qt.AlignCenter)
-        logo.setPixmap(QPixmap(str(ASSETS/'solbreaker.png')).scaled(54, 54, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        logo.setPixmap(QPixmap(str(ASSETS/'solbreaker.png')).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         navigation.addWidget(logo, 0, Qt.AlignHCenter)
-        brand = label('Solbreaker', 'brand')
-        brand.setWordWrap(False)
-        brand.setAlignment(Qt.AlignCenter)
-        navigation.addWidget(brand)
-        version = label(COMPATIBILITY, 'muted')
-        version.setAlignment(Qt.AlignCenter)
-        navigation.addWidget(version)
-        navigation.addSpacing(24)
-        self.nav = []
+        navigation.addSpacing(10)
+
         self.stack = QStackedWidget()
-        for index, name in enumerate((tr('Игра'), tr('Мой сервер'), tr('Параметры'), tr('Журнал'))):
-            item = QPushButton(name)
-            item.setObjectName('nav')
-            item.setCheckable(True)
-            item.clicked.connect(lambda checked=False, page=index: self.select(page))
-            navigation.addWidget(item)
-            self.nav.append(item)
-        navigation.addSpacing(8)
-        self.benchmark_button = button(tr('Бенчмарк сервера'), self.start_benchmark)
-        self.benchmark_button.setObjectName('benchmarkNav')
-        navigation.addWidget(self.benchmark_button)
+        btn_play = self._make_rail_button(tr('Игра'), 'play', 'nav', lambda checked=False: self.select(0), checkable=True)
+        btn_server = self._make_rail_button(tr('Мой сервер'), 'server', 'nav', lambda checked=False: self.select(1), checkable=True)
+        btn_replays = self._make_rail_button(tr('Реплеи'), 'replays', 'replaysNav', lambda checked=False: self.select(4), checkable=True)
+        self.benchmark_button = self._make_rail_button(tr('Бенчмарк'), 'bench', 'benchmarkNav', self.start_benchmark)
+        btn_logs = self._make_rail_button(tr('Журнал'), 'logs', 'nav', lambda checked=False: self.select(3), checkable=True)
+        btn_settings = self._make_rail_button(tr('Параметры'), 'settings', 'nav', lambda checked=False: self.select(2), checkable=True)
+
+        self.nav = [btn_play, btn_server, btn_settings, btn_logs]
+        self.replays_nav = btn_replays
+
+        for item in (btn_play, btn_server, btn_replays, self.benchmark_button, btn_logs, btn_settings):
+            navigation.addWidget(item, 0, Qt.AlignHCenter)
+
         navigation.addStretch()
-        if self.update_kind:
-            navigation.addWidget(self.update_panel())
-        sidebar.setFixedWidth(max(200, sidebar.minimumSizeHint().width()))
+        navigation.addWidget(self._version_badge(), 0, Qt.AlignHCenter)
         horizontal.addWidget(sidebar)
+
+        # Main Body
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(28, 24, 28, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(10)
+
         self.heading = label('', 'heading')
-        header = QHBoxLayout()
-        header.addWidget(self.heading)
-        header.addStretch()
-        header.addWidget(label(tr('Тема'), 'muted'))
+        layout.addWidget(self.heading)
+
         self.theme_picker = QComboBox()
         self.theme_picker.addItems([tr('Светлая'), tr('Тёмная')])
         self.theme_picker.setAccessibleName(tr('Тема интерфейса'))
         self.theme_picker.setCurrentIndex(1 if self.manager.settings.gui_theme == 'dark' else 0)
         self.theme_picker.currentIndexChanged.connect(self.change_theme)
-        header.addWidget(self.theme_picker)
-        header.addWidget(label(tr('Язык'), 'muted'))
+
         self.language_picker = QComboBox()
         self.language_picker.addItem('Русский', 'ru')
         self.language_picker.addItem('English', 'en')
         self.language_picker.setAccessibleName(tr('Язык интерфейса'))
         self.language_picker.setCurrentIndex(1 if self.manager.settings.gui_language == 'en' else 0)
         self.language_picker.currentIndexChanged.connect(self.change_language)
-        header.addWidget(self.language_picker)
-        layout.addLayout(header)
-        layout.addWidget(self.stack, 1)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(5)
-        layout.addWidget(self.progress)
-        self.notice = label('', 'muted')
-        layout.addWidget(self.notice)
-        horizontal.addWidget(body, 1)
-        self.home()
-        self.server_page()
-        self.settings_page()
-        self.log_page()
-        self.select(0)
-
-    def update_panel(self):
-        panel = QFrame()
-        panel.setObjectName('panel')
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(11, 10, 11, 11)
-        layout.setSpacing(7)
-
-        header = QHBoxLayout()
-        header.setSpacing(6)
-        title = label(tr('Обновления'), 'updateTitle')
-        title.setWordWrap(False)
-        header.addWidget(title)
-        header.addStretch()
-        version = re.sub(r'(a|b|rc)(\d+)$',
-                         lambda match: '-' + {'a': 'alpha', 'b': 'beta', 'rc': 'rc'}[match[1]]
-                         + '.' + match[2], __version__)
-        installed = label(version, 'updateVersion')
-        installed.setWordWrap(False)
-        header.addWidget(installed)
-        layout.addLayout(header)
 
         self.update_channel = QComboBox()
         self.update_channel.setObjectName('updateChannel')
         self.update_channel.setAccessibleName(tr('Канал обновлений'))
-        self.update_channel.setToolTip(tr('Канал обновлений'))
         self.update_channel.addItem(tr('Стабильный'), 'stable')
         self.update_channel.addItem(tr('Предварительный'), 'preview')
         self.update_channel.setCurrentIndex(self.update_channel.findData(
             updates.load_channel(self.config, __version__)))
         self.update_channel.currentIndexChanged.connect(self.change_update_channel)
+
+        layout.addWidget(self.stack, 1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(4)
+        layout.addWidget(self.progress)
+        self.notice = label('', 'muted')
+        layout.addWidget(self.notice)
+        horizontal.addWidget(body, 1)
+
+        self.home()          # index 0
+        self.server_page()   # index 1
+        self.settings_page() # index 2
+        self.log_page()      # index 3
+        self.replays_page()  # index 4
+        self.select(0)
+
+    def update_panel(self):
+        panel = QFrame()
+        panel.setObjectName('panel')
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        layout.addWidget(label(tr('Канал обновлений'), 'muted'))
         layout.addWidget(self.update_channel)
-        self.update_button = button(tr('Обновить'), self.start_update)
-        self.update_button.setObjectName('updateAction')
-        layout.addWidget(self.update_button)
+        layout.addStretch()
+        check_btn = button(tr('Проверить обновления'), self.start_update)
+        check_btn.setObjectName('updateAction')
+        layout.addWidget(check_btn)
         return panel
 
     def change_language(self, index):
@@ -993,6 +1147,12 @@ class Window(QMainWindow):
             self.manager.update_settings(settings)
             settings.save(self.config)
             QApplication.instance().setStyleSheet(theme_style(settings.gui_theme))
+            ic = '#9d94b8' if settings.gui_theme == 'dark' else '#7c708c'
+            for btn, kind in (
+                (self.nav[0], 'play'), (self.nav[1], 'server'), (self.nav[2], 'settings'),
+                (self.nav[3], 'logs'), (self.replays_nav, 'replays'), (self.benchmark_button, 'bench'),
+            ):
+                btn.setIcon(rail_icon(kind, ic))
         except (OSError, ValueError) as error:
             self.error(error)
 
@@ -1009,96 +1169,154 @@ class Window(QMainWindow):
 
     def select(self, index):
         self.stack.setCurrentIndex(index)
-        self.heading.setText(self.nav[index].text())
+        if index == 4:
+            self.heading.setText(tr('Реплеи'))
+        else:
+            self.heading.setText(self.nav[index].text())
+        self.heading.setVisible(index != 0)
         for number, item in enumerate(self.nav):
             item.setChecked(number == index)
+        if hasattr(self, 'replays_nav'):
+            self.replays_nav.setChecked(index == 4)
+        if index == 4 and hasattr(self, 'refresh_replays'):
+            self.refresh_replays()
+        elif index == 3 and hasattr(self, 'refresh_diagnostics'):
+            self.refresh_diagnostics()
 
     def home(self):
         page = QWidget()
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(8)
-        column.addWidget(LauncherBanner(), 1)
-        # Kept as the internal source of truth for existing launch flows; the
-        # visible control is a compact server picker that also fits 920 px.
+        column.setSpacing(14)
+
         self.own = QRadioButton(tr('На своём компьютере'), page)
         self.remote = QRadioButton(tr('На другом сервере'), page)
         self.own.setChecked(self.manager.settings.local_connection)
         self.remote.setChecked(not self.own.isChecked())
         self.own.hide()
         self.remote.hide()
-        choice = QHBoxLayout()
-        choice.addWidget(label(tr('Сервер игры'), 'muted'))
+        self.mode_help = label('', 'muted')
+        self.mode_help.hide()
+
+        split = QHBoxLayout()
+        split.setSpacing(14)
+
+        self.banner = LauncherBanner()
+        split.addWidget(self.banner, 13)
+
+        right = QVBoxLayout()
+        right.setSpacing(12)
+
+        # Card 1: Server
+        server_card = QFrame()
+        server_card.setObjectName('panel')
+        sc_layout = QVBoxLayout(server_card)
+        sc_layout.setContentsMargins(16, 14, 16, 14)
+        sc_layout.setSpacing(10)
+
+        sc_top = QHBoxLayout()
+        sc_top.addWidget(label(tr('СЕРВЕР'), 'sectionTag'))
+        sc_top.addStretch()
+        self.server_setup_button = button(tr('Настроить…'), self.configure_server)
+        self.server_setup_button.setObjectName('linkBtn')
+        sc_top.addWidget(self.server_setup_button)
+        sc_layout.addLayout(sc_top)
+
         self.server_choice = QComboBox()
         self.server_choice.setObjectName('serverChoice')
         self.server_choice.setAccessibleName(tr('Сервер игры'))
         self.server_choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.server_choice.setMinimumContentsLength(24)
+        self.server_choice.setMinimumContentsLength(20)
         self.server_choice.addItem(server_choice_label(self.manager.settings, True), 'local')
         self.server_choice.addItem(server_choice_label(self.manager.settings, False), 'remote')
         self.server_choice.setCurrentIndex(self.server_choice.findData(
             'local' if self.own.isChecked() else 'remote'))
-        choice.addWidget(self.server_choice, 1)
-        self.server_setup_button = button(tr('Настроить…'), self.configure_server)
-        self.server_setup_button.setObjectName('serverSetup')
-        choice.addWidget(self.server_setup_button)
-        column.addLayout(choice)
-        self.mode_help = label('', 'muted')
-        column.addWidget(self.mode_help)
-        self.checks = []
-        for unused in range(3):
-            row = QHBoxLayout()
-            mark = label('○', 'ready')
-            mark.setFixedWidth(22)
-            text = label('')
-            row.addWidget(mark)
-            row.addWidget(text, 1)
-            column.addLayout(row)
-            self.checks.append((mark, text))
-        column.addWidget(label(tr('Режим, карта и настройки ботов выбираются в игре.'), 'muted'))
-        self.remember_login = QCheckBox(tr('Входить автоматически в последний аккаунт'))
-        self.remember_login.setStyleSheet('padding: 0;')
+        sc_layout.addWidget(self.server_choice)
+
+        self.remember_login = QCheckBox(tr('Автоматический вход'))
         self.remember_login.setToolTip(tr('Использовать сохранённый аккаунт при следующем запуске игры.'))
         self.remember_login.setChecked(self.manager.settings.remember_login)
         self.remember_login.toggled.connect(self.change_login_preference)
-        column.addWidget(self.remember_login)
+        sc_layout.addWidget(self.remember_login)
+        right.addWidget(server_card)
+
+        # Card 2: Status & Quick Tools
+        status_card = QFrame()
+        status_card.setObjectName('panel')
+        st_layout = QVBoxLayout(status_card)
+        st_layout.setContentsMargins(16, 14, 16, 14)
+        st_layout.setSpacing(8)
+        st_layout.addWidget(label(tr('СОСТОЯНИЕ'), 'sectionTag'))
+
+        self.checks = []
+        for unused in range(3):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            mark = label('○', 'ready')
+            mark.setFixedWidth(18)
+            text = label('')
+            row.addWidget(mark)
+            row.addWidget(text, 1)
+            st_layout.addLayout(row)
+            self.checks.append((mark, text))
+
         preparation = QHBoxLayout()
+        preparation.setSpacing(8)
         self.prepare_maps_button = button(tr('Подготовить карты'), lambda: self.execute('prepare-maps'))
         self.prepare_maps_button.setToolTip(tr(
             'Запустить свой сервер и подготовить карты заранее. Можно начать игру в любой момент.'))
         self.map_preparation_status = label('', 'muted')
         preparation.addWidget(self.prepare_maps_button)
         preparation.addWidget(self.map_preparation_status, 1)
-        column.addLayout(preparation)
+        st_layout.addLayout(preparation)
+
+        st_layout.addStretch()
+
         replay_actions = QHBoxLayout()
-        self.open_replay_button = button(tr('Открыть реплей…'), self.select_replay)
-        self.replay_view_button = button(tr('Посмотреть траекторию…'), self.select_replay_view)
+        replay_actions.setSpacing(8)
+        self.open_replay_button = button(tr('Реплеи…'), self.select_replay)
+        self.replay_view_button = button(tr('Траектория…'), self.select_replay_view)
         if self.replay_view_task is not None:
             self.replay_view_button.setText(tr('Готовим траекторию…'))
             self.replay_view_button.setEnabled(False)
-        self.replay_folder_button = button(tr('Папка реплеев'), self.open_replay_folder)
-        replay_actions.addWidget(self.open_replay_button)
-        replay_actions.addWidget(self.replay_view_button)
-        replay_actions.addWidget(self.replay_folder_button)
-        replay_actions.addStretch()
-        column.addLayout(replay_actions)
-        column.addStretch()
+        replay_actions.addWidget(self.open_replay_button, 1)
+        replay_actions.addWidget(self.replay_view_button, 1)
+        st_layout.addLayout(replay_actions)
+        right.addWidget(status_card, 1)
+
+        split.addLayout(right, 10)
+        column.addLayout(split, 1)
+
+        # Bottom Wide Launch Strip
         dock = QFrame()
-        dock.setObjectName('panel')
+        dock.setObjectName('launchDock')
         actions = QHBoxLayout(dock)
-        actions.setContentsMargins(18, 16, 18, 16)
-        actions.setSpacing(22)
-        self.play_button = button('', self.primary_action, True)
-        self.play_button.setMinimumSize(230, 58)
-        self.play_button.setStyleSheet('font-size: 18px;')
-        actions.addWidget(self.play_button)
+        actions.setContentsMargins(20, 14, 16, 14)
+        actions.setSpacing(14)
+
+        self.dock_dot = QLabel()
+        self.dock_dot.setFixedSize(10, 10)
+        actions.addWidget(self.dock_dot, 0, Qt.AlignVCenter)
+
         status = QVBoxLayout()
-        status.setSpacing(6)
+        status.setSpacing(2)
         self.readiness_title = label('', 'subheading')
+        self.readiness_title.setStyleSheet('font-size: 14px; font-weight: 700;')
         self.launch_help = label('', 'muted')
         status.addWidget(self.readiness_title)
         status.addWidget(self.launch_help)
         actions.addLayout(status, 1)
+
+        self.quick_server_button = button(tr('○ Сервер'), self.toggle_local_server)
+        self.quick_server_button.setMinimumHeight(48)
+        self.quick_server_button.setToolTip(tr('Запустить или остановить локальный сервер'))
+        actions.addWidget(self.quick_server_button)
+
+        self.play_button = button('', self.primary_action, True)
+        self.play_button.setMinimumSize(210, 48)
+        self.play_button.setStyleSheet('font-size: 15px; letter-spacing: 0.8px;')
+        actions.addWidget(self.play_button)
+
         column.addWidget(dock)
         self.stack.addWidget(page)
         self.own.toggled.connect(self.connection_radio_changed)
@@ -1157,53 +1375,92 @@ class Window(QMainWindow):
 
     def server_page(self):
         column = self.page()
+        column.setSpacing(12)
         column.addWidget(label(tr('Нужен, когда играешь на своём компьютере или принимаешь других игроков.'), 'muted'))
-        identity = QFormLayout()
-        name = self.manager.settings.server_name
-        manifest = Path(self.manager.settings.state)/'manifest.json'
-        if manifest.is_file():
-            from .server_identity import server_name
-            name = server_name(json.loads(manifest.read_text()))
-        self.fields['server_name'] = QLineEdit(name)
-        self.fields['server_name'].setMaxLength(48)
-        self.fields['server_name'].setAccessibleName(tr('Название сервера'))
-        identity.addRow(tr('Название сервера'), self.fields['server_name'])
-        column.addLayout(identity)
-        column.addWidget(button(tr('Сохранить название'), lambda: self.execute('server-name')))
-        column.addWidget(label(tr('Сначала подготовь сервер. Для смены названия останови его, сохрани имя и запусти снова. Игроки увидят его после переподключения.'), 'muted'))
+
+        # Card 1: Server Control
+        ctrl_card = QFrame()
+        ctrl_card.setObjectName('panel')
+        ctrl = QVBoxLayout(ctrl_card)
+        ctrl.setContentsMargins(16, 14, 16, 14)
+        ctrl.setSpacing(10)
+        ctrl.addWidget(label(tr('УПРАВЛЕНИЕ СЕРВЕРОМ'), 'sectionTag'))
+
+        status_row = QHBoxLayout()
+        status_row.setSpacing(10)
         self.server_label = label('', 'subheading')
-        column.addWidget(self.server_label)
+        status_row.addWidget(self.server_label, 1)
+        self.start_button = button(tr('Запустить сервер'), lambda: self.execute('server'), True)
+        self.stop_button = button(tr('Остановить сервер'), self.stop_server)
+        status_row.addWidget(self.start_button)
+        status_row.addWidget(self.stop_button)
+        ctrl.addLayout(status_row)
+
         from .sandbox_bindings import sandbox_tooltip
         self.sandbox = QCheckBox(tr('Свободный бой во всех режимах'))
         self.sandbox.setToolTip(sandbox_tooltip(
             self.manager.settings.keyboard_preset, lang=self.manager.settings.gui_language))
         self.sandbox.setChecked(self.manager.settings.sandbox)
-        column.addWidget(self.sandbox)
-        column.addWidget(label(tr('Кнопка «Играть» сама запускает свой сервер. Здесь можно управлять им вручную.'), 'muted'))
-        row = QHBoxLayout()
-        self.start_button = button(tr('Запустить сервер'), lambda: self.execute('server'), True)
-        self.stop_button = button(tr('Остановить сервер'), self.stop_server)
-        row.addWidget(self.start_button)
-        row.addWidget(self.stop_button)
-        row.addStretch()
-        column.addLayout(row)
+        ctrl.addWidget(self.sandbox)
+        ctrl.addWidget(label(tr('Кнопка «Играть» сама запускает свой сервер. Сервер, запущенный из этого окна, остановится при его закрытии.'), 'muted'))
+        column.addWidget(ctrl_card)
+
+        # Card 2: Identity & Network
+        net_card = QFrame()
+        net_card.setObjectName('panel')
+        net = QVBoxLayout(net_card)
+        net.setContentsMargins(16, 14, 16, 14)
+        net.setSpacing(10)
+        net.addWidget(label(tr('ИМЯ И ДОСТУП ПО СЕТИ'), 'sectionTag'))
+
+        name = self.manager.settings.server_name
+        manifest = Path(self.manager.settings.state)/'manifest.json'
+        if manifest.is_file():
+            from .server_identity import server_name
+            name = server_name(json.loads(manifest.read_text()))
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(label(tr('Название сервера'), 'muted'))
+        self.fields['server_name'] = QLineEdit(name)
+        self.fields['server_name'].setMaxLength(48)
+        self.fields['server_name'].setAccessibleName(tr('Название сервера'))
+        name_row.addWidget(self.fields['server_name'], 1)
+        name_row.addWidget(button(tr('Сохранить название'), lambda: self.execute('server-name')))
+        net.addLayout(name_row)
+        net.addWidget(label(tr('Для смены названия останови сервер, сохрани имя и запусти снова. Игроки увидят его после переподключения.'), 'muted'))
+
+        lan_row = QHBoxLayout()
+        lan_row.setSpacing(8)
         self.share_lan_button = button(tr('Настроить доступ по LAN / VPN'), self.share_lan)
-        column.addWidget(self.share_lan_button)
-        column.addWidget(label(tr('Выбери сеть, затем запусти сервер. Друг увидит его в мастере подключения.'), 'muted'))
-        column.addWidget(label(tr('Обслуживание'), 'subheading'))
-        column.addWidget(label(tr('Резервная копия содержит аккаунты, прогресс и ключ сервера. Перед копированием останови сервер.'), 'muted'))
+        lan_row.addWidget(self.share_lan_button)
+        lan_row.addWidget(button(tr('Подключение для друга'), self.export))
+        lan_row.addStretch()
+        net.addLayout(lan_row)
+        net.addWidget(label(tr('Выбери сеть, затем запусти сервер. Друг увидит его в мастере подключения.'), 'muted'))
+        column.addWidget(net_card)
+
+        # Card 3: Maintenance
+        maint_card = QFrame()
+        maint_card.setObjectName('panel')
+        maint = QVBoxLayout(maint_card)
+        maint.setContentsMargins(16, 14, 16, 14)
+        maint.setSpacing(10)
+        maint.addWidget(label(tr('ОБСЛУЖИВАНИЕ'), 'sectionTag'))
+        maint.addWidget(label(tr('Резервная копия содержит аккаунты, прогресс и ключ сервера. Перед копированием останови сервер.'), 'muted'))
         tools = QHBoxLayout()
+        tools.setSpacing(8)
         tools.addWidget(button(tr('Создать резервную копию'), lambda: self.execute('backup')))
-        tools.addWidget(button(tr('Подключение для друга'), self.export))
         tools.addStretch()
-        column.addLayout(tools)
-        column.addWidget(label(tr('Сервер, запущенный из этого окна, остановится при его закрытии.'), 'muted'))
+        maint.addLayout(tools)
+        column.addWidget(maint_card)
         column.addStretch()
 
     def path_field(self, form, key, title, kind='directory'):
         row = QWidget()
+        row.setStyleSheet('background: transparent;')
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         field = QLineEdit(str(getattr(self.manager.settings, key)))
         field.setCursorPosition(0)
         field.setAccessibleName(title)
@@ -1213,15 +1470,120 @@ class Window(QMainWindow):
         form.addRow(title, row)
 
     def settings_page(self):
-        column = self.page()
-        column.addWidget(label(tr('Дополнительные параметры'), 'subheading'))
-        column.addWidget(label(tr('Для первого запуска достаточно мастера на главном экране. Здесь можно изменить пути, порты и сетевую конфигурацию.'), 'muted'))
-        column.addWidget(button(tr('Открыть мастер установки'), self.start_wizard))
-        if sys.platform == 'win32':
-            column.addWidget(button(tr('Создать ярлык на рабочем столе'), self.create_windows_shortcut))
-        column.addWidget(button(tr('Восстановить текстуры T49 П'), self.restore_t49_textures))
+        outer = QWidget()
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(10)
+
+        content = QWidget()
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 6, 0)
+        column.setSpacing(12)
+
+        # Card 1: Interface & Updates
+        ui_card = QFrame()
+        ui_card.setObjectName('panel')
+        ui_layout = QVBoxLayout(ui_card)
+        ui_layout.setContentsMargins(16, 14, 16, 14)
+        ui_layout.setSpacing(10)
+        ui_layout.addWidget(label(tr('ИНТЕРФЕЙС И ОБНОВЛЕНИЯ'), 'sectionTag'))
+        ui_row = QHBoxLayout()
+        ui_row.setSpacing(10)
+        ui_row.addWidget(label(tr('Тема'), 'muted'))
+        ui_row.addWidget(self.theme_picker)
+        ui_row.addSpacing(8)
+        ui_row.addWidget(label(tr('Язык'), 'muted'))
+        ui_row.addWidget(self.language_picker)
+        ui_row.addStretch()
+        if self.update_kind:
+            ui_row.addWidget(label(tr('Канал обновлений'), 'muted'))
+            ui_row.addWidget(self.update_channel)
+            check_btn = button(tr('Проверить обновления'), self.start_update)
+            check_btn.setObjectName('updateAction')
+            ui_row.addWidget(check_btn)
+        ui_layout.addLayout(ui_row)
+        column.addWidget(ui_card)
+
+        # Card 2: Gameplay & Graphics
+        game_card = QFrame()
+        game_card.setObjectName('panel')
+        game_layout = QVBoxLayout(game_card)
+        game_layout.setContentsMargins(16, 14, 16, 14)
+        game_layout.setSpacing(10)
+        game_layout.addWidget(label(tr('ИГРА И ГРАФИКА'), 'sectionTag'))
+
+        presets_row = QHBoxLayout()
+        presets_row.setSpacing(10)
+        presets_row.addWidget(label(tr('Освещение карт'), 'muted'))
+        lighting = QComboBox()
+        for preset, title in (('original', 'Оригинал'), ('evening', 'Закат'), ('fog', 'Туман')):
+            lighting.addItem(tr(title), preset)
+        lighting.setCurrentIndex(lighting.findData(self.manager.settings.map_lighting))
+        lighting.setToolTip(tr('Освещение при следующем запуске игры. Доступно на Рудниках, на Протоке и на Виноградниках.'))
+        self.fields['map_lighting'] = lighting
+        presets_row.addWidget(lighting, 1)
+
+        presets_row.addSpacing(8)
+        presets_row.addWidget(label(tr('Клавиши песочницы'), 'muted'))
+        key_preset = QComboBox()
+        for preset, title in (('numpad', 'Обычная (Numpad)'), ('laptop', 'Ноутбук (без Numpad)')):
+            key_preset.addItem(tr(title), preset)
+        key_preset.setCurrentIndex(key_preset.findData(self.manager.settings.keyboard_preset))
+        key_preset.setToolTip(tr('Набор клавиш песочницы по умолчанию при сбросе управления.'))
+        self.fields['keyboard_preset'] = key_preset
+        presets_row.addWidget(key_preset, 1)
+        game_layout.addLayout(presets_row)
+
+        flags_row = QHBoxLayout()
+        flags_row.setSpacing(18)
+        self.dx11_shaders = QCheckBox(tr('DX11-шейдеры (ACES, Bloom, SSAO)'))
+        self.dx11_shaders.setToolTip(tr('Экспериментальный постпроцессинг в d3d11.dll. По умолчанию выключен.'))
+        self.dx11_shaders.setChecked(self.manager.settings.dx11_shaders)
+        flags_row.addWidget(self.dx11_shaders)
+        self.reuse = QCheckBox(tr('Использовать уже собранные Rust-библиотеки'))
+        self.reuse.setChecked(self.manager.settings.reuse_native)
+        flags_row.addWidget(self.reuse)
+        flags_row.addStretch()
+        game_layout.addLayout(flags_row)
+        column.addWidget(game_card)
+
+        # Card 3: Network & Ports (compact 1-row grid)
+        net_card = QFrame()
+        net_card.setObjectName('panel')
+        net_layout = QVBoxLayout(net_card)
+        net_layout.setContentsMargins(16, 14, 16, 14)
+        net_layout.setSpacing(10)
+        net_layout.addWidget(label(tr('СЕТЬ И ПОРТЫ'), 'sectionTag'))
+        ports_row = QHBoxLayout()
+        ports_row.setSpacing(10)
+        ports_row.addWidget(label(tr('Локальный IPv4'), 'muted'))
+        self.fields['host'] = QLineEdit(self.manager.settings.host)
+        self.fields['host'].setFixedWidth(145)
+        ports_row.addWidget(self.fields['host'])
+        for key, title, maximum in (('http_port', tr('HTTP-порт'), 65535), ('login_port', tr('UDP-порт входа'), 65533)):
+            ports_row.addSpacing(6)
+            ports_row.addWidget(label(title, 'muted'))
+            spin = QSpinBox()
+            spin.setRange(1024, maximum)
+            spin.setValue(getattr(self.manager.settings, key))
+            spin.setAccessibleName(title)
+            spin.setFixedWidth(100)
+            self.fields[key] = spin
+            ports_row.addWidget(spin)
+        ports_row.addStretch()
+        net_layout.addLayout(ports_row)
+        column.addWidget(net_card)
+
+        # Card 4: Paths & Utilities
+        paths_card = QFrame()
+        paths_card.setObjectName('panel')
+        paths_layout = QVBoxLayout(paths_card)
+        paths_layout.setContentsMargins(16, 14, 16, 14)
+        paths_layout.setSpacing(10)
+        paths_layout.addWidget(label(tr('ПУТИ И УТИЛИТЫ'), 'sectionTag'))
         form = QFormLayout()
-        form.setVerticalSpacing(12)
+        form.setVerticalSpacing(8)
+        form.setHorizontalSpacing(14)
         for key, title in (('game', tr('Оригинальная игра')), ('client', tr('Клиент Solbreaker')), ('state', tr('Данные сервера'))):
             self.path_field(form, key, title)
         if sys.platform != 'win32':
@@ -1229,54 +1591,125 @@ class Window(QMainWindow):
             self.path_field(form, 'steam', tr('Папка Steam'))
         self.path_field(form, 'backups', tr('Резервные копии'))
         self.path_field(form, 'network', tr('Сетевой TOML'), 'file')
-        lighting = QComboBox()
-        for preset, title in (('original', 'Оригинал'), ('evening', 'Закат'), ('fog', 'Туман')):
-            lighting.addItem(tr(title), preset)
-        lighting.setCurrentIndex(lighting.findData(self.manager.settings.map_lighting))
-        lighting.setToolTip(tr('Освещение при следующем запуске игры. Доступно на Рудниках, на Протоке и на Виноградниках.'))
-        self.fields['map_lighting'] = lighting
-        form.addRow(tr('Освещение карт'), lighting)
-        key_preset = QComboBox()
-        for preset, title in (('numpad', 'Обычная (Numpad)'), ('laptop', 'Ноутбук (без Numpad)')):
-            key_preset.addItem(tr(title), preset)
-        key_preset.setCurrentIndex(key_preset.findData(self.manager.settings.keyboard_preset))
-        key_preset.setToolTip(tr('Набор клавиш песочницы по умолчанию при сбросе управления.'))
-        self.fields['keyboard_preset'] = key_preset
-        form.addRow(tr('Клавиши песочницы'), key_preset)
-        self.fields['host'] = QLineEdit(self.manager.settings.host)
-        form.addRow(tr('Локальный IPv4'), self.fields['host'])
-        for key, title, maximum in (('http_port', tr('HTTP-порт'), 65535), ('login_port', tr('UDP-порт входа'), 65533)):
-            spin = QSpinBox()
-            spin.setRange(1024, maximum)
-            spin.setValue(getattr(self.manager.settings, key))
-            spin.setAccessibleName(title)
-            self.fields[key] = spin
-            form.addRow(title, spin)
-        column.addLayout(form)
-        self.reuse = QCheckBox(tr('Использовать уже собранные Rust-библиотеки'))
-        self.reuse.setChecked(self.manager.settings.reuse_native)
-        column.addWidget(self.reuse)
-        self.dx11_shaders = QCheckBox(tr('DX11-шейдеры (ACES, Bloom, SSAO)'))
-        self.dx11_shaders.setToolTip(tr('Экспериментальный постпроцессинг в d3d11.dll. По умолчанию выключен.'))
-        self.dx11_shaders.setChecked(self.manager.settings.dx11_shaders)
-        column.addWidget(self.dx11_shaders)
-        actions = QHBoxLayout()
-        actions.addWidget(button(tr('Сохранить параметры'), self.save, True))
-        actions.addWidget(button(tr('Применить сетевой TOML'), lambda: self.execute('network')))
-        actions.addStretch()
-        column.addLayout(actions)
+        paths_layout.addLayout(form)
+
+        utils_row = QHBoxLayout()
+        utils_row.setSpacing(8)
+        utils_row.addWidget(button(tr('Открыть мастер установки'), self.start_wizard))
+        utils_row.addWidget(button(tr('Восстановить текстуры T49 П'), self.restore_t49_textures))
+        if sys.platform == 'win32':
+            utils_row.addWidget(button(tr('Создать ярлык на рабочем столе'), self.create_windows_shortcut))
+        utils_row.addStretch()
+        paths_layout.addLayout(utils_row)
+        column.addWidget(paths_card)
         column.addStretch()
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(content)
+        outer_layout.addWidget(scroll, 1)
+
+        # Sticky bottom action bar
+        bar = QFrame()
+        bar.setObjectName('launchDock')
+        actions = QHBoxLayout(bar)
+        actions.setContentsMargins(16, 10, 16, 10)
+        actions.setSpacing(10)
+        actions.addWidget(button(tr('Применить сетевой TOML'), lambda: self.execute('network')))
+        actions.addStretch()
+        actions.addWidget(button(tr('Сохранить параметры'), self.save, True))
+        outer_layout.addWidget(bar)
+        self.stack.addWidget(outer)
+
     def log_page(self):
-        column = self.page()
-        column.addWidget(label(tr('Подробности подготовки и запуска'), 'muted'))
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(8)
+        top_bar.addWidget(label(tr('Диагностика, фильтры по процессам и выгрузка баг-репорта'), 'muted'), 1)
+        self.copy_errors_button = button(tr('Копировать ошибки'), self.copy_log_errors)
+        self.bugreport_button = button(tr('Собрать баг-репорт (.zip)'), self.export_bugreport, True)
+        self.open_logs_folder_button = button(tr('Папка логов'), self.open_logs_folder)
+        top_bar.addWidget(self.copy_errors_button)
+        top_bar.addWidget(self.bugreport_button)
+        top_bar.addWidget(self.open_logs_folder_button)
+        column.addLayout(top_bar)
+
+        passport = QFrame()
+        passport.setObjectName('passportCard')
+        p_layout = QHBoxLayout(passport)
+        p_layout.setContentsMargins(14, 10, 14, 10)
+        p_layout.setSpacing(16)
+        self.diag_labels = {}
+        for key, title in (
+            ('launcher', tr('Лаунчер')),
+            ('client', tr('Клиент Blitz')),
+            ('dll', 'd3d11.dll'),
+            ('wot', tr('Ассеты WoT')),
+            ('server', tr('Сервер')),
+        ):
+            box = QVBoxLayout()
+            box.setSpacing(2)
+            box.addWidget(label(title, 'muted'))
+            val = label('—')
+            val.setWordWrap(False)
+            val.setStyleSheet('font-weight: 600; font-size: 12px;')
+            box.addWidget(val)
+            p_layout.addLayout(box, 1)
+            self.diag_labels[key] = val
+        column.addWidget(passport)
+
+        filters = QHBoxLayout()
+        filters.setSpacing(6)
+        self.log_src_buttons = {}
+        for key, title in (
+            ('all', tr('Лаунчер')),
+            ('server', tr('Сервер')),
+            ('client', tr('Клиент')),
+        ):
+            btn = QPushButton(title)
+            btn.setObjectName('filterBtn')
+            btn.setCheckable(True)
+            btn.setChecked(key == 'all')
+            btn.clicked.connect(lambda checked=False, src=key: self.set_log_source(src))
+            filters.addWidget(btn)
+            self.log_src_buttons[key] = btn
+
+        filters.addSpacing(10)
+        self.log_lvl_buttons = {}
+        for key, title in (
+            ('all', tr('Все')),
+            ('warn', tr('Warn+')),
+            ('err', tr('Ошибки')),
+        ):
+            btn = QPushButton(title)
+            btn.setObjectName('filterBtn')
+            btn.setCheckable(True)
+            btn.setChecked(key == 'all')
+            btn.clicked.connect(lambda checked=False, lvl=key: self.set_log_level(lvl))
+            filters.addWidget(btn)
+            self.log_lvl_buttons[key] = btn
+
+        filters.addStretch()
+        self.log_search = QLineEdit()
+        self.log_search.setPlaceholderText(tr('Поиск в логе…'))
+        self.log_search.setFixedWidth(210)
+        self.log_search.textChanged.connect(self.apply_log_filter)
+        filters.addWidget(self.log_search)
+        column.addLayout(filters)
+
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(2000)
+        self.log.setMaximumBlockCount(2500)
         self.log.setFont(QFont('Monospace', 10))
         column.addWidget(self.log, 1)
+
         actions = QHBoxLayout()
-        actions.addWidget(button(tr('Прочитать журнал сервера'), self.load_log))
+        actions.setSpacing(8)
+        actions.addWidget(button(tr('Обновить журнал сервера'), self.load_log))
         self.benchmark_report_button = button(tr('Открыть отчёт бенчмарка'), self.open_benchmark_report)
         actions.addWidget(self.benchmark_report_button)
         self.benchmark_submit_button = button(tr('Отправить результат'), self.submit_benchmark)
@@ -1285,8 +1718,253 @@ class Window(QMainWindow):
         actions.addWidget(self.benchmark_stop_button)
         self.benchmark_metrics = label('', 'benchmarkMetrics')
         self.benchmark_metrics.setToolTip(tr('ОЗУ и ЦП бенчмарка и процессов арен. ЦП 100% — одно логическое ядро.'))
-        actions.addWidget(self.benchmark_metrics, 1)
+        actions.addWidget(self.benchmark_metrics)
+        actions.addStretch(1)
         column.addLayout(actions)
+        self.stack.addWidget(page)
+
+    def replays_page(self):
+        column = self.page()
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(label(tr('Записанные бои (.wotbreplay) и просмотр траекторий'), 'muted'), 1)
+        top.addWidget(button(tr('Открыть файл…'), self.select_replay))
+        self.replay_folder_button = button(tr('Папка реплеев'), self.open_replay_folder)
+        top.addWidget(self.replay_folder_button)
+        column.addLayout(top)
+
+        self.replays_container = QFrame()
+        self.replays_container.setObjectName('panel')
+        self.replays_list_layout = QVBoxLayout(self.replays_container)
+        self.replays_list_layout.setContentsMargins(14, 12, 14, 12)
+        self.replays_list_layout.setSpacing(8)
+        column.addWidget(self.replays_container)
+        column.addStretch()
+
+    def refresh_replays(self):
+        layout = getattr(self, 'replays_list_layout', None)
+        if layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        directory = self.replay_directory()
+        files = []
+        if directory.is_dir():
+            try:
+                files = sorted(
+                    (p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in ('.wotbreplay', '.wotreplay')),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )[:15]
+            except OSError:
+                files = []
+        if not files:
+            layout.addWidget(label(tr('Реплеи пока не найдены. После боя они появятся здесь автоматически.'), 'muted'))
+            return
+        for path in files:
+            row_w = QWidget()
+            row_w.setStyleSheet('background: transparent;')
+            row = QHBoxLayout(row_w)
+            row.setContentsMargins(4, 4, 4, 4)
+            row.setSpacing(10)
+            try:
+                st = path.stat()
+                meta = f'{st.st_size / (1 << 20):.1f} МиБ · {datetime.fromtimestamp(st.st_mtime).strftime("%d.%m %H:%M")}'
+            except OSError:
+                meta = ''
+            info = QVBoxLayout()
+            info.setSpacing(1)
+            name_lbl = label(path.stem)
+            name_lbl.setStyleSheet('font-weight: 600;')
+            info.addWidget(name_lbl)
+            if meta:
+                info.addWidget(label(meta, 'muted'))
+            row.addLayout(info, 1)
+            row.addWidget(button(tr('Смотреть'), lambda checked=False, p=str(path): self._play_replay_file(p)))
+            row.addWidget(button(tr('Траектория'), lambda checked=False, p=str(path): self._view_replay_file(p)))
+            layout.addWidget(row_w)
+
+    def _play_replay_file(self, path):
+        if not self.save(play_mode='local' if self.own.isChecked() else 'remote'):
+            return
+        if not self.require_wot_pc_assets():
+            return
+        try:
+            self.manager.run('play', replay=path)
+        except (OSError, ValueError) as error:
+            self.error(error)
+        self.poll()
+
+    def _view_replay_file(self, path):
+        if self.replay_view_task is not None:
+            return
+        settings = self.manager.settings
+        client = Path(settings.client).expanduser()/'client' if settings.client else None
+        game = Path(settings.game).expanduser() if settings.game else None
+        roots = tuple(root for root in (client, game) if root is not None)
+        target = self.config.expanduser().absolute().with_name('replay-preview.html')
+        self.replay_view_button.setText(tr('Готовим траекторию…'))
+        self.replay_view_button.setEnabled(False)
+        executor = ThreadPoolExecutor(max_workers=1)
+        self.replay_view_task = executor.submit(write_replay_preview, path, roots, target)
+        executor.shutdown(wait=False)
+
+    def _diagnostic_snapshot(self):
+        settings = self.manager.settings
+        lab = Path(settings.client).expanduser()
+        dll = lab/'client'/'d3d11.dll'
+        dll_ok = dll.is_file()
+        dll_text = f'✓ {dll.stat().st_size // 1024} КиБ' if dll_ok else tr('✗ не найден')
+        try:
+            from .wot_pc.required import assets_ready
+            wot_ok = prepared_client(settings) and assets_ready(lab.resolve())
+            wot_text = tr('✓ Готовы') if wot_ok else tr('! Нужна докачка')
+        except Exception:
+            wot_ok = False
+            wot_text = '—'
+        srv_status = self.manager.server_status()
+        proc = getattr(self.manager.server, 'process', None)
+        pid = getattr(proc, 'pid', None) if (self.manager.server and self.manager.server.running) else None
+        srv_text = f'● PID {pid}' if pid else tr(srv_status)
+        build_short = COMPATIBILITY.replace('Compatible with build ', '').split('_')[0]
+        return {
+            'launcher': (__version__, True),
+            'client': (build_short if prepared_client(settings) else tr('Не установлен'), prepared_client(settings)),
+            'dll': (dll_text, dll_ok),
+            'wot': (wot_text, wot_ok),
+            'server': (srv_text, bool(pid) or srv_status == 'Сервер работает'),
+        }
+
+    def refresh_diagnostics(self):
+        if not hasattr(self, 'diag_labels'):
+            return
+        snap = self._diagnostic_snapshot()
+        for key, (text, ok) in snap.items():
+            lbl = self.diag_labels.get(key)
+            if lbl is None:
+                continue
+            lbl.setText(text)
+            if key in ('dll', 'wot', 'server'):
+                color = '#6ee7b7' if ok else ('#fcd34d' if key == 'wot' else '#968eae')
+                lbl.setStyleSheet(f'font-weight: 600; font-size: 12px; color: {color};')
+
+    def set_log_source(self, source):
+        self.log_source = source
+        for key, btn in self.log_src_buttons.items():
+            btn.setChecked(key == source)
+        self.apply_log_filter()
+
+    def set_log_level(self, level):
+        self.log_level = level
+        for key, btn in self.log_lvl_buttons.items():
+            btn.setChecked(key == level)
+        self.apply_log_filter()
+
+    def _raw_log_text(self):
+        if self.log_source == 'server':
+            try:
+                return read_log(self.manager.settings.state)
+            except OSError:
+                return ''
+        if self.log_source == 'client':
+            candidates = (
+                PROJECT/'private'/'launcher-client.log',
+                Path(self.manager.settings.client).expanduser()/'launcher-client.log',
+                Path(self.manager.settings.state).expanduser()/'launcher-client.log',
+            )
+            for path in candidates:
+                if path.is_file():
+                    return log_tail(path, lines=600)
+            return tr('Лог запуска клиента пока пуст.')
+        return '\n'.join(self.log_entries)
+
+    def apply_log_filter(self):
+        raw = self._raw_log_text()
+        if not raw and self.log_source == 'all':
+            return
+        query = self.log_search.text().strip().lower() if hasattr(self, 'log_search') else ''
+        out = []
+        for line in raw.splitlines():
+            low = line.lower()
+            if self.log_level == 'err' and not any(k in low for k in ('error', 'traceback', 'exception', 'failed', 'ошибка', 'errno', 'fatal')):
+                continue
+            if self.log_level == 'warn' and not any(k in low for k in ('warn', 'error', 'traceback', 'exception', 'failed', 'ошибка', 'errno', 'timeout', 'fatal')):
+                continue
+            if query and query not in low:
+                continue
+            out.append(line)
+        self.log.setPlainText('\n'.join(out[-1500:]))
+
+    def copy_log_errors(self):
+        snap = self._diagnostic_snapshot()
+        header = [
+            f'Solbreaker {__version__} | OS: {platform.system()} {platform.release()} ({platform.machine()})',
+            ' | '.join(f'{k}={v[0]}' for k, v in snap.items()),
+            '---',
+        ]
+        raw = self._raw_log_text()
+        err_lines = [
+            line for line in raw.splitlines()
+            if any(k in line.lower() for k in ('error', 'traceback', 'exception', 'failed', 'ошибка', 'errno', 'warn', 'timeout', 'fatal'))
+        ][-80:]
+        if not err_lines:
+            err_lines = raw.splitlines()[-40:]
+        QApplication.clipboard().setText('\n'.join(header + err_lines))
+        self.manager.notice = tr('Сводка и ошибки скопированы в буфер обмена.')
+        self.poll()
+
+    def open_logs_folder(self):
+        state_dir = Path(self.manager.settings.state).expanduser()
+        target = state_dir if state_dir.is_dir() else PROJECT
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def export_bugreport(self):
+        documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        name = datetime.now().strftime('solbreaker-bugreport-%Y%m%d-%H%M%S.zip')
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr('Сохранить баг-репорт'), str(Path(documents)/name), 'ZIP (*.zip)')
+        if not path:
+            return
+        if not path.lower().endswith('.zip'):
+            path += '.zip'
+        snap = self._diagnostic_snapshot()
+        diag = [
+            f'Solbreaker: {__version__}',
+            f'OS: {platform.platform()}',
+            f'Python: {sys.version.split()[0]}',
+            *(f'{k}: {v[0]}' for k, v in snap.items()),
+            f'Client path: {self.manager.settings.client}',
+            f'State path: {self.manager.settings.state}',
+        ]
+        try:
+            with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr('diagnostics.txt', '\n'.join(diag) + '\n')
+                if self.log_entries:
+                    zf.writestr('launcher-session.log', '\n'.join(self.log_entries[-1000:]) + '\n')
+                state_dir = Path(self.manager.settings.state).expanduser()
+                for rel, candidate in (
+                    ('server.log', state_dir/'server.log'),
+                    ('launcher-client.log', PROJECT/'private'/'launcher-client.log'),
+                    ('launcher-update.log', PROJECT/'runtime'/'launcher-update.log'),
+                ):
+                    if candidate.is_file():
+                        zf.writestr(rel, log_tail(candidate, lines=800))
+                for rel, manifest_path in (
+                    ('client-manifest.json', Path(self.manager.settings.client).expanduser()/'manifest.json'),
+                    ('server-manifest.json', state_dir/'manifest.json'),
+                ):
+                    doc = document(manifest_path)
+                    if doc:
+                        safe = {k: v for k, v in doc.items() if not any(s in k.lower() for s in ('token', 'secret', 'password', 'key'))}
+                        zf.writestr(rel, json.dumps(safe, indent=2, ensure_ascii=False))
+        except OSError as error:
+            self.error(error)
+            return
+        self.manager.notice = tr('Баг-репорт сохранён: {path}').format(path=Path(path).name)
+        self.poll()
 
     def browse(self, key, kind):
         current = self.fields[key].text()
@@ -1500,6 +2178,13 @@ class Window(QMainWindow):
                 self.error(error)
             self.poll()
 
+    def toggle_local_server(self):
+        owned = self.manager.server is not None and self.manager.server.running
+        if owned:
+            self.stop_server()
+        else:
+            self.execute('server')
+
     def stop_server(self):
         self.manager.stop_server()
         self.poll()
@@ -1641,6 +2326,18 @@ class Window(QMainWindow):
             return
         if not self.save():
             return
+        self.update_phase = 'check'
+        self.update_button.setEnabled(False)
+        self.update_channel.setEnabled(False)
+        executor = ThreadPoolExecutor(max_workers=1)
+        self.update_task = executor.submit(
+            updates.check_release, __version__, self.update_kind,
+            channel=self.update_channel.currentData())
+        executor.shutdown(wait=False)
+        self.show_update_progress('Ищем обновление…', None, None, None)
+        self.poll()
+
+    def _begin_update_install(self):
         client = self.manager.client
         if ((client is not None and client.poll() is None)
                 or self.manager.server_status() in ('Сервер работает', 'Сервер запускается',
@@ -1648,6 +2345,7 @@ class Window(QMainWindow):
                                                     'Не удалось проверить состояние сервера')):
             self.error(tr('Закрой игру и останови локальный сервер перед обновлением.'))
             return
+        self.update_phase = 'install'
         self.stack.setEnabled(False)
         self.update_button.setEnabled(False)
         self.update_channel.setEnabled(False)
@@ -1658,7 +2356,7 @@ class Window(QMainWindow):
                                             channel=self.update_channel.currentData(),
                                             progress=self.report_update_progress)
         executor.shutdown(wait=False)
-        self.show_update_progress('Ищем обновление…', None, None, None)
+        self.show_update_progress('Скачиваем обновление…', None, None, None)
         self.poll()
 
     def report_update_progress(self, message, completed=None, total=None, speed=None):
@@ -1683,6 +2381,7 @@ class Window(QMainWindow):
 
     def finish_update(self):
         task = self.update_task
+        phase = getattr(self, 'update_phase', 'install')
         self.update_task = None
         self.update_detail = ''
         self.progress.setRange(0, 0)
@@ -1699,14 +2398,36 @@ class Window(QMainWindow):
             return
         if release is None:
             self.manager.notice = 'Установлена последняя доступная версия.'
-        elif self.close():
+            return
+        if phase == 'check':
+            if hasattr(self, 'version_check_badge'):
+                self.version_check_badge.setText('↑')
+                self.version_check_badge.setStyleSheet(
+                    'background: #2d2346; color: #e2d8ff; border: 1px solid #c4b5fd;'
+                    'border-radius: 8px; font-size: 9px; font-weight: 700;')
+            size_mb = release.size / (1 << 20)
+            prompt = tr('Доступна версия {new} (установлена {cur}, {size:.1f} МиБ). Скачать и установить обновление?').format(
+                new=release.version, cur=__version__, size=size_mb)
+            if QMessageBox.question(self, tr('Доступно обновление'), prompt,
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                self._begin_update_install()
+            else:
+                self.manager.notice = tr('Обновление отложено.')
+            return
+        if self.close():
             QApplication.instance().exit(updates.RESTART)
 
     def poll(self):
         job = self.manager.job
         lines = self.manager.drain()
         if lines:
-            self.log.appendPlainText('\n'.join(lines))
+            self.log_entries.extend(lines)
+            if len(self.log_entries) > 2500:
+                self.log_entries = self.log_entries[-2500:]
+            if self.log_source == 'all' and self.log_level == 'all' and not (hasattr(self, 'log_search') and self.log_search.text().strip()):
+                self.log.appendPlainText('\n'.join(lines))
+            elif self.log_source == 'all':
+                self.apply_log_filter()
         if (job is not None and job.action == 'benchmark' and job is not self.manager.job
                 and job.returncode != 130):
             self.open_benchmark_report(automatic=True)
@@ -1767,6 +2488,13 @@ class Window(QMainWindow):
         self.readiness_title.setText(tr(title))
         self.play_button.setText(tr(action))
         self.launch_help.setText(tr(help_text))
+        if hasattr(self, 'banner'):
+            self.banner.set_ready(ready)
+        if hasattr(self, 'dock_dot'):
+            dot_color = '#34d399' if ready else '#fbbf24'
+            self.dock_dot.setStyleSheet(f'background: {dot_color}; border-radius: 5px;')
+        if self.stack.currentIndex() == 3:
+            self.refresh_diagnostics()
         wizard_open = self.wizard is not None and self.wizard.isVisible()
         self.language_picker.setEnabled(not self.manager.busy and not wizard_open and self.update_task is None)
         self.play_button.setEnabled(not self.manager.busy)
@@ -1791,6 +2519,22 @@ class Window(QMainWindow):
         self.benchmark_button.setEnabled(not self.manager.busy and states[0])
         self.start_button.setEnabled(not owned and not self.manager.busy and status in ('Сервер остановлен', 'Ошибка запуска сервера'))
         self.stop_button.setEnabled(owned)
+        if hasattr(self, 'quick_server_button'):
+            self.quick_server_button.setVisible(local and states[2])
+            if owned:
+                self.quick_server_button.setText(tr('● Сервер: Вкл'))
+                self.quick_server_button.setEnabled(not self.manager.busy)
+                self.quick_server_button.setStyleSheet(
+                    'border-color: #34d399; color: #6ee7b7; font-weight: 600; padding: 0 14px;')
+            elif status == 'Сервер запущен отдельно':
+                self.quick_server_button.setText(tr('● Сервер (внеш.)'))
+                self.quick_server_button.setEnabled(False)
+                self.quick_server_button.setStyleSheet('padding: 0 14px;')
+            else:
+                self.quick_server_button.setText(tr('○ Сервер: Выкл'))
+                self.quick_server_button.setEnabled(
+                    not self.manager.busy and status in ('Сервер остановлен', 'Ошибка запуска сервера'))
+                self.quick_server_button.setStyleSheet('padding: 0 14px;')
         self.share_lan_button.setEnabled(not self.manager.busy and
                                         status in ('Сервер остановлен', 'Ошибка запуска сервера'))
 

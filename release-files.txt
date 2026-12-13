@@ -313,6 +313,7 @@ solbreaker/assets/fish-icon.packed.webp
 solbreaker/assets/icon-source.json
 solbreaker/assets/launcher-cover-source.json
 solbreaker/assets/launcher-cover.png
+solbreaker/assets/launcher-hero.png
 solbreaker/assets/megaphone-icon.packed.webp
 solbreaker/assets/plunger-icon.packed.webp
 solbreaker/assets/proving-ground-structures.webp

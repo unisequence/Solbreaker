@@ -3198,7 +3198,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         """Fire only when the server collision query actually sees the target."""
         controller = ai or self.training_bots.get(bot.entity_id)
         equipped = self.sense_equipment and self.sense_equipment.equipped(bot)
-        barrel = bot.autocannon
+        barrel = getattr(bot, 'autocannon', None)
         if (controller is None or self.finished_at or not self.started
                 or not bot.alive or target is None or not target.alive or mad_games.concealed(target, bot.team)
                 or self.world is None or not equipped and (
