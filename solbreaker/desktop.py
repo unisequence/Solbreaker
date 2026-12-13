@@ -1613,6 +1613,7 @@ class Window(QMainWindow):
         utils_row.setSpacing(8)
         utils_row.addWidget(button(tr('Открыть мастер установки'), self.start_wizard))
         utils_row.addWidget(button(tr('Восстановить текстуры T49 П'), self.restore_t49_textures))
+        utils_row.addWidget(button(tr('Очистить кеш WoT'), self.clear_wot_cache))
         if sys.platform == 'win32':
             utils_row.addWidget(button(tr('Создать ярлык на рабочем столе'), self.create_windows_shortcut))
         utils_row.addStretch()
@@ -2034,6 +2035,45 @@ class Window(QMainWindow):
             self.error(error)
         else:
             self.manager.notice = 'Текстуры T49 П восстановлены.'
+        self.poll()
+
+    def clear_wot_cache(self):
+        from .wot_pc.required import clear_package_cache, package_cache_size
+
+        if self.manager.busy:
+            return
+        client = self.fields['client'].text().strip()
+        if not client or not (Path(client).expanduser()/'manifest.json').is_file():
+            self.error('Сначала подготовь клиент Solbreaker.')
+            return
+        try:
+            size = package_cache_size(client)
+        except (ValueError, OSError) as error:
+            self.error(error)
+            return
+        if size <= 0:
+            self.manager.notice = tr('Кеш пакетов WoT уже пуст.')
+            self.poll()
+            return
+        size_text = (f'{size / (1024 ** 3):.2f} {tr("ГиБ")}'
+                     if size >= 1024 ** 3
+                     else f'{size / (1024 ** 2):.1f} {tr("МиБ")}')
+        reply = QMessageBox.question(
+            self,
+            tr('Очистить кеш WoT'),
+            tr('Удалить кеш пакетов World of Tanks ({size})? '
+               'Если позже появятся новые танки из WoT, пакеты придётся скачать заново.').format(size=size_text),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            clear_package_cache(client)
+        except (ValueError, OSError) as error:
+            self.error(error)
+        else:
+            self.manager.notice = tr('Кеш пакетов WoT очищен ({size}).').format(size=size_text)
         self.poll()
 
     def sync_fields(self):

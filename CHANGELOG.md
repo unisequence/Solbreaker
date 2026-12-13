@@ -16,8 +16,9 @@
   selection, disabled intrusive battle hints, and allowed asymmetric 30-tank rooms to
   start.
 - Redesigned the desktop launcher with a compact navigation rail, server toggle,
-  expanded diagnostics and replay viewer, styled dropdown/spinbox controls, and
-  offline ZIP update installation with confirmation prompts.
+  expanded diagnostics and replay viewer, styled dropdown/spinbox controls, a WoT
+  package cache cleanup button, and offline ZIP update installation with confirmation
+  prompts.
 - Fixed Steam QR sign-in for World of Tanks depot downloads, atomic launcher update
   staging, safe cleanup of launcher-owned temporary Blitz depots, and Battle Settings
   return navigation after saving (`localReturnLevels = 1`).
@@ -39,8 +40,8 @@
 - Доработаны навигация и бой ботов, из рандомайзера 15×15 убраны маленькие карты,
   отключены навязчивые боевые подсказки, разрешён старт несимметричных комнат до 30 танков.
 - Обновлён интерфейс лаунчера: компактная боковая панель, управление сервером,
-  расширенные логи и реплеи, переработанные выпадающие списки, а также установка
-  обновлений из локального ZIP-архива с подтверждением.
+  расширенные логи и реплеи, переработанные выпадающие списки, кнопка очистки кеша
+  пакетов WoT, а также установка обновлений из локального ZIP-архива с подтверждением.
 - Исправлены вход по QR в Steam для загрузки файлов WoT, атомарное применение
   обновлений лаунчера, очистка временных депо Blitz и возврат из экрана настроек боя
   после сохранения.

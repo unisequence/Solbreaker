@@ -1,6 +1,7 @@
 """Install and check the client assets required by the WoT PC vehicle roster."""
 from functools import lru_cache
 from pathlib import Path
+import shutil
 from xml.etree import ElementTree
 
 from lz4.block import LZ4BlockError
@@ -110,3 +111,44 @@ def install_required(lab, *, packages=None, run_download=None, report=print, can
                 raise ValueError(f'В пакетах WoT отсутствуют танки ветки {key}.')
         if not assets_ready(lab):
             raise ValueError('Установка танков World of Tanks не завершена. Повтори попытку.')
+
+
+def _validated_package_cache(lab):
+    lab = Path(lab).expanduser().resolve(strict=True)
+    runtime = lab / 'runtime'
+    cache = runtime / 'wot-pc-cache'
+    if runtime.is_symlink() or cache.is_symlink():
+        raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+    if cache.exists() and cache.resolve() != cache:
+        raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+    return lab, cache
+
+
+def package_cache_size(lab):
+    """Return total size in bytes of the downloaded WoT PC package cache."""
+    _, cache = _validated_package_cache(lab)
+    if not cache.exists():
+        return 0
+    total = 0
+    for path in cache.rglob('*'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            total += path.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def clear_package_cache(lab):
+    """Remove <lab>/runtime/wot-pc-cache safely and return freed bytes."""
+    lab, cache = _validated_package_cache(lab)
+    with client_configuration_access(lab):
+        require_executable_idle(lab / 'client' / 'wotblitz.exe')
+        if not cache.exists():
+            return 0
+        if cache.is_symlink() or cache.resolve() != cache:
+            raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+        freed = package_cache_size(lab)
+        shutil.rmtree(cache)
+        return freed

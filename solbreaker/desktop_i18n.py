@@ -506,6 +506,12 @@ ENGLISH = {
     'ошибка': 'error',
     'Кнопка «Играть» сама запускает свой сервер. Сервер, запущенный из этого окна, остановится при его закрытии.': 'The Play button starts your own server automatically. A server started from this window stops when you close it.',
     'Для смены названия останови сервер, сохрани имя и запусти снова. Игроки увидят его после переподключения.': 'Stop the server, save the name and start it again to rename it. Players will see the new name after reconnecting.',
+    'Очистить кеш WoT': 'Clear WoT cache',
+    'Кеш пакетов WoT уже пуст.': 'WoT package cache is already empty.',
+    'ГиБ': 'GiB',
+    'МиБ': 'MiB',
+    'Удалить кеш пакетов World of Tanks ({size})? Если позже появятся новые танки из WoT, пакеты придётся скачать заново.': 'Delete the World of Tanks package cache ({size})? If new WoT vehicles are added later, the packages will need to be downloaded again.',
+    'Кеш пакетов WoT очищен ({size}).': 'WoT package cache cleared ({size}).',
 }
 
 COPY_PROGRESS = re.compile(r'Копируем ресурсы игры — (\d+) из (\d+) МиБ')

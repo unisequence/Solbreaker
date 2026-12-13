@@ -366,6 +366,31 @@ class CzechLightTankTests(unittest.TestCase):
                                  build_bnk_chunks([(b'DIDX', didx), (b'DATA', sample * 3)]))
             self.assertEqual(_fast_gun_wems(packages), {'light': [sample], 'medium': [sample]})
 
+    def test_clear_package_cache_removes_cache_and_rejects_symlinks(self):
+        from solbreaker.wot_pc.required import clear_package_cache, package_cache_size
+
+        with tempfile.TemporaryDirectory() as temporary:
+            lab = Path(temporary) / 'lab'
+            cache = lab / 'runtime' / 'wot-pc-cache' / 'ru' / 'res' / 'packages'
+            cache.mkdir(parents=True)
+            (lab / 'client').mkdir(parents=True)
+            payload = cache / 'vehicles_level_10.pkg'
+            payload.write_bytes(b'x' * 4096)
+
+            self.assertEqual(package_cache_size(lab), 4096)
+            self.assertEqual(clear_package_cache(lab), 4096)
+            self.assertFalse((lab / 'runtime' / 'wot-pc-cache').exists())
+            self.assertEqual(package_cache_size(lab), 0)
+            self.assertEqual(clear_package_cache(lab), 0)
+
+            outside = Path(temporary) / 'outside'
+            outside.mkdir()
+            (outside / 'keep.bin').write_bytes(b'1234')
+            (lab / 'runtime' / 'wot-pc-cache').symlink_to(outside)
+            with self.assertRaises(ValueError):
+                clear_package_cache(lab)
+            self.assertTrue((outside / 'keep.bin').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
