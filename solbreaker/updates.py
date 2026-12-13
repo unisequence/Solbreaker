@@ -279,6 +279,31 @@ def prepare(root, current, kind, *, channel=None, progress=None):
     return release
 
 
+def prepare_from_archive(root, current, kind, archive_path, *, progress=None):
+    """Stage a locally downloaded Solbreaker release archive without network access."""
+    archive = Path(archive_path).expanduser()
+    if not archive.is_file():
+        raise FileNotFoundError(f'Archive not found: {archive}')
+    size = archive.stat().st_size
+    if not 0 < size <= MAX_DOWNLOAD:
+        raise ValueError('Archive size is outside the supported release range')
+    stage = root/STAGING
+    if os.path.lexists(stage):
+        raise FileExistsError(f'Update already staged: {stage}')
+    from .resource_copy import activate_no_replace
+    with TemporaryDirectory(prefix='.sb-update-', dir=root) as temporary:
+        incoming = Path(temporary)
+        payload = incoming/'payload'
+        files = unpack(archive, payload, kind, progress=progress)
+        with (payload/'pyproject.toml').open('rb') as stream:
+            version = tomllib.load(stream)['project']['version']
+        if kind == 'source':
+            build_native(root, payload, files, progress=progress)
+        shutil.copyfile(__file__, incoming/'apply.py')
+        activate_no_replace(incoming, stage)
+    return Release(str(version), str(archive), size, '')
+
+
 def linux_artifacts(root):
     paths = {path for path in root.glob('solbreaker/native/*/*.so')
              if path.name in {f'tfs_{path.parent.name}.so', f'libtfs_{path.parent.name}.so',

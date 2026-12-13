@@ -496,6 +496,16 @@ ENGLISH = {
     '● Сервер: Вкл': '● Server: On',
     '● Сервер (внеш.)': '● Server (ext.)',
     'Запустить или остановить локальный сервер': 'Start or stop the local server',
+    'Установить из файла…': 'Install from file…',
+    'Выбрать архив обновления Solbreaker': 'Choose Solbreaker update archive',
+    'Архив обновления (*.zip)': 'Update archive (*.zip)',
+    'Офлайн-обновление': 'Offline update',
+    'Установить обновление из файла «{name}»? Личные данные и настройки сохранятся.': 'Install update from "{name}"? Personal data and settings will be preserved.',
+    ' МиБ · ': ' MiB · ',
+    ' КиБ': ' KiB',
+    'ошибка': 'error',
+    'Кнопка «Играть» сама запускает свой сервер. Сервер, запущенный из этого окна, остановится при его закрытии.': 'The Play button starts your own server automatically. A server started from this window stops when you close it.',
+    'Для смены названия останови сервер, сохрани имя и запусти снова. Игроки увидят его после переподключения.': 'Stop the server, save the name and start it again to rename it. Players will see the new name after reconnecting.',
 }
 
 COPY_PROGRESS = re.compile(r'Копируем ресурсы игры — (\d+) из (\d+) МиБ')

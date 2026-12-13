@@ -216,3 +216,28 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse((self.root/updates.CHECKOUT_RELEASE).exists())
         self.assertFalse((self.stage/'transaction').exists())
         self.assertEqual((self.root/'pyproject.toml').read_bytes(), b'old')
+
+    def test_prepare_from_archive_stages_offline_bundle(self):
+        archive = self.root/'Solbreaker-0.6.0-rc.7-source.zip'
+        files = {
+            'launch-gui.sh': b'#!/bin/sh\n',
+            'pyproject.toml': b'[project]\nversion = "0.6.0rc7"\n',
+            'solbreaker/__init__.py': b'__version__ = "0.6.0rc7"\n',
+        }
+        zip_package(archive, files)
+        release = updates.prepare_from_archive(self.root, '0.6.0rc6', 'source', archive)
+        self.assertEqual(release.version, '0.6.0rc7')
+        self.assertTrue((self.stage/'apply.py').is_file())
+        self.assertEqual((self.stage/'payload/pyproject.toml').read_bytes(), files['pyproject.toml'])
+
+    def test_prepare_from_archive_rejects_mismatched_platform_bundle(self):
+        archive = self.root/'Solbreaker-0.6.0-rc.7-source.zip'
+        files = {
+            'launch-gui.sh': b'#!/bin/sh\n',
+            'pyproject.toml': b'[project]\nversion = "0.6.0rc7"\n',
+            'solbreaker/__init__.py': b'__version__ = "0.6.0rc7"\n',
+        }
+        zip_package(archive, files)
+        with self.assertRaisesRegex(ValueError, 'Incomplete update package'):
+            updates.prepare_from_archive(self.root, '0.6.0rc6', 'windows-x64', archive)
+        self.assertFalse(self.stage.exists())

@@ -1501,6 +1501,8 @@ class Window(QMainWindow):
             check_btn = button(tr('Проверить обновления'), self.start_update)
             check_btn.setObjectName('updateAction')
             ui_row.addWidget(check_btn)
+            self.offline_update_button = button(tr('Установить из файла…'), self.start_offline_update)
+            ui_row.addWidget(self.offline_update_button)
         ui_layout.addLayout(ui_row)
         column.addWidget(ui_card)
 
@@ -2328,6 +2330,8 @@ class Window(QMainWindow):
             return
         self.update_phase = 'check'
         self.update_button.setEnabled(False)
+        if hasattr(self, 'offline_update_button'):
+            self.offline_update_button.setEnabled(False)
         self.update_channel.setEnabled(False)
         executor = ThreadPoolExecutor(max_workers=1)
         self.update_task = executor.submit(
@@ -2335,6 +2339,47 @@ class Window(QMainWindow):
             channel=self.update_channel.currentData())
         executor.shutdown(wait=False)
         self.show_update_progress('Ищем обновление…', None, None, None)
+        self.poll()
+
+    def start_offline_update(self):
+        if not self.update_kind or self.update_task is not None:
+            return
+        if self.manager.busy or self.wizard is not None:
+            self.error(tr('Дождись завершения текущей операции.'))
+            return
+        downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation) or str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr('Выбрать архив обновления Solbreaker'), downloads, tr('Архив обновления (*.zip)'))
+        if not path:
+            return
+        client = self.manager.client
+        if ((client is not None and client.poll() is None)
+                or self.manager.server_status() in ('Сервер работает', 'Сервер запускается',
+                                                    'Сервер запущен отдельно',
+                                                    'Не удалось проверить состояние сервера')):
+            self.error(tr('Закрой игру и останови локальный сервер перед обновлением.'))
+            return
+        prompt = tr('Установить обновление из файла «{name}»? Личные данные и настройки сохранятся.').format(
+            name=Path(path).name)
+        if QMessageBox.question(self, tr('Офлайн-обновление'), prompt,
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if not self.save():
+            return
+        self.update_phase = 'install'
+        self.stack.setEnabled(False)
+        self.update_button.setEnabled(False)
+        if hasattr(self, 'offline_update_button'):
+            self.offline_update_button.setEnabled(False)
+        self.update_channel.setEnabled(False)
+        self.theme_picker.setEnabled(False)
+        self.language_picker.setEnabled(False)
+        executor = ThreadPoolExecutor(max_workers=1)
+        self.update_task = executor.submit(
+            updates.prepare_from_archive, PROJECT, __version__, self.update_kind, path,
+            progress=self.report_update_progress)
+        executor.shutdown(wait=False)
+        self.show_update_progress('Распаковываем и проверяем файлы…', None, None, None)
         self.poll()
 
     def _begin_update_install(self):
@@ -2348,6 +2393,8 @@ class Window(QMainWindow):
         self.update_phase = 'install'
         self.stack.setEnabled(False)
         self.update_button.setEnabled(False)
+        if hasattr(self, 'offline_update_button'):
+            self.offline_update_button.setEnabled(False)
         self.update_channel.setEnabled(False)
         self.theme_picker.setEnabled(False)
         self.language_picker.setEnabled(False)
@@ -2387,6 +2434,8 @@ class Window(QMainWindow):
         self.progress.setRange(0, 0)
         self.stack.setEnabled(True)
         self.update_button.setEnabled(True)
+        if hasattr(self, 'offline_update_button'):
+            self.offline_update_button.setEnabled(True)
         self.update_channel.setEnabled(True)
         self.theme_picker.setEnabled(True)
         self.language_picker.setEnabled(True)
