@@ -150,12 +150,24 @@ QPushButton#versionBadge:disabled { color: #a39aaa; background: #f1eef5; border-
 QLabel#updateTitle { font-size: 13px; font-weight: 600; }
 QLabel#benchmarkMetrics { color: #776d85; font-size: 12px; }
 QLabel#updateVersion { font-size: 12px; color: #776d85; }
-QComboBox#updateChannel { padding: 7px 9px; }
+QComboBox#updateChannel { padding: 8px 30px 8px 11px; }
 QPushButton#updateAction { background: #e5dcee; color: #54396f; border-color: #d5cce2;
     padding: 8px 12px; font-weight: 600; }
 QPushButton#updateAction:hover { background: #f0ebf7; border-color: #b29cc9; }
 QPushButton#updateAction:disabled { color: #a39aaa; background: #f1eef5; border-color: #e7e1ee; }
 QLineEdit, QSpinBox, QComboBox { background: #ffffff; border: 1px solid #d5cce2; border-radius: 8px; padding: 8px 10px; selection-background-color: #dac8ee; }
+QComboBox { padding: 8px 32px 8px 12px; }
+QComboBox:hover { background: #f0ebf7; border-color: #b29cc9; }
+QComboBox:on { border-color: #9675b4; }
+QComboBox:disabled { color: #a39aaa; background: #f1eef5; border-color: #e7e1ee; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 28px; border: 0; background: transparent; }
+QComboBox QAbstractItemView {
+    background: #ffffff; border: 1px solid #b29cc9; border-radius: 10px; padding: 4px; outline: 0;
+    selection-background-color: #e5dcee; selection-color: #54396f;
+}
+QComboBox QAbstractItemView::item { padding: 7px 10px; border-radius: 6px; min-height: 22px; }
+QComboBox QAbstractItemView::item:hover { background: #f0ebf7; }
+QSpinBox::up-button, QSpinBox::down-button { width: 0px; height: 0px; border: 0; }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: #9675b4; }
 QRadioButton { background: transparent; padding: 6px 0; spacing: 8px; }
 QRadioButton::indicator { width: 15px; height: 15px; border: 1px solid #b6a4c9; border-radius: 8px; background: #ffffff; }
@@ -204,10 +216,12 @@ DARK_PALETTE = {'#f8f7fb': '#0b0a10',
 
 
 def theme_style(name):
+    arrow = (ASSETS / ('chevron-down-light.svg' if name == 'light' else 'chevron-down-dark.svg')).as_posix()
+    chevron_css = f'\nQComboBox::down-arrow {{ image: url("{arrow}"); width: 12px; height: 12px; }}'
     if name == 'light':
-        return STYLE
+        return STYLE + chevron_css
     style = re.sub(r'#[0-9a-fA-F]{6}', lambda match: DARK_PALETTE.get(match[0], match[0]), STYLE)
-    return style + '\nQPushButton#primary { color: #1b1524; }\nQPushButton#primary:disabled { color: #a497b2; }'
+    return style + chevron_css + '\nQPushButton#primary { color: #1b1524; }\nQPushButton#primary:disabled { color: #a497b2; }'
 
 
 def label(text, role=None):

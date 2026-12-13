@@ -308,6 +308,8 @@ solbreaker/assets/benchmark-report.html
 solbreaker/assets/big-boss-supplier-hud.packed.webp
 solbreaker/assets/big-boss-supply.packed.webp
 solbreaker/assets/build-11.21.0.1235_7376187-files.json.gz
+solbreaker/assets/chevron-down-dark.svg
+solbreaker/assets/chevron-down-light.svg
 solbreaker/assets/clapper-icon.packed.webp
 solbreaker/assets/fish-icon.packed.webp
 solbreaker/assets/icon-source.json
