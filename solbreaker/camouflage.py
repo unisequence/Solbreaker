@@ -10,7 +10,9 @@ from .loadouts import vehicle_key
 from .storage import AccountStore, account_access
 
 SEASONS = ('winter', 'summer', 'desert')
+ATTACHMENT_SLOT = 3
 ALL_MAPS_SLOT = 4
+CUSTOMIZATION_KIND = 'customization'
 _ALL_SEASONS = frozenset(SEASONS)
 
 _VEHICLE_FIELDS = {'name', 'tags', 'minLevel', 'maxLevel'}
@@ -55,15 +57,16 @@ def _paint_catalog(game):
     paints = []
     for paint in root.find('camouflages'):
         seasons = frozenset(paint.findtext('kind', '').split())
+        is_attachment = seasons == {CUSTOMIZATION_KIND}
         if (paint.findtext('script', '').strip() != 'Camouflage'
-                or not seasons or not seasons <= _ALL_SEASONS):
+                or not seasons or not (is_attachment or seasons <= _ALL_SEASONS)):
             continue
         restrictions = paint.findall('vehicleFilter/*')
         if any(not _known_filter(block) for block in restrictions):
             continue
         includes = tuple(block for block in restrictions if block.tag == 'include')
         shop_hidden = paint.findtext('notInShop', '').strip()
-        if shop_hidden != 'false':
+        if shop_hidden != 'false' and not is_attachment:
             # Event skins can be owned even when absent from the shop. Only
             # grant hidden legendary paints with an explicit tank restriction.
             if (shop_hidden != 'true' or paint.findtext('group', '').strip() != 'legendary'
@@ -82,9 +85,12 @@ def unlocked_paints(game):
 
 
 def compatible_paints(game, type_cd, *, slot=None):
-    if slot is not None and slot not in CAMOUFLAGE_SLOTS:
+    if slot is not None and slot != ATTACHMENT_SLOT and slot not in CAMOUFLAGE_SLOTS:
         raise ValueError('Unsupported camouflage slot')
-    required = _ALL_SEASONS if slot is None else {SEASONS[slot]}
+    if slot == ATTACHMENT_SLOT:
+        required = {CUSTOMIZATION_KIND}
+    else:
+        required = _ALL_SEASONS if slot is None else {SEASONS[slot]}
     nation, name = vehicle_key(game, type_cd)
     vehicles = game / 'Data/XML/item_defs/vehicles'
     tank = ET.fromstring(read(vehicles / nation / 'list.xml.dvpl')).find(name)

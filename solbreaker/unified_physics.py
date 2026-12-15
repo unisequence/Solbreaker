@@ -546,6 +546,7 @@ class UnifiedPhysics:
                 )
 
         cmd_list = []
+        track_yaw_rates = {}
         all_active = set(requests.keys()) | piloted_set
         for entity in sorted(all_active):
             if entity in world.suspended_entities:
@@ -559,6 +560,7 @@ class UnifiedPhysics:
                 flags |= CMD_HAS_DRIVE
                 yaw_rate_cmd = float(yaw_delta / dt)
                 track_yaw_rate = float(yaw_rate_cmd if tr_rate is None else tr_rate)
+                track_yaw_rates[entity] = track_yaw_rate
                 if pvel is not None:
                     vx_cmd, vz_cmd = float(pvel[0]), float(pvel[1])
                 elif disp is not None:
@@ -651,11 +653,11 @@ class UnifiedPhysics:
             step_outcomes[eid] = (pose, moved)
 
         if events:
-            self._apply_events(world, events)
+            self._apply_events(world, events, track_yaw_rates=track_yaw_rates)
 
         return step_outcomes
 
-    def _apply_events(self, world, events: dict):
+    def _apply_events(self, world, events: dict, *, track_yaw_rates=None):
         from .collision import GroundMotion, Pose
 
         for item in events.get('destroyed', ()):
@@ -713,17 +715,21 @@ class UnifiedPhysics:
 
         # Tank-on-tank rams & post-impact ground momentum
         ground_impacts = []
+        tr_rates = track_yaw_rates or {}
         for r in events.get('rams', ()):
             ea, eb = int(r['entity_a']), int(r['entity_b'])
             va = (float(r['velocity_a'][0]), float(r['velocity_a'][1]))
             vb = (float(r['velocity_b'][0]), float(r['velocity_b'][1]))
-            wa = float(r['yaw_rate_a'])
-            wb = float(r['yaw_rate_b'])
             if r.get('ram'):
                 va = (va[0] * world.RAM_TRACK_SPEED_RETENTION, va[1] * world.RAM_TRACK_SPEED_RETENTION)
                 vb = (vb[0] * world.RAM_TRACK_SPEED_RETENTION, vb[1] * world.RAM_TRACK_SPEED_RETENTION)
-                wa *= world.RAM_TRACK_YAW_RETENTION
-                wb *= world.RAM_TRACK_YAW_RETENTION
+                # Keep only the residual yaw impulse beyond the player's own track turn rate
+                # so close-quarters turning against another hull never forms a feedback loop.
+                wa = max(-2.0, min(2.0, (float(r['yaw_rate_a']) - tr_rates.get(ea, 0.0)) * world.RAM_TRACK_YAW_RETENTION))
+                wb = max(-2.0, min(2.0, (float(r['yaw_rate_b']) - tr_rates.get(eb, 0.0)) * world.RAM_TRACK_YAW_RETENTION))
+            else:
+                wa = 0.0
+                wb = 0.0
             for eid, v_xz, w_y in ((ea, va, wa), (eb, vb, wb)):
                 if world.motion[eid].grounded:
                     active = math.hypot(*v_xz) > 0.03 or abs(w_y) > 0.01

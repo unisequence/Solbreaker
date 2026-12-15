@@ -81,14 +81,14 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
             'serialized': {v['id']: bytes.fromhex(v['descriptor']) for v in vehicles},
             'shells': {v['id']: v['shells'] for v in vehicles},
             'settings': {v['id']: v['ammo_settings'] for v in vehicles if 'ammo_settings' in v},
-            'camos': {v['id']: [*v.get('camouflage_slots', [v.get('camouflage', 0)] * 3), 0, 0, 0]
-                      for v in vehicles if 'camouflage_slots' in v or 'camouflage' in v},
+            'camos': {v['id']: [*v.get('camouflage_slots', [v.get('camouflage', 0)] * 3), v.get('attachment', 0), 0, 0]
+                      for v in vehicles if 'camouflage_slots' in v or 'camouflage' in v or 'attachment' in v},
             # Native layout keys are typed compact turret/gun descriptors;
             # signed shell CDs retain the per-shell currency choice, even at0.
             'shellsLayout': {v['id']: {
                 (entry['turret_cd'], entry['gun_cd']): list(entry['shells'])
                 for entry in v['ammo_layouts']} for v in vehicles if 'ammo_layouts' in v}}
-        snapshot['stats']['slots'] = max(5, len(vehicles))
+        snapshot['stats']['slots'] = max(5, len(vehicles) + 1)
         snapshot['stats']['freeXP'] = garage['free_xp']
         snapshot['stats']['vehTypeXP'] = {v['type_cd']: v['xp']
             for v in garage.get('type_xp', vehicles)}

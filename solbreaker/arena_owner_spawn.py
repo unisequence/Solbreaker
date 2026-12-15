@@ -101,6 +101,8 @@ class OwnerSpawnManager:
             client.battle_spawned = True
             if not training_return:
                 client.reconnect_replay = False
+                client.reconnect_deadline = None
+                client.reconnect_map_ready = False
             client.battle_hints_at = self.clock() + 4.
             if self.on_spawn is not None:
                 value = self.on_spawn(addr, client, arena_id)

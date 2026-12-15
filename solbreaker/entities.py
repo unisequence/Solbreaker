@@ -136,6 +136,7 @@ class Vehicle:
     capture_points: int = 0
     defense_points: float = 0.
     camouflage: int = 0
+    custom_set: int = 0
     generation: int = 0
 
     def battle_reward(self, won):

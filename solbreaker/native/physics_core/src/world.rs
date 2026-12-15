@@ -282,7 +282,7 @@ impl UnifiedWorld {
 
         let col = ColliderBuilder::new(spec.compound_shape.clone())
             .density(0.0)
-            .friction(0.45)
+            .friction(0.08)
             .friction_combine_rule(CoefficientCombineRule::Average)
             .restitution(0.0)
             .restitution_combine_rule(CoefficientCombineRule::Min)

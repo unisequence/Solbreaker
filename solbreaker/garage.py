@@ -87,8 +87,9 @@ def _dump(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'))
 
 
-# inventory[1]['settings'][invID] flag of native automatic ammunition resupply.
+# inventory[1]['settings'][invID] flags for native vehicle preferences.
 AMMO_AUTO_RESUPPLY = 4
+SINGLE_CAMO_MODE = 0x40
 
 
 def _counts(shells):
@@ -374,6 +375,12 @@ class GarageStore:
                 PRIMARY KEY(account_id,inventory_id,slot),
                 FOREIGN KEY(account_id,inventory_id) REFERENCES garage_vehicles(account_id,inventory_id)
                     ON DELETE CASCADE)''',
+            '''CREATE TABLE IF NOT EXISTS garage_attachments (
+                account_id INTEGER NOT NULL, inventory_id INTEGER NOT NULL,
+                attachment INTEGER NOT NULL,
+                PRIMARY KEY(account_id,inventory_id),
+                FOREIGN KEY(account_id,inventory_id) REFERENCES garage_vehicles(account_id,inventory_id)
+                    ON DELETE CASCADE)''',
             # Native ammunition preferences. A row also marks the inventory as using the paid
             # exchange: `free` tracks trusted grants for configuration-conservation
             # checks only. All owned shells retain their native cash resale value.
@@ -455,6 +462,8 @@ class GarageStore:
                 'SELECT inventory_id,slot,camouflage FROM garage_camouflage_slots WHERE account_id=?',
                 (account_id,)):
             paint_slots.setdefault(inventory_id, {})[slot] = compact_id
+        attachments = dict(self.db.execute(
+            'SELECT inventory_id,attachment FROM garage_attachments WHERE account_id=?', (account_id,)))
         for v in vehicles:
             if v['id'] in loadouts:
                 v['loadout'] = loadouts[v['id']]
@@ -469,6 +478,8 @@ class GarageStore:
                 slots = [overrides.get(slot, baseline) for slot in CAMOUFLAGE_SLOTS]
                 v['camouflage_slots'] = slots
                 v['camouflage'] = slots[1]
+            if v['id'] in attachments:
+                v['attachment'] = attachments[v['id']]
         type_xp = {v['type_cd']: v['xp'] for v in vehicles}
         for r in self.db.execute('SELECT type_cd,xp FROM garage_type_xp WHERE account_id=?', (account_id,)):
             if r['type_cd'] in type_xp:
@@ -515,6 +526,63 @@ class GarageStore:
             ctx.changed = True
 
         self._run(account_id, None, {}, action)
+
+    def set_attachment(self, account_id, inventory_id, attachment):
+        _int(attachment, 'attachment')
+
+        def action(ctx):
+            self._vehicle(ctx, inventory_id)
+            vehicle_key = (account_id, inventory_id)
+            current = self.db.execute(
+                'SELECT attachment FROM garage_attachments WHERE account_id=? AND inventory_id=?',
+                vehicle_key).fetchone()
+            if (current[0] if current is not None else 0) == attachment:
+                return
+            self.db.execute(
+                'INSERT INTO garage_attachments VALUES (?,?,?) '
+                'ON CONFLICT(account_id,inventory_id) DO UPDATE SET attachment=excluded.attachment',
+                (*vehicle_key, attachment))
+            ctx.changed = True
+
+        self._run(account_id, None, {}, action)
+
+    def set_single_camouflage(self, account_id, inventory_id, enabled, *, slot=None):
+        """Toggle native 'one camo for all maps' bit (0x40) and sync seasonal slots when enabled."""
+        _int(inventory_id, 'inventory_id', low=1)
+        if type(enabled) is not bool:
+            raise ValueError('enabled must be a bool')
+        if slot is not None and (type(slot) is not int or slot not in CAMOUFLAGE_SLOTS):
+            slot = 1
+
+        def action(ctx):
+            self._require(ctx)
+            vehicle = self._vehicle(ctx, inventory_id)
+            prefs, created = self._enter_prefs(ctx.account_id, inventory_id, json.loads(vehicle['shells']))
+            flags = prefs['settings'] | SINGLE_CAMO_MODE if enabled else prefs['settings'] & ~SINGLE_CAMO_MODE
+            if flags != prefs['settings'] or created:
+                self._save_prefs(ctx.account_id, inventory_id, dict(prefs, settings=flags))
+                ctx.changed = True
+            if enabled:
+                vehicle_key = (ctx.account_id, inventory_id)
+                baseline = self.db.execute(
+                    'SELECT camouflage FROM garage_camouflage WHERE account_id=? AND inventory_id=?',
+                    vehicle_key).fetchone()
+                default = baseline[0] if baseline is not None else 0
+                overrides = dict(self.db.execute(
+                    'SELECT slot,camouflage FROM garage_camouflage_slots WHERE account_id=? AND inventory_id=?',
+                    vehicle_key))
+                chosen = overrides.get(1 if slot is None else slot, default)
+                if not all(overrides.get(season, default) == chosen for season in CAMOUFLAGE_SLOTS):
+                    self.db.execute(
+                        'INSERT INTO garage_camouflage VALUES (?,?,?) '
+                        'ON CONFLICT(account_id,inventory_id) DO UPDATE SET camouflage=excluded.camouflage',
+                        (*vehicle_key, chosen))
+                    self.db.execute(
+                        'DELETE FROM garage_camouflage_slots WHERE account_id=? AND inventory_id=?',
+                        vehicle_key)
+                    ctx.changed = True
+
+        return self._run(account_id, None, {}, action)
 
     # -- transaction machinery -----------------------------------------
     def _run(self, account_id, operation_id, request, action):

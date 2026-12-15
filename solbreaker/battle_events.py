@@ -194,7 +194,8 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
         entity = client_actor
         participants = w.participant_ids((v.entity_id, v.account_id) for v in arena.vehicles.values())
         info = w.vehicle_info(entity, w.battle_nickname(arena, actor), w.viewer_team(arena, player, actor.team),
-                              participants[actor.entity_id], actor.descriptor)
+                              participants[actor.entity_id], actor.descriptor,
+                              camouflage=actor.camouflage, custom_set=getattr(actor, 'custom_set', 0))
         if d['first']:
             result += w.arena_update(2, w.pb_blob(2, w.pb_blob(1, info)))
             alias = tuple(arena.vehicles).index(actor.entity_id)
@@ -221,7 +222,9 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
             # Native equipment input consults the arena's player record.
             result += w.arena_update(11, w.pb_blob(10, w.pb_blob(1, info)))
             result += w.arena_update(20, w.pb_blob(6, w.pb_int(1, entity)))
-            result += w.state_modifiers_message(entity, w._visible_modifiers(arena, player, actor))
+            respawn_mods = tuple(m for m in w._visible_modifiers(arena, player, actor)
+                                 if m not in (big_boss.BOSS_AURA_MODIFIER, big_boss.SUPPLY_AURA_MODIFIER))
+            result += w.state_modifiers_message(entity, respawn_mods)
             result += w.hit_marks_message(entity, tuple(getattr(actor, 'hit_marks', ())))
             if getattr(arena, 'sense_abilities', None) is not None:
                 result += w.vehicle_client_effects_message(arena, entity, w._sense_effects(arena, actor.entity_id))
@@ -336,7 +339,8 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
     elif kind in ('training_reentry', 'sense_join') and not own:
         entity = event.actor
         info = w.vehicle_info(entity, w.battle_nickname(arena, actor), w.viewer_team(arena, player, actor.team),
-                              actor.account_id, actor.descriptor, camouflage=actor.camouflage)
+                              actor.account_id, actor.descriptor,
+                              camouflage=actor.camouflage, custom_set=getattr(actor, 'custom_set', 0))
         replaced = kind == 'training_reentry' or d.get('replaced')
         if replaced:
             result += variable16(12, struct.pack('<I', entity))

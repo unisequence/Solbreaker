@@ -158,6 +158,19 @@ def patch_tanks_panel(document):
     if len(repeats) != 1 or 'localBotsMode' in repeats[0].get('args', {}):
         raise ValueError('Unsupported local bot carousel repeat')
     repeats[0]['args']['localBotsMode'] = 'localBotsMode'
+    # Disable the native Buy Slots button: the in-game shop is disabled in local
+    # mode, and clicking it crashes the client on a missing shop bundle.
+    for node in _walk(root):
+        if node.get('name') == 'BuySlotsButtonHolder':
+            comp = node.get('components', {})
+            child = comp.get('UIChildComponent0')
+            if isinstance(child, dict) and 'condition' in child:
+                child['condition'] = 'false'
+            if isinstance(node.get('bindings'), list):
+                node['bindings'] = [
+                    [b[0], 'false'] if isinstance(b, list) and len(b) >= 2 and b[0] == 'visible' else b
+                    for b in node['bindings']
+                ]
 
 
 def patch_owned_cell(document):

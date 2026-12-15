@@ -53,12 +53,14 @@ def arena_update(opcode, message):
     return b"\x13" + variable16(59 + 48, bytes([opcode]) + packed_blob(message))
 
 
-def vehicle_info(entity_id, name, team, account_id, descriptor, *, alive=True, camouflage=0, observer_mode=0):
+def vehicle_info(entity_id, name, team, account_id, descriptor, *, alive=True, camouflage=0,
+                 observer_mode=0, custom_set=0):
     return (pb_int(1, entity_id) + pb_blob(2, descriptor)
             + pb_blob(3, name.encode()) + pb_int(4, team)
             + pb_int(5, int(alive)) + pb_int(6, 1) + pb_int(7, account_id)
             + (pb_int(13, camouflage) if camouflage else b'')
             + (pb_int(14, observer_mode) if observer_mode else b'')
+            + (pb_int(16, custom_set) if custom_set else b'')
             + varint((18 << 3) | 5) + struct.pack("<f", 1.0))
 
 
@@ -821,6 +823,7 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
                                                           or getattr(arena, 'uprising', None) is not None)
                                                          and v.entity_id in arena.respawn_at)),
                                          camouflage=v.camouflage,
+                                         custom_set=getattr(v, 'custom_set', 0),
                                          observer_mode=(arena.players[v.account_id].observer_mode
                                                         if v.account_id in arena.players else 0)))
                     for _,v in present)
@@ -1285,8 +1288,11 @@ def autocannon_hud_message(indicator):
 
 
 def magazine_hud_message(vehicle, clip):
-    # Older DLLs consume this envelope and ignore values outside the heat mask.
+    # Only Czech autocannon magazines use the custom HUD; regular clip and
+    # autoreloader tanks keep the client's native Shells indicator.
     weapon = getattr(vehicle.definition, 'weapon', None)
+    if not (getattr(vehicle, 'autocannon', None) or getattr(weapon, 'heat_per_round', 0.) > 0.):
+        return b''
     capacity = getattr(weapon, 'clip', 1)
     if not 0 <= clip <= capacity <= 255:
         return b''

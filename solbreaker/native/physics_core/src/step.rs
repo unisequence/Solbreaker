@@ -375,8 +375,9 @@ impl UnifiedWorld {
                     track_linear_impulse = dv_applied * spec_mass;
 
                     let omega_up = omega.dot(&up);
+                    let drive_yaw_cap = (cmd.track_yaw_rate.abs() * 1.35 + 0.55).clamp(1.5, 3.0);
                     let target_yaw_rate = if has_drive {
-                        cmd.yaw_rate_cmd
+                        cmd.yaw_rate_cmd.clamp(-drive_yaw_cap, drive_yaw_cap)
                     } else {
                         omega_up * (-10.0 * h).exp()
                     };
@@ -762,11 +763,11 @@ impl UnifiedWorld {
                     }
                 }
 
-                // Cap grounded yaw spin rate so close-quarters tank-to-tank contact resolution
-                // cannot whip a hull around at unrealistic speed when turning in place.
+                // Cap grounded yaw spin rate from track_yaw_rate (not runaway yaw_rate_cmd)
+                // so close-quarters tank-to-tank contact resolution cannot whip a hull around.
                 if grounded {
-                    let req_yaw = cmd_map.get(&eid).map_or(0.0, |c| c.yaw_rate_cmd);
-                    let yaw_cap = (req_yaw.abs() * 1.35 + 0.55).max(2.1);
+                    let track_yaw = cmd_map.get(&eid).map_or(0.0, |c| c.track_yaw_rate);
+                    let yaw_cap = (track_yaw.abs() * 1.35 + 0.55).clamp(1.5, 3.0);
                     let rb_mut = &mut self.rigid_body_set[rb_handle];
                     let w = *rb_mut.angvel();
                     if w.y.abs() > yaw_cap {

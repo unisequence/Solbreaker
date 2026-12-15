@@ -73,16 +73,21 @@ PROVING_GROUND_MAP_NAME = '#maps:solbreaker_proving_ground:06_rudniki_rd/solbrea
 SENSE_LOBBY_MAP_NAME = '#maps:solbreaker_sense_lobby:06_rudniki_rd/solbreaker_sense_lobby.sc2'
 LOCAL_MAP_STRING_PREFIXES = ("#maps:user_map:", "#maps:solbreaker_proving_ground:",
                              "#maps:solbreaker_sense_lobby:")
+CAMO_SHOP = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflagesShop.yaml.dvpl"
+CAMO_PRICE_FOOTER = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflagesPriceFooter.yaml.dvpl"
+CAMO_ITEM = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflageItem.yaml.dvpl"
+CAMO_UI_RESOURCES = (CAMO_SHOP, CAMO_PRICE_FOOTER, CAMO_ITEM)
 UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTORY_PANEL, INVENTORY_ACTIONS,
                 HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL, INVENTORY,
                 SIDEBAR, COMMUNITY_LIST, ACCOUNT_OPTIONS, KEYBOARD_OPTIONS, GAME_TYPES, GAME_TYPE_CARD,
                 AVATAR_RATING, CALIBRATION_POPUP, NOTIFICATION_7X7, *SETTINGS_CASE_RESOURCES,
+                *CAMO_UI_RESOURCES,
                 LOGIN_ENTRY, SERVER_SELECTION, SERVER_MAP_ELEMENT, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                 client_battle_settings.FORM, client_battle_settings.ROOM,
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 56
+SANDBOX_BINDINGS_VERSION = 57
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -421,6 +426,64 @@ def _fallback_locale_patches(source, server_title):
         patches[relative] = dvpl.encode(yaml.dump(
             strings, Dumper=dumper, sort_keys=False, allow_unicode=True, width=1 << 30).encode())
     return patches
+
+
+def _fill_missing_camo_strings(source, document, relative):
+    """Fill missing camouflage/attachment localization keys so raw #vehicle_customization paths never appear."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    camos_xml = source / 'Data/XML/item_defs/vehicles/common/camouflages.xml.dvpl'
+    if not camos_xml.is_file():
+        return
+    camos_yaml_path = source / 'Data/camouflages.yaml.dvpl'
+    yaml_entries = {}
+    if camos_yaml_path.is_file():
+        try:
+            parsed = yaml.load(dvpl.read(camos_yaml_path), Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+            if isinstance(parsed, dict):
+                yaml_entries = parsed
+        except Exception:
+            yaml_entries = {}
+    is_ru = relative == STRINGS_RU
+    default_desc = document.get('#vehicle_customization:Camouflage/Universal/Skin/Descr', '')
+    root = ET.fromstring(dvpl.read(camos_xml))
+    for paint in root.find('camouflages') or ():
+        name_key = (paint.findtext('userString') or '').strip()
+        desc_key = (paint.findtext('description') or '').strip()
+        if name_key and name_key not in document:
+            resolved = None
+            entry = yaml_entries.get(paint.tag)
+            if isinstance(entry, dict):
+                alt = entry.get('userString')
+                if isinstance(alt, str) and alt in document:
+                    resolved = document[alt]
+            if not resolved:
+                # Check icon stem alias (e.g. germany-G14_KpfPz_70R_RocketPlaywar.txt -> RocketPlaywar)
+                icon = (paint.findtext('icon') or '').strip()
+                if icon:
+                    stem = Path(icon).stem.split('_')[-1]
+                    alias_key = f'#vehicle_customization:camouflage/{stem}/Name'
+                    if alias_key in document:
+                        resolved = document[alias_key]
+            if not resolved:
+                # Try localized tank name + skin index from vehicleFilter
+                veh = (paint.findtext('vehicleFilter/include/vehicle/name') or '').strip().split()
+                if len(veh) == 1 and ':' in veh[0]:
+                    nation, tank_tag = veh[0].split(':', 1)
+                    tank_name = (document.get(f'#{nation}_vehicles:{tank_tag}_short')
+                                 or document.get(f'#{nation}_vehicles:{tank_tag}'))
+                    if tank_name:
+                        m = re.match(r'^skin(\d+)_', paint.tag)
+                        label = 'Скин' if is_ru else 'Skin'
+                        suffix = f' ({label} {m.group(1)})' if m else f' ({label})'
+                        resolved = f'{tank_name}{suffix}'
+            if not resolved:
+                cleaned = re.sub(r'^(?:skin\d*|set)_', '', paint.tag).replace('_', ' ').strip()
+                resolved = cleaned.title() if cleaned else paint.tag
+            document[name_key] = resolved
+        if desc_key and desc_key not in document:
+            document[desc_key] = default_desc
 
 
 def _weather_map_strings(document, relative):
@@ -805,6 +868,23 @@ action SolbreakerSettingsSaved(int arg1)
         if not isinstance(document, dict) or document.get('Header') != {'version': 161}:
             raise ValueError('Unsupported recon marker resource: ' + relative)
         client_recon.add_marker_opacity(document, relative)
+    elif relative == CAMO_SHOP:
+        for item in walk_dicts(document):
+            if 'requiredTankRank' in item and isinstance(item['requiredTankRank'], str):
+                item['requiredTankRank'] = '0'
+    elif relative == CAMO_PRICE_FOOTER:
+        for item in walk_dicts(document):
+            if item.get('name') == 'ButtonPositive':
+                params = item.get('components', {}).get('UIDataParamsComponent', {}).get('args')
+                if isinstance(params, dict) and 'enabled' in params:
+                    params['enabled'] = 'true'
+    elif relative == CAMO_ITEM:
+        for item in walk_dicts(document):
+            bindings = item.get('components', {}).get('UIDataLocalBindingsComponent', {}).get('data')
+            if isinstance(bindings, list):
+                for row in bindings:
+                    if isinstance(row, list) and len(row) >= 3 and row[:2] == ['bool', 'needRank']:
+                        row[2] = 'false'
     elif relative == ACCOUNT_OPTIONS:
         # Keep the native account/settings controls; remove only the branding
         # block. Its parent layout reclaims the unused vertical space.
@@ -1105,6 +1185,7 @@ def install_ui_guards(lab):
     for relative in CONSUMABLE_STRINGS:
         document = yaml.load(dvpl.decode(patches[relative]), Loader=_StringsLoader)
         document.update({'Local PoC': name, 'Solbreaker': name})
+        _fill_missing_camo_strings(source_game, document, relative)
         patches[relative] = dvpl.encode(yaml.safe_dump(
             document, sort_keys=False, allow_unicode=True, width=1 << 30).encode())
     patches[SKIP_7X7] = dvpl.encode(b'animation CONFIRM_7X7\n{\n    Event("CLOSE_NOTIFICATION");\n}\n')
@@ -1197,7 +1278,7 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
     if use_external_source:
         patches[INVENTORY_PANEL] = patched_resource(source/'Data'/INVENTORY_PANEL, INVENTORY_PANEL)
         for relative in (GAME_TYPES, HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL,
-                         *SETTINGS_CASE_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
+                         *SETTINGS_CASE_RESOURCES, *CAMO_UI_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                          *SENSE_EFFECT_CATALOGS, COMMUNITY_LIST):
             original = source/'Data'/relative
             if original.is_file():
@@ -1214,6 +1295,7 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
         strings.update(_local_labels(relative))
         _fill_vehicle_names(strings, relative)
         _fill_uprising_provisions(strings, relative)
+        _fill_missing_camo_strings(source, strings, relative)
         _settings_parameter_case(strings)
         _weather_map_strings(strings, relative)
         patches[relative] = dvpl.encode(yaml.safe_dump(strings, sort_keys=False, allow_unicode=True,

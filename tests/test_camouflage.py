@@ -11,7 +11,7 @@ from solbreaker.account import command_response
 from solbreaker.arena import Arena
 from solbreaker.base import BaseEndpoint
 from solbreaker.battle import pb_int, spawn_message_parts
-from solbreaker.camouflage import _paint_catalog, compatible_paints, unlocked_paints
+from solbreaker.camouflage import ATTACHMENT_SLOT, _paint_catalog, compatible_paints, unlocked_paints
 from solbreaker.garage import GarageStore
 from solbreaker.profile import account_snapshot
 from solbreaker.storage import AccountStore
@@ -39,12 +39,17 @@ class CamouflageTests(unittest.TestCase):
         vehicles = b'<root><Carro><level>10</level></Carro><Other><level>10</level></Other></root>'
         glitch = (648 << 8) | 0xf8
         shop = (10 << 8) | 0xf8
+        attach = (12 << 8) | 0xf8
         self.addCleanup(_paint_catalog.cache_clear)
-        with patch('solbreaker.camouflage.read', side_effect=[catalog, vehicles, vehicles]), \
-             patch('solbreaker.camouflage.vehicle_key', side_effect=[('european', 'Carro'), ('european', 'Other')]):
-            self.assertEqual(unlocked_paints(game), [glitch, shop])
+        with patch('solbreaker.camouflage.read', side_effect=[catalog, vehicles, vehicles, vehicles, vehicles]), \
+             patch('solbreaker.camouflage.vehicle_key',
+                   side_effect=[('european', 'Carro'), ('european', 'Other'),
+                                ('european', 'Carro'), ('european', 'Other')]):
+            self.assertEqual(unlocked_paints(game), [attach, glitch, shop])
             self.assertEqual(compatible_paints(game, 1), {'glitch': glitch, 'shop': shop})
             self.assertEqual(compatible_paints(game, 2), {'shop': shop})
+            self.assertEqual(compatible_paints(game, 1, slot=ATTACHMENT_SLOT), {'attachment': attach})
+            self.assertEqual(compatible_paints(game, 2, slot=ATTACHMENT_SLOT), {})
 
     def test_native_request_equips_removes_and_rejects_incompatible_paint(self):
         paint = (60 << 8) | 0xf8

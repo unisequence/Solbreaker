@@ -24,7 +24,7 @@ from .account import account_update, account_sync_response
 from .mercury import packed_blob, read_blob
 from .profile import account_snapshot, game_mode_descriptions
 from .catalog import synchronized_catalog, maps_configuration
-from .camouflage import ALL_MAPS_SLOT, battle_paint, compatible_paints
+from .camouflage import ALL_MAPS_SLOT, ATTACHMENT_SLOT, battle_paint, compatible_paints
 from .garage import CAMOUFLAGE_SLOTS
 from .battle_chat import ACTION_KIND, MARKER_KIND, BattleChat, channels as battle_chat_channels
 from .social_chat import server_configuration
@@ -98,6 +98,8 @@ class ClientSession:
     ammo_operation_serial: int = 0
     ammo_last_request: tuple | None = None
     reconnect_replay: bool = False
+    reconnect_deadline: float | None = None
+    reconnect_map_ready: bool = False
     training_swap_refresh_at: float = 0.
     training_hangar_sync: bool = False
     training_reentry_at: float = 0.
@@ -834,10 +836,14 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             self.flush_arena(arena)
         vehicle.flags = 0
         vehicle.last_input = arena.simulation_time
+        deadline = (client.reconnect_deadline if client.reconnect_deadline is not None
+                    else now + self.RECONNECT_GRACE)
+        if now >= deadline:
+            return False
         self._reconnects()[client.account_id] = ReconnectLease(
-            client.account_id, arena.result_id, now + self.RECONNECT_GRACE)
+            client.account_id, arena.result_id, deadline)
         self.server.event('battle_reconnect_detached', account_id=client.account_id,
-                          arena_id=arena.result_id, grace_seconds=self.RECONNECT_GRACE)
+                          arena_id=arena.result_id, grace_seconds=max(0., deadline - now))
         return True
 
     def _claim_reconnect(self, client, now):
@@ -869,6 +875,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         client.battle_hints_at = 0.
         client.result_sent = False
         client.reconnect_replay = True
+        client.reconnect_deadline = lease.expires_at
+        client.reconnect_map_ready = False
         client.load_grace_until = now + self.ENTITY_LOAD_GRACE
         client.clock_start = arena.epoch
         client.last_sync_tick = -1
@@ -1760,6 +1768,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 from .consumables import resolve_loadout
                 account.update(inventory_id=stored['id'],shells=tuple(stored['shells']),
                                camouflage=battle_paint(stored, spec.map_id),
+                               custom_set=stored.get('attachment', 0),
                                consumables=resolve_loadout(self.server.manifest['game'], definition, stored.get('loadout'),
                                                            **crew))
                 options.update(collision_scene=self.scene_for_vehicle(definition, spec.map_id),
@@ -1854,7 +1863,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 raise BattleRefused('The reserved vehicle configuration changed')
             # Each combat round settles its ammunition before the next arena.
             account.update(inventory_id=stored['id'], shells=tuple(current['shells']),
-                           camouflage=battle_paint(stored, map_id), consumables=member.consumables)
+                           camouflage=battle_paint(stored, map_id),
+                           custom_set=stored.get('attachment', 0), consumables=member.consumables)
         return self.scene_for_vehicle(member.definition, map_id)
 
     async def sense_join_live(self, arena, addr, client, member):
@@ -1994,7 +2004,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 stored = self.progression.selected_inventory(account_id)
                 self.require_vehicle_available(account_id, stored['id'])
                 account.update(inventory_id=stored['id'],shells=tuple(stored['shells']),
-                               camouflage=battle_paint(stored, spec.map_id))
+                               camouflage=battle_paint(stored, spec.map_id),
+                               custom_set=stored.get('attachment', 0))
                 definition = self.progression.battle_definition(stored['descriptor'], stored['shells'])
                 from .loadout_effects import apply_definition
                 crew = self.crew_metadata(definition)
@@ -2249,7 +2260,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             revision, inventory_id, slot, compact_id = struct.unpack_from('<q3i', body, 4)
             if revision != self.progression_catalog['rev']:
                 raise ValueError('Camouflage catalog has changed')
-            if slot != ALL_MAPS_SLOT and slot not in CAMOUFLAGE_SLOTS:
+            if slot != ALL_MAPS_SLOT and slot != ATTACHMENT_SLOT and slot not in CAMOUFLAGE_SLOTS:
                 raise ValueError('Unsupported camouflage slot')
             season = None if slot == ALL_MAPS_SLOT else slot
             self.require_vehicle_available(client.account_id, inventory_id)
@@ -2262,10 +2273,83 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                            slot=season)
                 if compact_id not in paints.values():
                     raise ValueError('This paint is incompatible with the vehicle')
-            self.progression.garage.set_camouflage(client.account_id, inventory_id, compact_id,
-                                                   slot=season)
+            if slot == ATTACHMENT_SLOT:
+                self.progression.garage.set_attachment(client.account_id, inventory_id, compact_id)
+            else:
+                self.progression.garage.set_camouflage(client.account_id, inventory_id, compact_id,
+                                                       slot=season)
             self.server.event('vehicle_camouflage_changed', account_id=client.account_id,
                               inventory_id=inventory_id, slot=slot, camouflage=compact_id)
+            return self.progression_update(client) + command_response(request_id, 0)
+        except (KeyError, ValueError) as exc:
+            self.server.event('vehicle_camouflage_rejected', account_id=client.account_id, reason=str(exc))
+            return command_response(request_id, -1, message=str(exc))
+
+    @staticmethod
+    def _decode_single_camouflage(blob):
+        """Decode AccountCommand.set_single_camouflage (field 5: veh_inv_id=1, is_on=2, slot_index=3)."""
+        def _varint(buf, pos):
+            value = shift = 0
+            while pos < len(buf):
+                b = buf[pos]
+                pos += 1
+                value |= (b & 0x7f) << shift
+                if not (b & 0x80):
+                    return value, pos
+                shift += 7
+                if shift > 63:
+                    break
+            raise ValueError('Truncated protobuf varint')
+
+        def _fields(buf):
+            pos, out = 0, {}
+            while pos < len(buf):
+                tag, pos = _varint(buf, pos)
+                field, wire = tag >> 3, tag & 7
+                if wire == 0:
+                    val, pos = _varint(buf, pos)
+                elif wire == 2:
+                    length, pos = _varint(buf, pos)
+                    if pos + length > len(buf):
+                        raise ValueError('Truncated protobuf length-delimited field')
+                    val, pos = buf[pos:pos + length], pos + length
+                elif wire == 1:
+                    val, pos = buf[pos:pos + 8], pos + 8
+                elif wire == 5:
+                    val, pos = buf[pos:pos + 4], pos + 4
+                else:
+                    raise ValueError('Unsupported protobuf wire type')
+                out[field] = val
+            return out
+
+        outer = _fields(blob)
+        inner_raw = outer.get(5)
+        if not isinstance(inner_raw, (bytes, bytearray)):
+            raise ValueError('Missing set_single_camouflage payload')
+        inner = _fields(inner_raw)
+        inv_id = int(inner.get(1, 0))
+        is_on = bool(inner.get(2, 0))
+        slot_index = int(inner[3]) if 3 in inner else None
+        if inv_id < 1:
+            raise ValueError('Invalid vehicle inventory id')
+        return inv_id, is_on, slot_index
+
+    def vehicle_single_camouflage(self, client, kind, body, request_id):
+        """Native cmd11351 toggles 'one camo for all maps' (settings bit 0x40)."""
+        try:
+            if client.phase != 'account' or not client.account_created or client.arena_id:
+                raise ValueError('Wait for your hangar before changing camouflage mode')
+            if kind != 144:
+                raise ValueError('Unsupported single-camouflage command envelope')
+            blob, end = read_blob(body, 4)
+            if end != len(body):
+                raise ValueError('Trailing single-camouflage command bytes')
+            inventory_id, is_on, slot_index = self._decode_single_camouflage(blob)
+            self.require_vehicle_available(client.account_id, inventory_id)
+            self.progression.garage.set_single_camouflage(
+                client.account_id, inventory_id, is_on, slot=slot_index)
+            self.server.event('vehicle_single_camouflage_changed', account_id=client.account_id,
+                              inventory_id=inventory_id, enabled=is_on, slot=slot_index)
             return self.progression_update(client) + command_response(request_id, 0)
         except (KeyError, ValueError) as exc:
             self.server.event('vehicle_camouflage_rejected', account_id=client.account_id, reason=str(exc))
@@ -2282,9 +2366,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             if shop_revision != self.progression_catalog['rev'] or flags != 0x11:
                 raise ValueError('Unsupported shop revision or vehicle purchase options')
             research = self.progression.resolve_type(target)
-            state = self.progression.prepare(client.account_id)
-            if len(state['vehicles']) >= 5 and not any(v['type_cd']==target for v in state['vehicles']):
-                raise ValueError('No vacant garage slot; buying slots is not supported')
+            self.progression.prepare(client.account_id)
             self.progression.buy(client.account_id,research.key)
             self.server.event('vehicle_purchased',account_id=client.account_id,type_cd=target)
             return self.progression_update(client)+command_response(request_id,0)
@@ -2690,6 +2772,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         client.training_hangar_sync = False
         client.report_scan_at = time.monotonic()+1
         self.send(addr, client, b"\x13" + response)
+        if client.reconnect_replay and client.reconnect_map_ready and client.phase == 'account':
+            client.reconnect_map_ready = False
+            client.phase = 'battle_pending'
+            self.send(addr, client, b'\x04\0')
 
     async def _prepare_account_sync(self, addr, client):
         try:
@@ -2757,10 +2843,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 sessions = getattr(self, 'sense_sessions', None)
                 now = time.monotonic()
                 resumed = sessions is not None and sessions.resume_account(client, now)
-                if resumed or self._claim_reconnect(client, now):
-                    # Rebuild Account services first, then replace it with the
-                    # retained battle Avatar after full profile synchronization.
-                    self.send(addr, client, b"\x04\0")
+                if not resumed:
+                    self._claim_reconnect(client, now)
             else:
                 self.server.event("base_element", kind=kind, size=len(body), request=request,
                                   account_id=client.account_id)
@@ -2820,6 +2904,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                 for batch in reconnect_batches(arena, player):
                                     self.send(addr, client, batch)
                                 client.reconnect_replay = False
+                                client.reconnect_deadline = None
+                                client.reconnect_map_ready = False
                                 self.training_reentry_ready(client, arena)
                         else:
                             command = decode_input(client.account_id, kind, body, time.monotonic())
@@ -2910,6 +2996,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             response = self.vehicle_loadout(client,kind,body,request_id,command_id)
                         elif command_id == 112 and self.progression is not None:
                             response = self.vehicle_camouflage(client, kind, body, request_id)
+                        elif command_id == 11351 and self.progression is not None:
+                            response = self.vehicle_single_camouflage(client, kind, body, request_id)
                         elif command_id == 201 and self.progression is not None:
                             response = self.vehicle_research(client,kind,body,request_id)
                         elif command_id == 301 and self.progression is not None:
@@ -2980,10 +3068,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                 and client.account_revision is not None
                                 and (sessions := getattr(self, 'sense_sessions', None))):
                             sessions.account_ready(client)
-                        if (command_id == 11210 and client.reconnect_replay
-                                and client.phase == 'account' and client.account_revision is not None):
-                            client.phase = 'battle_pending'
-                            self.send(addr, client, b'\x04\0')
+                        if command_id == 11210 and client.reconnect_replay and client.phase == 'account':
+                            if client.account_revision is not None:
+                                client.reconnect_map_ready = False
+                                client.phase = 'battle_pending'
+                                self.send(addr, client, b'\x04\0')
+                            else:
+                                client.reconnect_map_ready = True
                 if kind == 9 and client.phase == "battle_pending":
                     arena = self.arenas.get(client.arena_id)
                     if getattr(arena, 'owner_backed', False):
