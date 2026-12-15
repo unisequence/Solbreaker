@@ -7,12 +7,14 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 import tomllib
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
@@ -58,7 +60,18 @@ def package_kind(root):
 
 
 def request(url):
-    return urlopen(Request(url, headers={'User-Agent': 'Solbreaker-Updater'}), timeout=20)
+    req = Request(url, headers={'User-Agent': 'Solbreaker-Updater'})
+    try:
+        return urlopen(req, timeout=20)
+    except URLError as exc:
+        if not isinstance(getattr(exc, 'reason', None), ssl.SSLError):
+            raise
+        try:
+            import certifi
+        except ImportError:
+            raise exc from None
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        return urlopen(req, timeout=20, context=ctx)
 
 
 def default_channel(current):

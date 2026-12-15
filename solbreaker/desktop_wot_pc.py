@@ -130,7 +130,9 @@ class RequiredAssetsDialog(QDialog):
             self.qr_rows = []
             self.qr.hide()
             self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
-        elif self.qr_rows is not None and QR_ROW.fullmatch(line):
+        elif QR_ROW.fullmatch(line) and (self.qr_rows is not None or self.qr.isVisible()):
+            if self.qr_rows is None:
+                self.qr_rows = []
             rows = self.qr_rows
             if rows and len(line) != len(rows[0]):
                 rows.clear()

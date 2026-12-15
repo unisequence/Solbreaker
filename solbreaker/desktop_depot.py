@@ -28,7 +28,7 @@ def qr_image(rows):
         for x in range(size):
             if row[2*x] == '█':
                 image.setPixel(x, y, 0xff000000)
-    return image.scaled(size*max(1, 240//size), size*max(1, 240//size), Qt.KeepAspectRatio, Qt.FastTransformation)
+    return image.scaled(size*max(1, 280//size), size*max(1, 280//size), Qt.KeepAspectRatio, Qt.FastTransformation)
 
 
 class Verification(QThread):

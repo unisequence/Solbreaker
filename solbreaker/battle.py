@@ -666,6 +666,9 @@ def initial_messages(arena, player):
         mode = (pb_int(4, future_respawns(uprising.STARTING_LIVES)) + pb_blob(5, name) + pb_blob(7, name)
                 + pb_blob(8, name) + pb_int(12, arena.base_capture is not None))
         result += arena_update(18, pb_blob(17, mode))
+    own = arena.vehicles.get(player.vehicle_id)
+    if own is not None:
+        result += magazine_hud_message(own, own.clip)
     return result
 
 
