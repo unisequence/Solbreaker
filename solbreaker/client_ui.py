@@ -87,7 +87,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 57
+SANDBOX_BINDINGS_VERSION = 58
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -448,12 +448,21 @@ def _fill_missing_camo_strings(source, document, relative):
     is_ru = relative == STRINGS_RU
     default_desc = document.get('#vehicle_customization:Camouflage/Universal/Skin/Descr', '')
     root = ET.fromstring(dvpl.read(camos_xml))
-    for paint in root.find('camouflages') or ():
+    for paint in root.iterfind('camouflages/*'):
         name_key = (paint.findtext('userString') or '').strip()
         desc_key = (paint.findtext('description') or '').strip()
+        # Version 57 used the first compatible tank (Spark) as this
+        # multi-vehicle attachment's name and supplied a skin description.
+        if paint.tag == 'set_flashlights':
+            if name_key and document.get(name_key) in (None, '', 'Spark (Скин)', 'Spark (Skin)'):
+                document[name_key] = 'Проблесковый маячок' if is_ru else 'Flashing Beacon'
+            if desc_key and document.get(desc_key) in (None, '', default_desc):
+                document[desc_key] = ('Красно-синий маячок на башне танка.' if is_ru
+                                      else 'A red and blue beacon mounted on the turret.')
+            continue
+        entry = yaml_entries.get(paint.tag)
         if name_key and name_key not in document:
             resolved = None
-            entry = yaml_entries.get(paint.tag)
             if isinstance(entry, dict):
                 alt = entry.get('userString')
                 if isinstance(alt, str) and alt in document:
@@ -482,6 +491,13 @@ def _fill_missing_camo_strings(source, document, relative):
                 cleaned = re.sub(r'^(?:skin\d*|set)_', '', paint.tag).replace('_', ' ').strip()
                 resolved = cleaned.title() if cleaned else paint.tag
             document[name_key] = resolved
+        # The description interpolates a separate battle name from
+        # camouflages.yaml, even when the XML title is already localized.
+        if isinstance(entry, dict) and document.get(name_key):
+            for field in ('userString', 'shortUserString'):
+                key = entry.get(field)
+                if isinstance(key, str) and key.startswith('#') and not document.get(key):
+                    document[key] = document[name_key]
         if desc_key and desc_key not in document:
             document[desc_key] = default_desc
 

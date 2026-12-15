@@ -98,6 +98,7 @@ class TrainingTank:
     consumables: tuple
     scene_settings: dict
     camouflage: int = 0
+    custom_set: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,7 +409,7 @@ class GameArenaHandler:
                 return 'The selected tank resources could not be loaded'
         try:
             arena.reenter_training(account, scene, tank.shells, tank.consumables,
-                                   camouflage=tank.camouflage)
+                                   camouflage=tank.camouflage, custom_set=tank.custom_set)
         except TrainingSpawnUnavailable as exc:
             if scene is not current:
                 scene.close()

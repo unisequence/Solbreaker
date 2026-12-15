@@ -51,6 +51,11 @@ class AutocannonTests(unittest.TestCase):
         self.assertIn(magazine, event_messages(self.arena, self.arena.players[1], events))
         self.assertNotIn(magazine, event_messages(self.arena, self.arena.players[2], events))
 
+    def test_regular_magazine_keeps_native_shells_indicator(self):
+        regular = SimpleNamespace(definition=SimpleNamespace(weapon=SimpleNamespace(clip=4, heat_per_round=0.)))
+        self.assertEqual(magazine_hud_message(regular, 4), b'')
+        self.assertTrue(magazine_hud_message(self.vehicle, 24))
+
     def test_overheat_locks_and_cools_with_trigger_held(self):
         cold = self.vehicle.autocannon.dispersion
         self.arena.sandbox_control(1, self.control(True))

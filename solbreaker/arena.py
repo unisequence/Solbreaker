@@ -2479,7 +2479,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.emit('health', source.entity_id, target.entity_id, health=target.health, healed=healed)
         return max(0, healed)
 
-    def _restore_vehicle(self, entity, pose, *, replacement=None):
+    def _restore_vehicle(self, entity, pose, *, replacement=None, custom_set=0):
         previous = self.vehicles[entity]
         descriptor, shells, specs, camouflage = replacement if replacement is not None else (
             previous.descriptor, previous.loadout_shells,
@@ -2488,6 +2488,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         restored = Vehicle(entity, previous.account_id, previous.nickname, previous.team,
                            descriptor, pose, loadout_ammo=previous.loadout_ammo,
                            loadout_shells=shells, camouflage=camouflage,
+                           custom_set=previous.custom_set if replacement is None else custom_set,
                            generation=previous.generation + 1,
                            consumables=tuple(self._new_consumable(previous, spec) if spec else None
                                              for spec in specs))
@@ -2589,7 +2590,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if (timeline := getattr(self, 'time_stop', None)) is not None and timeline.cancel(account_id):
             self.motion_frame = None
 
-    def reenter_training(self, account_id, scene, shells, consumables, *, camouflage=0):
+    def reenter_training(self, account_id, scene, shells, consumables, *, camouflage=0, custom_set=0):
         previous = self.vehicle_for(account_id)
         entity = previous.entity_id
         if self.time_stop is not None and self.time_stop.entity == entity:
@@ -2630,7 +2631,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if pose is None:
             raise TrainingSpawnUnavailable('All team spawn points are occupied')
         self._lose_target(entity)
-        vehicle = self._restore_vehicle(entity, pose,
+        vehicle = self._restore_vehicle(entity, pose, custom_set=custom_set,
                                         replacement=(scene.definition.descriptor, shells, consumables, camouflage))
         if previous.alive and (not self.unlimited_lives or self.big_boss and self.big_boss.tickets):
             fraction = previous.health / previous.max_health

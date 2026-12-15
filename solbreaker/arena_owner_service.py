@@ -496,12 +496,12 @@ class ArenaOwnerService:
         self._training_request(addr, client, arena)
 
     def training_swap(self, addr, client, arena, lease, inventory_id, definition, shells, consumables,
-                      *, camouflage=0):
+                      *, camouflage=0, custom_set=0):
         scene = self.endpoint.owner_vehicle_scene(definition)
         settings = {name: getattr(scene, name, None) for name in (
             'internal_geometry', 'engine_spec', 'ammo_rack_spec', 'fuel_tank_spec',
             'fire_policy', 'fire_min_damage', 'crew_specs', 'crew_bindings')}
-        tank = TrainingTank(inventory_id, definition, shells, consumables, settings, camouflage)
+        tank = TrainingTank(inventory_id, definition, shells, consumables, settings, camouflage, custom_set)
         self._training_request(addr, client, arena, lease, tank)
 
     def _training_request(self, addr, client, arena, lease=None, tank=None):
@@ -556,6 +556,7 @@ class ArenaOwnerService:
                 vehicle.definition, vehicle.descriptor = tank.definition, tank.definition.descriptor
                 vehicle.loadout_shells = tank.shells
                 vehicle.camouflage = tank.camouflage
+                vehicle.custom_set = tank.custom_set
                 arena.training_swappers.add(account)
                 if self.endpoint._reconnects().get(account) is not lease:
                     return  # Lease expiry already queued the authoritative departure.

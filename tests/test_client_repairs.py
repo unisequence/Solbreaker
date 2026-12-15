@@ -34,6 +34,31 @@ class ClientRepairs(unittest.TestCase):
         ])
         self.assertEqual(yaml.safe_load(dvpl.read(source)), template)
 
+    def test_camo_upgrade_repairs_battle_aliases_and_beacon_without_overwriting_names(self):
+        from solbreaker.client_ui import _fill_missing_camo_strings, STRINGS_RU, STRINGS_EN
+
+        data = self.game/'Data'
+        xml = data/'XML/item_defs/vehicles/common/camouflages.xml.dvpl'
+        xml.parent.mkdir(parents=True)
+        xml.write_bytes(dvpl.encode(b"""<root><camouflages>
+            <skin2_is_4><userString>title</userString></skin2_is_4>
+            <set_flashlights><userString>beacon</userString><description>desc</description></set_flashlights>
+        </camouflages></root>"""))
+        aliases = {'skin2_is_4': {'userString': '#full', 'shortUserString': '#short'}}
+        (data/'camouflages.yaml.dvpl').write_bytes(dvpl.encode(yaml.safe_dump(aliases).encode()))
+        for locale, old, expected in ((STRINGS_RU, 'Spark (Скин)', 'Проблесковый маячок'),
+                                      (STRINGS_EN, 'Spark (Skin)', 'Flashing Beacon')):
+            strings = {'title': 'IS-4', '#full': 'Original', 'beacon': old, 'desc': 'skin',
+                       '#vehicle_customization:Camouflage/Universal/Skin/Descr': 'skin'}
+            _fill_missing_camo_strings(self.game, strings, locale)
+            self.assertEqual(strings['#short'], 'IS-4')
+            self.assertEqual(strings['#full'], 'Original')
+            self.assertEqual(strings['beacon'], expected)
+            self.assertNotEqual(strings['desc'], 'skin')
+            strings['beacon'] = 'Custom'
+            _fill_missing_camo_strings(self.game, strings, locale)
+            self.assertEqual(strings['beacon'], 'Custom')
+
     def test_chat_filter_is_disabled_only_in_the_prepared_client(self):
         from solbreaker.client_ui import install_chat_filter
 

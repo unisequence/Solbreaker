@@ -2,6 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from .garage import SINGLE_CAMO_MODE
 from .training_config import BATTLE_MODES, PROVING_GROUND_MODE, SENSE_QUEUE
 from .vehicles import stock_m2, stock_ammo
 
@@ -30,6 +31,14 @@ def game_mode_descriptions(training_return, rules=None):
 @lru_cache(maxsize=2)
 def vehicle_descriptor(game):
     return stock_m2(Path(game))
+
+
+def _camouflage_slots(vehicle):
+    # The hangar reads slot 4 in single-camo mode, while battle maps still
+    # select the matching seasonal paint. Slot 3 is always the attachment.
+    seasons = vehicle.get('camouflage_slots', [vehicle.get('camouflage', 0)] * 3)
+    shared = seasons[1] if vehicle.get('ammo_settings', 0) & SINGLE_CAMO_MODE else 0
+    return [*seasons, vehicle.get('attachment', 0), shared, 0]
 
 
 def account_snapshot(previous_revision, game, progress, inventory=None, *, garage=None,
@@ -81,7 +90,7 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
             'serialized': {v['id']: bytes.fromhex(v['descriptor']) for v in vehicles},
             'shells': {v['id']: v['shells'] for v in vehicles},
             'settings': {v['id']: v['ammo_settings'] for v in vehicles if 'ammo_settings' in v},
-            'camos': {v['id']: [*v.get('camouflage_slots', [v.get('camouflage', 0)] * 3), v.get('attachment', 0), 0, 0]
+            'camos': {v['id']: _camouflage_slots(v)
                       for v in vehicles if 'camouflage_slots' in v or 'camouflage' in v or 'attachment' in v},
             # Native layout keys are typed compact turret/gun descriptors;
             # signed shell CDs retain the per-shell currency choice, even at0.

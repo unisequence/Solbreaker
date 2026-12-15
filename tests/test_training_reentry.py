@@ -32,6 +32,18 @@ class TrainingReentryTests(TestCase):
                                      training_tank_available=Mock(return_value=True))
         self.endpoint.arenas = SimpleNamespace(get=lambda _: self.arena, remove_if_empty=Mock())
 
+    def test_repeated_loss_during_reconnect_preserves_initial_deadline(self):
+        self.arena.epoch = self.arena.simulation_time = 1.
+        self.arena.vehicle_for = Mock(return_value=SimpleNamespace())
+        self.assertTrue(self.endpoint._reserve_reconnect(self.client, self.arena, 10.))
+        deadline = 10. + self.endpoint.RECONNECT_GRACE
+        returning = ClientSession(b'', 11, account_id=3)
+        self.assertTrue(self.endpoint._claim_reconnect(returning, 15.))
+        self.assertEqual(returning.reconnect_deadline, deadline)
+        self.assertTrue(self.endpoint._reserve_reconnect(returning, self.arena, 20.))
+        self.assertEqual(self.endpoint.reconnects[3].expires_at, deadline)
+        self.assertFalse(self.endpoint._reserve_reconnect(returning, self.arena, deadline))
+
     def test_exit_reserves_live_seat_and_expiry_releases_it(self):
         with patch('solbreaker.base.time.monotonic', return_value=10.):
             self.endpoint.training_hangar(1, self.client, self.arena)

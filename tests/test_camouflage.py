@@ -121,3 +121,55 @@ class CamouflageTests(unittest.TestCase):
         for player in arena.players.values():
             roster = spawn_message_parts(arena, player)[0]
             self.assertEqual(roster.count(pb_int(13, paint)), 1)
+
+    def test_attachment_survives_respawn_and_is_replaced_on_tank_change(self):
+        attachment = (12 << 8) | 0xf8
+        accounts = [dict(id=1, nickname='Driver', custom_set=attachment), dict(id=2, nickname='Observer')]
+        arena = Arena(accounts, b'first', SimpleNamespace(height=lambda x, z: 0.), now=1., solo=False)
+        self.addCleanup(arena.close)
+        tank = arena.vehicle_for(1)
+        arena.world = Mock()
+        arena.world.assets.destructibles = {}
+        with patch.object(arena, '_configure_battle_vehicle'):
+            restored = arena._restore_vehicle(tank.entity_id, tank.pose)
+            self.assertEqual(restored.custom_set, attachment)
+            roster = spawn_message_parts(arena, arena.players[2])[0]
+            self.assertIn(pb_int(16, attachment), roster)
+            swapped = arena._restore_vehicle(tank.entity_id, tank.pose, replacement=(b'second', None, (), 0))
+            self.assertEqual(swapped.custom_set, 0)
+
+    def test_native_single_camo_syncs_seasons_without_touching_attachment_or_ammo(self):
+        with TemporaryDirectory() as directory:
+            store = AccountStore(Path(directory))
+            try:
+                with store.db:
+                    descriptor = (b'\x01\x01' + bytes(13)).hex()
+                    store.db.execute('UPDATE accounts SET inventory=? WHERE id=1', (
+                        json.dumps(dict(descriptor=descriptor, shells=[10, 4])),))
+                garage = GarageStore(store)
+                garage.ensure(1)
+                garage.set_camouflage(1, 1, 166136)
+                garage.set_camouflage(1, 1, 168440, slot=1)
+                garage.set_attachment(1, 1, 266232)
+                endpoint = BaseEndpoint.__new__(BaseEndpoint)
+                endpoint.server = SimpleNamespace(event=Mock())
+                endpoint.progression = SimpleNamespace(garage=garage)
+                endpoint.require_vehicle_available = Mock()
+                endpoint.progression_update = Mock(return_value=b'update')
+                client = SimpleNamespace(phase='account', account_created=True, arena_id=None, account_id=1)
+                # Native 11.21 cmd11351 with the fixture's inventory id.
+                for enabled, request in (
+                        (True, bytes.fromhex('f4 00 57 2c 08 2a 06 08 01 10 01 18 01')),
+                        (False, bytes.fromhex('f4 00 57 2c 06 2a 04 08 01 18 04'))):
+                    response = endpoint.vehicle_single_camouflage(client, 143, request, 244)
+                    self.assertEqual(response, b'update' + command_response(244, 0))
+                    vehicle = garage.snapshot(1)['vehicles'][0]
+                    self.assertEqual(vehicle['ammo_settings'], 0x44 if enabled else 4)
+                    self.assertEqual(vehicle['camouflage_slots'], [168440] * 3)
+                    self.assertEqual(vehicle['attachment'], 266232)
+                    with patch('solbreaker.loadouts.native_inventory', return_value=({}, {})):
+                        profile = account_snapshot(None, Path(directory), store.get(1).progress, garage=garage.snapshot(1))
+                    slots = profile['inventory'][1]['camos'][1]
+                    self.assertEqual(slots, [168440] * 3 + [266232, 168440 if enabled else 0, 0])
+            finally:
+                store.close()

@@ -2327,19 +2327,25 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if not isinstance(inner_raw, (bytes, bytearray)):
             raise ValueError('Missing set_single_camouflage payload')
         inner = _fields(inner_raw)
-        inv_id = int(inner.get(1, 0))
-        is_on = bool(inner.get(2, 0))
-        slot_index = int(inner[3]) if 3 in inner else None
-        if inv_id < 1:
+        inv_id = inner.get(1, 0)
+        enabled = inner.get(2, 0)
+        slot_index = inner.get(3)
+        if not isinstance(inv_id, int) or not 1 <= inv_id <= 0x7fffffff:
             raise ValueError('Invalid vehicle inventory id')
-        return inv_id, is_on, slot_index
+        # The client omits the false boolean and reports the active all-maps
+        # slot (4) when returning to the three seasonal slots.
+        if not enabled and slot_index == ALL_MAPS_SLOT:
+            slot_index = None
+        if enabled not in (0, 1) or (slot_index is not None and slot_index not in CAMOUFLAGE_SLOTS):
+            raise ValueError('Invalid single-camouflage setting')
+        return inv_id, bool(enabled), slot_index
 
     def vehicle_single_camouflage(self, client, kind, body, request_id):
         """Native cmd11351 toggles 'one camo for all maps' (settings bit 0x40)."""
         try:
             if client.phase != 'account' or not client.account_created or client.arena_id:
                 raise ValueError('Wait for your hangar before changing camouflage mode')
-            if kind != 144:
+            if kind != 143:
                 raise ValueError('Unsupported single-camouflage command envelope')
             blob, end = read_blob(body, 4)
             if end != len(body):
@@ -2574,12 +2580,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if owner:
             self.owner_service.training_swap(addr, client, arena, lease, stored['id'],
                                              definition, tuple(stored['shells']), tuple(consumables),
-                                             camouflage=camouflage)
+                                             camouflage=camouflage, custom_set=stored.get('attachment', 0))
             return True
         try:
             scene = self.scene_for_vehicle(definition, arena.map_id)
             arena.reenter_training(client.account_id, scene, tuple(stored['shells']),
-                                   tuple(consumables), camouflage=camouflage)
+                                   tuple(consumables), camouflage=camouflage, custom_set=stored.get('attachment', 0))
         except OSError as exc:
             raise BattleRefused('The selected tank resources could not be loaded') from exc
         arena.training_swappers.add(client.account_id)
