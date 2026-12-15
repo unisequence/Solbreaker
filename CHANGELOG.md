@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.6.2
+
+- Fixed the "one camo for all maps" toggle (`cmd 11351`, vehicle settings bit `0x40`)
+  and shared seasonal camouflage synchronization across hangar reloads.
+- Unlocked all 55 tank attachments (slot 3) in the garage and propagated equipped
+  `custom_set` attachments into battle, respawns, and reconnects.
+- Patched missing localization keys for 33 legendary skins and `set_flashlights` so raw
+  `#vehicle_customization:...` paths no longer appear, and unlocked rank-gated camos
+  (`anim_rank_03/04/05`) when ranks are inactive.
+- Fixed Big Boss client freezes/crashes on Boss respawn by deferring `BOSS_AURA_MODIFIER`
+  by 0.5 s until the revived particle tree is ready, and fixed reconnect lockups caused by
+  premature `RESET_ENTITIES` and infinite `ReconnectLease` renewal.
+- Fixed tank-to-tank sticking and runaway yaw spin when turning in close contact with
+  another hull (`unified_physics.py`, `physics_core` `step.rs` / `world.rs`).
+- Hid the garage "Buy Slot" button that crashed on the disabled shop and removed the
+  5-vehicle local garage cap.
+- Restricted the custom magazine counter HUD to Czech autocannon light tanks and preloaded
+  it during the pre-battle countdown so the stock drum does not flash.
+- Added a `certifi` SSL fallback for the launcher updater and refreshed Steam QR rendering
+  when tokens rotate.
+
+### Русский
+
+- Починен тумблер «один камо для всех карт» (`cmd 11351`, бит `0x40`) и синхронизация
+  сезонных слотов камуфляжа после перезахода.
+- Открыты 55 обвесов (слот 3) в ангаре с отображением в бою (`custom_set`), после
+  возрождения и при переподключении.
+- Исправлены отсутствующие названия у 33 легендарных скинов и «Проблескового маячка»,
+  разблокирована установка скинов за ранги (`anim_rank_03/04/05`).
+- Исправлены зависание и краш клиента при возрождении Босса в «Большом боссе» (аура
+  отложена на 0,5 с) и вечное «Подключение...» при переподключении в бой.
+- Исправлены прилипание к ботам и резкая раскрутка при повороте в упор (`unified_physics.py`,
+  `physics_core`).
+- Скрыта кнопка «Купить слот» в ангаре, вызывавшая краш, и снят лимит в 5 слотов.
+- Кастомная полоска магазина оставлена только для чешских ЛТ с автопушками и подгружается
+  сразу на отсчёте до начала боя.
+- Добавлен SSL fallback через `certifi` в апдейтере лаунчера и обновление QR-кода Steam
+  при смене токена.
+
 ## 0.6.1
 
 - Fixed World of Tanks Steam depot downloads for non-CIS accounts (EU, NA, ASIA,
