@@ -721,7 +721,7 @@ def _shell_effect(game, name, missile=None):
             # Native NativeShotEffectDict 0x7f3bb8 zeroes type+8 (enum 0x427705
             # shell=0); parser 0x7f2320 only overrides an explicit tracerType.
             # A projectile-only record (dangerousTracer) is therefore a shell.
-            expected = ('atgm',) if missile is not None else (None, 'shell')
+            expected = ('atgm',) if missile is not None else (None, 'shell', 'torpedo')
             if tracer not in expected:
                 raise ValueError(f'Unsupported projectile tracer: {tracer}')
             return index

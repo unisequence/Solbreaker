@@ -174,6 +174,21 @@ def load_inventory_vehicle(game, research, configuration):
                              *(module.ident for module in modules), 0)
     installed = {research.type_cd} | {
         (m.ident<<8)|(research.nation_id<<4)|kinds[m.slot] for m in modules}
+    # Grant modules that cannot be researched with XP (event-season currencies like
+    # prx_season_1..6 and zero-cost alternate guns without <unlocks> such as War Duck).
+    # A server reading the client overlay sees synthetic free War Duck
+    # edges. Grant the same modules as with the original event catalog.
+    xp_targets = {edge.target for edge in research.unlocks
+                  if edge.xp or research.name != 'Oth10_WarDuck'}
+    unsupported_targets = set()
+    for raw in research.unsupported_unlocks:
+        parts = raw.split(':')
+        if len(parts) >= 2 and parts[0] in _UNLOCK_SLOTS:
+            unsupported_targets.add((_UNLOCK_SLOTS[parts[0]], parts[1]))
+    for m in research.modules:
+        key = (m.slot, m.tag)
+        if key in unsupported_targets or (m.credits == 0 and key not in xp_targets):
+            installed.add((m.ident<<8)|(research.nation_id<<4)|kinds[m.slot])
     return InventoryVehicle(research.key, research.type_cd, descriptor, shell_cd, ammo,
                             replace(configuration, shell=shell), tuple(sorted(installed)), ids, portions)
 

@@ -841,8 +841,12 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->sense_item_own = s->sense_item_last_trigger = 0;
     s->autocannon_active = s->autocannon_status = s->autocannon_held = s->autocannon_report = 0;
     boss_visible(s->autocannon_hud, 0, delta);
-    s->magazine_status = s->magazine_applied = 0;
-    boss_visible(s->magazine_hud, 0, delta);
+    // The countdown snapshot can precede the first Avatar binding. Preserve
+    // it on that first bind only. Teardown clears it even for aborted loads.
+    if (s->avatar || s->owner) {
+        s->magazine_status = s->magazine_applied = 0;
+        boss_visible(s->magazine_hud, 0, delta);
+    }
     quick_targets_close(delta, s, 0);
     boss_visible(s->quick.root, 0, delta);
     s->quick.shown = 0;
@@ -1604,12 +1608,10 @@ static void magazine_hud(uint32_t delta, Sandbox *s, uint32_t now) {
         s->magazine_applied = 0;
         return;
     }
-    if (!stock) {
-        boss_visible(s->magazine_hud, 0, delta);
-        s->magazine_stock = 0;
-        return;
-    }
-    if (stock != s->magazine_stock) {
+    // The reticle can attach a frame after the overlay. The count is
+    // authoritative even while the stock control is still being built.
+    if (!stock) s->magazine_stock = 0;
+    else if (stock != s->magazine_stock) {
         set_scale(stock, &(Point){.001f, .001f});
         s->magazine_stock = stock;
         s->magazine_applied = 0;
@@ -1713,11 +1715,14 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
     }
     if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x54414548u
             && second == second_end) {
-        Sandbox *s = state(delta, 0);
         uint32_t status = first[2];
-        if (s && s->thread == thread_id() && (status >> 31) && !(status & ~0x8000ffffu)) {
+        int magazine = (status >> 31) && !(status & ~0x8000ffffu);
+        Sandbox *s = state(delta, magazine);
+        if (magazine && s) {
             unsigned capacity = (status >> 8) & 0xffu;
-            if ((status & 0xffu) <= capacity) {
+            if ((status & 0xffu) > capacity) return 1;
+            if (!s->thread) s->thread = thread_id();
+            if (s->thread == thread_id()) {
                 s->magazine_status = status & 0xffffu;
                 magazine_hud(delta, s, clock_ms(delta));
             }
@@ -2253,6 +2258,9 @@ void sandbox_frame(uint32_t delta, uint32_t *rotator) {
         if (screen && FIELD(screen, 0) == 0x37f9244u+delta)
             bind_battle_controls(delta, s, (void *)root);
     }
+    // Hide the native ring before the first UI layout, not just at draw time.
+    if (s->magazine_status > 0x1ffu && !s->magazine_stock)
+        magazine_hud(delta, s, now);
     poll_controls(delta, s, now);
 }
 
@@ -3246,7 +3254,7 @@ void THISCALL sandbox_draw(void *scene) {
         autocannon_hud_frame(delta, s, clock_ms(delta));
     if (s && s->magazine_hud && s->magazine_status > 0x1ffu && s->thread == thread_id()) {
         uint32_t now = clock_ms(delta);
-        if (now - s->magazine_checked >= 250u) magazine_hud(delta, s, now);
+        if (!s->magazine_stock || now - s->magazine_checked >= 250u) magazine_hud(delta, s, now);
     }
     if (s && s->salvo_duration && s->salvo_arc && s->thread == thread_id()) {
         uint32_t now = clock_ms(delta);

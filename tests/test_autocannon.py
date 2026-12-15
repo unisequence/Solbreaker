@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 
 from solbreaker import sandbox
 from solbreaker.arena import Arena
-from solbreaker.battle import autocannon_hud_message, event_messages, magazine_hud_message, shooting_message
+from solbreaker.battle import (autocannon_hud_message, event_messages, magazine_hud_message,
+                                shooting_message, spawn_message_parts)
 from solbreaker.vehicle_data import Shell, Weapon
 
 
@@ -17,7 +18,8 @@ class AutocannonTests(unittest.TestCase):
         self.vehicle = self.arena.vehicle_for(1)
         shell = Shell(1, 150., 25., (180., 170.), 0., 1., 750., 0., 500.)
         self.vehicle.definition = SimpleNamespace(
-            name='Cz24_Vz_64_Blesk', weapon=Weapon(48, 24, .1, 3., (shell,), heat_per_round=.35))
+            name='Cz24_Vz_64_Blesk', optional_devices=(),
+            weapon=Weapon(48, 24, .1, 3., (shell,), heat_per_round=.35))
         self.arena._configure_ammunition(self.vehicle)
         for account in self.arena.players:
             self.arena.ready(account, 1.)
@@ -50,6 +52,12 @@ class AutocannonTests(unittest.TestCase):
         magazine = magazine_hud_message(self.vehicle, 22)
         self.assertIn(magazine, event_messages(self.arena, self.arena.players[1], events))
         self.assertNotIn(magazine, event_messages(self.arena, self.arena.players[2], events))
+
+    def test_magazine_in_owner_spawn_before_countdown(self):
+        message = magazine_hud_message(self.vehicle, self.vehicle.clip)
+        self.assertTrue(message)
+        self.assertIn(message, spawn_message_parts(self.arena, self.arena.players[1]))
+        self.assertNotIn(message, spawn_message_parts(self.arena, self.arena.players[2]))
 
     def test_regular_magazine_keeps_native_shells_indicator(self):
         regular = SimpleNamespace(definition=SimpleNamespace(weapon=SimpleNamespace(clip=4, heat_per_round=0.)))

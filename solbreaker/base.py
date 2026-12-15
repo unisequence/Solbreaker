@@ -22,7 +22,7 @@ from .account import CLIENT_OPTIONS_SAVE, client_options_loaded, client_options_
 from .account import random_queue_message
 from .account import account_update, account_sync_response
 from .mercury import packed_blob, read_blob
-from .profile import account_snapshot, game_mode_descriptions
+from .profile import account_snapshot, account_vehicle_delta, game_mode_descriptions
 from .catalog import synchronized_catalog, maps_configuration
 from .camouflage import ALL_MAPS_SLOT, ATTACHMENT_SLOT, battle_paint, compatible_paints
 from .garage import CAMOUFLAGE_SLOTS
@@ -2071,9 +2071,20 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         settings = store.training_config(account_id, fallback) if store is not None else fallback
         return getattr(settings, 'battle_mode', None)
 
-    def progression_update(self, client, *, inventory=True, removed=(), removed_types=()):
+    def progression_update(self, client, *, inventory=True, removed=(), removed_types=(),
+                           vehicle_ids=None, include_unlocks=False):
         state = self.progression.prepare(client.account_id)
         progress = self.server.accounts.get(client.account_id).progress
+        if client.account_revision is not None and (
+                vehicle_ids is not None or not inventory or removed or removed_types):
+            update = account_vehicle_delta(
+                client.account_revision, self.server.manifest['game'], progress, state,
+                vehicle_ids=() if vehicle_ids is None else vehicle_ids,
+                removed=removed, removed_types=removed_types,
+                include_unlocks=include_unlocks, inventory=inventory)
+            encoded = account_update(update)
+            client.account_revision = progress['revision']
+            return encoded
         locks = self.locked_vehicle_ids(client.account_id)
         update = account_snapshot(client.account_revision,self.server.manifest['game'],
                                   progress, garage=state,
@@ -2083,17 +2094,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                   vehicle_locks=locks,
                                   cleared_vehicle_locks=(client.vehicle_locks-locks
                                                          if client.account_revision is not None else ()))
-        # AccountData's recursive delta merge (146eab0) removes a key for None
-        # (146edb8 -> 1481230); omission alone leaves old inventory entries intact.
-        # A full snapshot already excludes removed vehicles; tombstones are
-        # meaningful only when merging into an existing native cache.
         if client.account_revision is not None:
             for inventory_id in removed:
                 for key in ('serialized','shells','eqs','prov','settings','shellsLayout','camos'):
                     update['inventory'][1][key][inventory_id] = None
             for type_cd in removed_types:
                 update['stats']['optDeviceSlots'][type_cd] = None
-        # Even an early stats-only action needs to initialize the whole cache.
         if not inventory and client.account_revision is not None:
             update = {key:update[key] for key in ('prevRev','rev','stats')}
         else:
@@ -2140,7 +2146,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                               inventory_id=inventory_id,
                               shells=[abs(v) if i%2==0 else v for i,v in enumerate(signed_pairs)],
                               signed_shells=list(signed_pairs))
-            return self.progression_update(client)+command_response(request_id,0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,))+command_response(request_id,0)
         except ValueError as exc:
             self.server.event('vehicle_ammo_rejected',account_id=client.account_id,reason=str(exc))
             return command_response(request_id,-1,message=str(exc))
@@ -2161,7 +2167,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 operation_id=_ammo_operation_id(client,kind,body,request_id))
             self.server.event('vehicle_ammo_setting_changed',account_id=client.account_id,
                               inventory_id=inventory_id,setting=setting,enabled=bool(enabled))
-            return self.progression_update(client)+command_response(request_id,0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,))+command_response(request_id,0)
         except ValueError as exc:
             self.server.event('vehicle_ammo_setting_rejected',account_id=client.account_id,reason=str(exc))
             return command_response(request_id,-1,message=str(exc))
@@ -2245,7 +2251,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                    expected_values=previous)
             self.server.event('vehicle_loadout_changed', account_id=client.account_id,
                               inventory_id=inventory_id, command_id=command_id)
-            return self.progression_update(client)+command_response(request_id, 0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,)) + command_response(request_id, 0)
         except ValueError as exc:
             self.server.event('vehicle_loadout_rejected', account_id=client.account_id, reason=str(exc))
             return command_response(request_id, -1, message=str(exc))
@@ -2280,7 +2286,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                                        slot=season)
             self.server.event('vehicle_camouflage_changed', account_id=client.account_id,
                               inventory_id=inventory_id, slot=slot, camouflage=compact_id)
-            return self.progression_update(client) + command_response(request_id, 0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,)) + command_response(request_id, 0)
         except (KeyError, ValueError) as exc:
             self.server.event('vehicle_camouflage_rejected', account_id=client.account_id, reason=str(exc))
             return command_response(request_id, -1, message=str(exc))
@@ -2356,7 +2362,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 client.account_id, inventory_id, is_on, slot=slot_index)
             self.server.event('vehicle_single_camouflage_changed', account_id=client.account_id,
                               inventory_id=inventory_id, enabled=is_on, slot=slot_index)
-            return self.progression_update(client) + command_response(request_id, 0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,)) + command_response(request_id, 0)
         except (KeyError, ValueError) as exc:
             self.server.event('vehicle_camouflage_rejected', account_id=client.account_id, reason=str(exc))
             return command_response(request_id, -1, message=str(exc))
@@ -2374,8 +2380,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             research = self.progression.resolve_type(target)
             self.progression.prepare(client.account_id)
             self.progression.buy(client.account_id,research.key)
+            bought = next((v['id'] for v in self.progression.prepare(client.account_id)['vehicles']
+                           if v['type_cd'] == target), None)
             self.server.event('vehicle_purchased',account_id=client.account_id,type_cd=target)
-            return self.progression_update(client)+command_response(request_id,0)
+            return self.progression_update(
+                client, vehicle_ids=(bought,) if bought is not None else None,
+                include_unlocks=True)+command_response(request_id,0)
         except ValueError as exc:
             self.server.event('vehicle_purchase_rejected',account_id=client.account_id,reason=str(exc))
             return command_response(request_id,-1,message=str(exc))
@@ -2425,11 +2435,14 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                            if item_cd(m.slot,m.ident,research.nation_id)==target),None)
             if module is None:
                 raise ValueError('Module does not belong to this vehicle')
-            self.progression.research_and_install(client.account_id, inventory_id, module.slot, module.tag,
-                                                  paired_cd=paired)
+            installed = self.progression.research_and_install(
+                client.account_id, inventory_id, module.slot, module.tag, paired_cd=paired)
             self.native_rooms.refresh_vehicle(client.account_id)
-            # Publish authoritative inventory/research before the request callback.
-            update = self.progression_update(client)
+            # A swap need not resend the whole tech tree and every vehicle's XP.
+            # Compare committed research to cover paired modules and prerequisites too.
+            update = self.progression_update(
+                client, vehicle_ids=(inventory_id,),
+                include_unlocks=installed['researched'] != state['researched'])
             self.server.event('module_purchased',account_id=client.account_id,
                               inventory_id=inventory_id,item_cd=target,revision=client.account_revision)
             return update+command_response(request_id,0)

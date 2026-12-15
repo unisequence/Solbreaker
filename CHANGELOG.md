@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.3
+
+- Unlocked non-XP event-season modules for all 16 Hybrid/Other nation seasonal tanks
+  (`prx_season_1`..`prx_season_6`) and zero-cost alternate guns without `<unlocks>`
+  (`War Duck`, `MS-1`), including automatic reconciliation for existing profiles.
+- Eliminated the 1–2 s hangar freeze on camo, attachment, ammo, consumable, provision,
+  equipment, and module changes by replacing full-garage snapshots with single-vehicle
+  sparse `AccountData` deltas (shrinking module swaps from 31 packets / 27 KB to 1
+  packet / 214 bytes).
+- Allowed single-season camouflages (such as Sand Drift / Wild Dunes) to be equipped
+  across all map slots and in "one camo for all maps" mode, on both server and client
+  catalog (`client_garage.py`, `SANDBOX_BINDINGS_VERSION = 60`).
+- Fixed `Oth10_WarDuck` battle join error 4 by supporting the `torpedo` projectile
+  tracer and wired all three swappable guns into its hangar upgrade tree.
+- Fixed the client crash when clicking the player avatar in Profile by patching
+  `AvatarsScreen.yaml.dvpl` (`selectedTabEmpty`) and disabling the inactive avatar
+  trigger in `PlayerInfo.yaml.dvpl`.
+- Fixed the Czech autocannon magazine HUD (`sandbox_client.c` + `battle.py`) so the
+  custom bar is visible from the first frame of the pre-battle countdown.
+
+### Русский
+
+- Открыты модули с сезонной валютой (`prx_season_1`..`prx_season_6`) у всех 16 сезонных
+  танков Сборной нации и бесплатные сменные пушки без `<unlocks>` (`War Duck`, `MS-1`),
+  включая автоматическую довыдачу для уже существующих аккаунтов.
+- Устранён фриз на 1–2 с при любом действии в ангаре (камо, обвес, амуниция, снаряжение,
+  оборудование, модули): сервер переведён с полной пересылки гаража на точечные дельты
+  по одному танку (смена модуля сократилась с 31 пакета / 27 КБ до 1 пакета / 214 байт).
+- Разрешена установка односезонных камуфляжей (включая «Песчаный бархан») на любые
+  типы карт и в режиме «один камо для всех карт» на сервере и в клиентском каталоге.
+- Исправлена ошибка 4 при входе в бой на `War Duck` (добавлена поддержка трассера
+  `torpedo`) и открыты все 3 сменные пушки в дереве улучшений с изменением внешки и ТТХ.
+- Исправлен краш клиента при клике на аватарку в профиле (`AvatarsScreen.yaml.dvpl` и
+  `PlayerInfo.yaml.dvpl`).
+- Доработана чешская полоска магазина (`sandbox_client.c`), чтобы она отображалась сразу
+  с первого кадра отсчёта до начала боя.
+
 ## 0.6.2
 
 - Fixed the "one camo for all maps" toggle (`cmd 11351`, vehicle settings bit `0x40`)

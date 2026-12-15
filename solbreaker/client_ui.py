@@ -13,6 +13,7 @@ from xml.etree import ElementTree
 
 import yaml
 
+from . import client_garage
 from . import dvpl, client_branding, client_provisions, client_recon, client_bot_mode, client_battle_settings
 from .client_practice_picker import STRINGS as PRACTICE_PICKER_STRINGS
 from .consumables import GRAVITY_JUMP_SPEC
@@ -77,17 +78,20 @@ CAMO_SHOP = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflagesShop.yaml.dvpl"
 CAMO_PRICE_FOOTER = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflagesPriceFooter.yaml.dvpl"
 CAMO_ITEM = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflageItem.yaml.dvpl"
 CAMO_UI_RESOURCES = (CAMO_SHOP, CAMO_PRICE_FOOTER, CAMO_ITEM)
+AVATARS_SCREEN = "UI/Screens3/Lobby/Avatars/AvatarsScreen.yaml.dvpl"
+PROFILE_PLAYER_INFO = "UI/Screens3/Lobby/Profile/Common/PlayerInfo/PlayerInfo.yaml.dvpl"
+PROFILE_UI_RESOURCES = (AVATARS_SCREEN, PROFILE_PLAYER_INFO)
 UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTORY_PANEL, INVENTORY_ACTIONS,
                 HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL, INVENTORY,
                 SIDEBAR, COMMUNITY_LIST, ACCOUNT_OPTIONS, KEYBOARD_OPTIONS, GAME_TYPES, GAME_TYPE_CARD,
                 AVATAR_RATING, CALIBRATION_POPUP, NOTIFICATION_7X7, *SETTINGS_CASE_RESOURCES,
-                *CAMO_UI_RESOURCES,
+                *CAMO_UI_RESOURCES, *PROFILE_UI_RESOURCES,
                 LOGIN_ENTRY, SERVER_SELECTION, SERVER_MAP_ELEMENT, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                 client_battle_settings.FORM, client_battle_settings.ROOM,
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 58
+SANDBOX_BINDINGS_VERSION = 60
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -901,6 +905,28 @@ action SolbreakerSettingsSaved(int arg1)
                 for row in bindings:
                     if isinstance(row, list) and len(row) >= 3 and row[:2] == ['bool', 'needRank']:
                         row[2] = 'false'
+    elif relative == AVATARS_SCREEN:
+        for item in walk_dicts(document):
+            bindings = item.get('components', {}).get('UIDataLocalBindingsComponent', {}).get('data')
+            if isinstance(bindings, list):
+                for row in bindings:
+                    if isinstance(row, list) and len(row) >= 3 and row[:2] == ['bool', 'selectedTabEmpty']:
+                        row[2] = 'selectedCategory.avatars.Size() == 0'
+    elif relative == PROFILE_PLAYER_INFO:
+        for item in walk_dicts(document):
+            if item.get('name') == 'PlayerAvatar':
+                params = item.get('components', {}).get('UIDataParamsComponent')
+                if isinstance(params, dict):
+                    args = params.get('args')
+                    if isinstance(args, dict):
+                        args['interactive'] = 'false'
+                        args['enabled'] = 'false'
+                    actions = params.get('eventActions')
+                    if isinstance(actions, list):
+                        params['eventActions'] = [
+                            act for act in actions
+                            if not (isinstance(act, list) and len(act) >= 2 and act[1] == 'SHOW_AVATAR_INFO')
+                        ]
     elif relative == ACCOUNT_OPTIONS:
         # Keep the native account/settings controls; remove only the branding
         # block. Its parent layout reclaims the unused vertical space.
@@ -1206,6 +1232,7 @@ def install_ui_guards(lab):
             document, sort_keys=False, allow_unicode=True, width=1 << 30).encode())
     patches[SKIP_7X7] = dvpl.encode(b'animation CONFIRM_7X7\n{\n    Event("CLOSE_NOTIFICATION");\n}\n')
     source = Path(manifest.get('source_game', game)).resolve(strict=True) / 'Data'
+    patches.update(client_garage.patches(source))
     provision_source = source / client_provisions.RESOURCE
     if provision_source.is_file():
         patches[client_provisions.RESOURCE] = client_provisions.patched_resource(provision_source)
@@ -1291,10 +1318,12 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
                                          GAME_TYPE_CARD),
     }
     patches.update(sense_card_patches())
+    patches.update(client_garage.patches(source / 'Data'))
     if use_external_source:
         patches[INVENTORY_PANEL] = patched_resource(source/'Data'/INVENTORY_PANEL, INVENTORY_PANEL)
         for relative in (GAME_TYPES, HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL,
-                         *SETTINGS_CASE_RESOURCES, *CAMO_UI_RESOURCES, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
+                         *SETTINGS_CASE_RESOURCES, *CAMO_UI_RESOURCES, *PROFILE_UI_RESOURCES,
+                         *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                          *SENSE_EFFECT_CATALOGS, COMMUNITY_LIST):
             original = source/'Data'/relative
             if original.is_file():

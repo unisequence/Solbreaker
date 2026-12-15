@@ -84,22 +84,29 @@ def unlocked_paints(game):
     return [compact_id for _, compact_id, _, _, _ in _paint_catalog(game)]
 
 
+@lru_cache(maxsize=64)
+def _vehicle_tags_and_tier(game, nation, name):
+    vehicles = Path(game) / 'Data/XML/item_defs/vehicles'
+    tank = ET.fromstring(read(vehicles / nation / 'list.xml.dvpl')).find(name)
+    return frozenset(tank.findtext('tags', '').split()), int(tank.findtext('level'))
+
+
 def compatible_paints(game, type_cd, *, slot=None):
     if slot is not None and slot != ATTACHMENT_SLOT and slot not in CAMOUFLAGE_SLOTS:
         raise ValueError('Unsupported camouflage slot')
-    if slot == ATTACHMENT_SLOT:
-        required = {CUSTOMIZATION_KIND}
-    else:
-        required = _ALL_SEASONS if slot is None else {SEASONS[slot]}
+    want_attachment = slot == ATTACHMENT_SLOT
     nation, name = vehicle_key(game, type_cd)
-    vehicles = game / 'Data/XML/item_defs/vehicles'
-    tank = ET.fromstring(read(vehicles / nation / 'list.xml.dvpl')).find(name)
-    tags = set(tank.findtext('tags', '').split())
-    tier = int(tank.findtext('level'))
+    tags, tier = _vehicle_tags_and_tier(game, nation, name)
     paints = {}
     for tag, compact_id, seasons, includes, excludes in _paint_catalog(game):
-        if not required <= seasons:
-            continue
+        if want_attachment:
+            if seasons != {CUSTOMIZATION_KIND}:
+                continue
+        else:
+            # Blitz 11.21 allows equipping any seasonal camouflage in any map slot
+            # as well as in the "one camo for all maps" (ALL_MAPS_SLOT) mode.
+            if not seasons <= _ALL_SEASONS:
+                continue
         if includes and not any(_matches(block, nation, name, tags, tier) for block in includes):
             continue
         if any(_matches(block, nation, name, tags, tier) for block in excludes):

@@ -666,9 +666,6 @@ def initial_messages(arena, player):
         mode = (pb_int(4, future_respawns(uprising.STARTING_LIVES)) + pb_blob(5, name) + pb_blob(7, name)
                 + pb_blob(8, name) + pb_int(12, arena.base_capture is not None))
         result += arena_update(18, pb_blob(17, mode))
-    own = arena.vehicles.get(player.vehicle_id)
-    if own is not None:
-        result += magazine_hud_message(own, own.clip)
     return result
 
 
@@ -862,9 +859,11 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
         parts.append(arena_update(6, pb_blob(6, pb_int(1, player.vehicle_id) + pb_int(2, 0))))
     if boss is not None:
         parts.extend(boss_role_messages(arena))
-    # Creation/public vectors do not establish the owner's private crew
-    # Health objects. Replay only that owner's wounds after control is set.
     own = arena.vehicles[player.vehicle_id]
+    # Send after the vehicle/control binding. An earlier Avatar snapshot
+    # can be lost when the client initializes the battle screen.
+    if magazine := magazine_hud_message(own, own.clip):
+        parts.append(magazine)
     if getattr(arena, 'battle_mode', None) == 'sense_leakage':
         parts.append(sandbox_advertisement(arena, account_id=player.account_id))
         parts.append(ability_slot_snapshot(arena, own) if own.alive else clear_ability_slots(arena))
@@ -873,6 +872,8 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
         parts.extend(media.snapshot(arena, player, vehicle_wire_id))
     if own.mad_observation_warning:
         parts.append(observed_status_message(own.entity_id, True))
+    # Creation/public vectors do not establish the owner's private crew
+    # Health objects. Replay only that owner's wounds after control is set.
     for person in (getattr(arena, 'injured_crew', lambda vehicle: ())(own) if include_owner_state else ()):
         parts.append(module_damage_message(own.entity_id, 0, person.spec.extra_health_index))
     if arena.world:

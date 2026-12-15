@@ -712,16 +712,26 @@ class GarageStore:
             self._require(ctx)
             applied = {r[0] for r in self.db.execute(
                 'SELECT type_cd FROM garage_catalog_grants WHERE account_id=?', (account_id,))}
+            existing_research = {r[0] for r in self.db.execute(
+                'SELECT item_cd FROM garage_research WHERE account_id=?', (account_id,))}
+            extra_research = []
             for entry in entries:
                 type_cd = _int(entry['type_cd'], 'type_cd')
+                researched = _ints(entry.get('researched', ()), 'researched')
                 if type_cd in applied:
+                    for cd in researched:
+                        if cd not in existing_research:
+                            existing_research.add(cd)
+                            extra_research.append(cd)
                     continue
                 descriptor, shells = self._checked(type_cd, entry['inventory'])
                 configuration = _config(entry.get('configuration'))
-                researched = _ints(entry.get('researched', ()), 'researched')
                 self._grant(ctx, type_cd, descriptor, shells, configuration, researched)
+                existing_research.update(researched)
                 self.db.execute('INSERT INTO garage_catalog_grants VALUES (?,?)', (account_id, type_cd))
                 applied.add(type_cd)
+            if extra_research:
+                self._add_research(ctx, extra_research)
         return self._run(account_id, None, dict(op='provision_catalog'), action)
 
     def ensure(self, account_id, *, researched=()):

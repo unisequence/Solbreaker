@@ -112,6 +112,68 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
     return snapshot
 
 
+def account_vehicle_delta(previous_revision, game, progress, garage, *,
+                          vehicle_ids=(), removed=(), removed_types=(),
+                          include_unlocks=False, inventory=True):
+    """Build a minimal AccountData delta for one or a few mutated hangar vehicles.
+
+    Avoids re-serializing and re-sending 500+ garage vehicles on every camo,
+    attachment, ammo, loadout or module click (eliminating 1-2s UI freezes).
+    """
+    vehicles = garage['vehicles']
+    stats = {
+        'credits': progress['credits'],
+        'gold': progress['gold'],
+        'freeXP': garage['free_xp'],
+        'slots': max(5, len(vehicles) + 1),
+    }
+    if include_unlocks or not inventory:
+        stats['unlocks'] = list(garage['researched'])
+        stats['vehTypeXP'] = {v['type_cd']: v['xp'] for v in garage.get('type_xp', vehicles)}
+    update = {'prevRev': previous_revision, 'rev': progress['revision'], 'stats': stats}
+    if not inventory:
+        return update
+
+    target_ids = set(vehicle_ids)
+    subset = [v for v in vehicles if v['id'] in target_ids]
+    inv1 = {}
+    if subset:
+        inv1['serialized'] = {v['id']: bytes.fromhex(v['descriptor']) for v in subset}
+        inv1['shells'] = {v['id']: v['shells'] for v in subset}
+        settings = {v['id']: v['ammo_settings'] for v in subset if 'ammo_settings' in v}
+        if settings:
+            inv1['settings'] = settings
+        camos = {v['id']: _camouflage_slots(v)
+                 for v in subset if 'camouflage_slots' in v or 'camouflage' in v or 'attachment' in v}
+        if camos:
+            inv1['camos'] = camos
+        layouts = {v['id']: {
+            (entry['turret_cd'], entry['gun_cd']): list(entry['shells'])
+            for entry in v['ammo_layouts']} for v in subset if 'ammo_layouts' in v}
+        if layouts:
+            inv1['shellsLayout'] = layouts
+        from .loadouts import native_inventory
+        loadouts, slots = native_inventory(game, subset)
+        for key, mapping in loadouts.items():
+            if mapping:
+                inv1[key] = mapping
+        if slots:
+            stats['optDeviceSlots'] = slots
+
+    if removed:
+        for key in ('serialized', 'shells', 'eqs', 'prov', 'settings', 'shellsLayout', 'camos'):
+            bucket = inv1.setdefault(key, {})
+            for inventory_id in removed:
+                bucket[inventory_id] = None
+    if removed_types:
+        opt_slots = stats.setdefault('optDeviceSlots', {})
+        for type_cd in removed_types:
+            opt_slots[type_cd] = None
+    if inv1:
+        update['inventory'] = {1: inv1}
+    return update
+
+
 def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
     """Separate a bootstrap from complete per-vehicle inventory deltas.
 

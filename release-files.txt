@@ -376,6 +376,7 @@ solbreaker/client_boss_supply.py
 solbreaker/client_bot_mode.py
 solbreaker/client_branding.py
 solbreaker/client_dll.py
+solbreaker/client_garage.py
 solbreaker/client_lock.py
 solbreaker/client_motion_blur.py
 solbreaker/client_patch.py
@@ -653,6 +654,7 @@ tests/test_camouflage.py
 tests/test_captures.py
 tests/test_chat_commands.py
 tests/test_client_dll.py
+tests/test_client_garage.py
 tests/test_client_repairs.py
 tests/test_client_x11_input.py
 tests/test_collision_queries.py
@@ -670,6 +672,7 @@ tests/test_mad_games.py
 tests/test_management.py
 tests/test_map_cache.py
 tests/test_missiles.py
+tests/test_module_delta.py
 tests/test_motion_fanout.py
 tests/test_native_build.py
 tests/test_native_physics.py

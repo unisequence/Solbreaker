@@ -324,9 +324,15 @@ def _nation_name(game, ident):
     return _nation_names(game)[ident]
 
 
+@lru_cache(maxsize=32)
+def _vehicle_key_index(game, nation):
+    return {vehicle.type_cd: (nation, vehicle.key.split('/')[1])
+            for vehicle in load_tech_tree(game, nation)}
+
+
 def vehicle_key(game, type_cd):
     nation = _nation_name(game, (type_cd >> 4) & 15)
-    for vehicle in load_tech_tree(game, nation):
-        if vehicle.type_cd == type_cd:
-            return nation, vehicle.key.split('/')[1]
-    raise ValueError('Unknown vehicle type')
+    entry = _vehicle_key_index(Path(game), nation).get(type_cd)
+    if entry is None:
+        raise ValueError('Unknown vehicle type')
+    return entry
