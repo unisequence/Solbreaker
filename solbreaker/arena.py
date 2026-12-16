@@ -5655,6 +5655,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         active = bool(vehicle.alive and not airborne and abs(vehicle.speed) <= 6.0)
         vehicle.hydro_active = active
 
+        yaw_lo, yaw_hi = vehicle.gun.yaw_limits
+        fixed_mount = (abs(yaw_lo) < 0.02 and abs(yaw_hi) < 0.02)
+
         desired_pitch = 0.0
         yaw_err = 0.0
         if active:
@@ -5677,20 +5680,23 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     ay = abs(yaw_err)
                     align = 1.0 if ay <= 0.61 else max(0.0, 1.0 - (ay - 0.61) / 0.96)
                     desired_pitch = max(limits[0], min(limits[1], raw_pitch * align))
+            elif fixed_mount:
+                # Right-click free-look sends set_angles (clearing gun.point): freeze current hull aim.
+                desired_pitch = vehicle.hydro_pitch
             else:
                 desired_pitch = max(limits[0], min(limits[1], vehicle.gun.pitch))
 
         new_yaw = p.yaw
-        yaw_lo, yaw_hi = vehicle.gun.yaw_limits
-        fixed_mount = (abs(yaw_lo) < 0.02 and abs(yaw_hi) < 0.02)
         manual_drive = bool(vehicle.flags & 15)
         tracks_ok = not any(t.broken for t in vehicle.tracks.values())
-        if active and fixed_mount and not manual_drive and tracks_ok and abs(yaw_err) > 1e-4:
+        if active and fixed_mount and not manual_drive and tracks_ok and abs(yaw_err) > 0.001:
             base_rot = (self.world.assets_for(vehicle.entity_id).rotation_speed
                         if self.world is not None else vehicle.definition.drive.rotation)
             yaw_rate = min(base_rot, math.radians(68.0)) * vehicle.effective_hull_rotation_factor
             max_yaw_step = yaw_rate * dt
-            step_yaw = max(-max_yaw_step, min(max_yaw_step, yaw_err))
+            # Smooth exponential damping as the hull approaches the aim azimuth
+            smooth_yaw = yaw_err * min(1.0, 9.0 * dt)
+            step_yaw = max(-max_yaw_step, min(max_yaw_step, smooth_yaw))
             new_yaw = wrap(p.yaw + step_yaw)
             if self.world is not None and vehicle.entity_id in self.world.poses:
                 wp = self.world.poses[vehicle.entity_id]
@@ -5704,10 +5710,14 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
         max_pitch_step = math.radians(34.0) * dt
         delta = desired_pitch - vehicle.hydro_pitch
-        if abs(delta) <= max_pitch_step:
+        if abs(delta) <= 0.0005:
             vehicle.hydro_pitch = desired_pitch
         else:
-            vehicle.hydro_pitch += math.copysign(max_pitch_step, delta)
+            # Smooth exponential ease-out near target pitch (and still fast on large changes)
+            smooth_delta = delta * min(1.0, 8.5 * dt) if fixed_mount else delta
+            if abs(smooth_delta) < 0.0005:
+                smooth_delta = math.copysign(min(abs(delta), 0.0005), delta)
+            vehicle.hydro_pitch += max(-max_pitch_step, min(max_pitch_step, smooth_delta))
         vehicle.pose = Pose(p.position, new_yaw, base_pitch + vehicle.hydro_pitch, p.roll)
         if self.world is not None:
             if not hasattr(self.world, 'hydro_pitches'):

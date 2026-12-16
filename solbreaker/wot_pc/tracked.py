@@ -109,6 +109,7 @@ class TrackedSpec:
     hydropneumatic_pitch: tuple[float, float] | None = None
     pitch_limits: tuple[float, float] | None = None
     yaw_limits: tuple[float, float] | None = None
+    flip_chassis: bool = False
 
 
 def _concat_meshes(meshes: list[PrimitiveMesh]) -> PrimitiveMesh:
@@ -352,11 +353,13 @@ def _build_tracked_chassis_nodes(
     detailed_tracks: dict[str, PrimitiveMesh],
     bone_palettes: dict[str, tuple[str, ...]],
 ) -> int:
+    rot_ch = bool(getattr(spec, 'flip_chassis', False))
     track_groups: dict[str, list[PrimitiveMesh]] = {'L': [], 'R': []}
     chass_groups: dict[str, list[PrimitiveMesh]] = {'L': [], 'R': []}
     palettes_by_side = {}
     for cname, cmesh in chassis_meshes.items():
-        side = 'L' if float(cmesh.positions[:, 0].mean()) < 0.0 else 'R'
+        mean_x = float(cmesh.positions[:, 0].mean())
+        side = 'L' if (mean_x > 0.0 if rot_ch else mean_x < 0.0) else 'R'
         if 'track' in cname.lower():
             track_groups[side].append(cmesh)
         else:
@@ -368,10 +371,10 @@ def _build_tracked_chassis_nodes(
     for side in ('L', 'R'):
         if track_groups[side]:
             tmesh = _concat_meshes(track_groups[side])
-            track_dava_pos = _bw_to_dava_pos(tmesh.positions)
-            track_dava_nrm = _bw_to_dava_norm(tmesh.normals)
-            track_dava_tan = _bw_to_dava_norm(tmesh.tangents) if tmesh.tangents is not None else None
-            track_dava_bin = _bw_to_dava_norm(tmesh.binormals) if tmesh.binormals is not None else None
+            track_dava_pos = _bw_to_dava_pos(tmesh.positions, rot_y_180=rot_ch)
+            track_dava_nrm = _bw_to_dava_norm(tmesh.normals, rot_y_180=rot_ch)
+            track_dava_tan = _bw_to_dava_norm(tmesh.tangents, rot_y_180=rot_ch) if tmesh.tangents is not None else None
+            track_dava_bin = _bw_to_dava_norm(tmesh.binormals, rot_y_180=rot_ch) if tmesh.binormals is not None else None
             track_tris = flip_winding(tmesh.indices)
             icon_parts.append((track_dava_pos, track_dava_nrm, tmesh.uvs, tmesh.indices, albedo_rgba['track']))
             vis_nodes.append({
@@ -386,14 +389,15 @@ def _build_tracked_chassis_nodes(
                 'albedo_tex': f'images/{spec.tag}_track.tex',
                 'part_key': f'{spec.tag}_track',
             })
-            if side in detailed_tracks:
-                links = detailed_tracks[side]
+            src_side = ('R' if side == 'L' else 'L') if rot_ch else side
+            if src_side in detailed_tracks:
+                links = detailed_tracks[src_side]
                 vis_nodes[-1]['extra_batches'] = [{
                     'lod_index': 0,
-                    'positions': _bw_to_dava_pos(links.positions),
-                    'normals': _bw_to_dava_norm(links.normals),
-                    'tangents': _bw_to_dava_norm(links.tangents) if links.tangents is not None else None,
-                    'binormals': _bw_to_dava_norm(links.binormals) if links.binormals is not None else None,
+                    'positions': _bw_to_dava_pos(links.positions, rot_y_180=rot_ch),
+                    'normals': _bw_to_dava_norm(links.normals, rot_y_180=rot_ch),
+                    'tangents': _bw_to_dava_norm(links.tangents, rot_y_180=rot_ch) if links.tangents is not None else None,
+                    'binormals': _bw_to_dava_norm(links.binormals, rot_y_180=rot_ch) if links.binormals is not None else None,
                     'uvs': links.uvs,
                     'indices': flip_winding(links.indices),
                     'albedo_tex': f'images/{spec.tag}_track_links.tex',
@@ -417,7 +421,7 @@ def _build_tracked_chassis_nodes(
             })
         if chass_groups[side]:
             smesh = _concat_meshes(chass_groups[side])
-            icon_parts.append((_bw_to_dava_pos(smesh.positions), _bw_to_dava_norm(smesh.normals), smesh.uvs, smesh.indices, albedo_rgba['chassis']))
+            icon_parts.append((_bw_to_dava_pos(smesh.positions, rot_y_180=rot_ch), _bw_to_dava_norm(smesh.normals, rot_y_180=rot_ch), smesh.uvs, smesh.indices, albedo_rgba['chassis']))
             if side in palettes_by_side:
                 wheel_clusters = _bound_wheel_components(smesh, palettes_by_side[side])
             else:
@@ -434,10 +438,10 @@ def _build_tracked_chassis_nodes(
                 vis_nodes.append({
                     'name': f'chassis_wheel_{side}_{w_idx:02d}',
                     'road_wheel': road_wheel,
-                    'positions': _bw_to_dava_pos(wmesh.positions),
-                    'normals': _bw_to_dava_norm(wmesh.normals),
-                    'tangents': _bw_to_dava_norm(wmesh.tangents) if wmesh.tangents is not None else None,
-                    'binormals': _bw_to_dava_norm(wmesh.binormals) if wmesh.binormals is not None else None,
+                    'positions': _bw_to_dava_pos(wmesh.positions, rot_y_180=rot_ch),
+                    'normals': _bw_to_dava_norm(wmesh.normals, rot_y_180=rot_ch),
+                    'tangents': _bw_to_dava_norm(wmesh.tangents, rot_y_180=rot_ch) if wmesh.tangents is not None else None,
+                    'binormals': _bw_to_dava_norm(wmesh.binormals, rot_y_180=rot_ch) if wmesh.binormals is not None else None,
                     'uvs': wmesh.uvs,
                     'indices': flip_winding(wmesh.indices),
                     'mat_name': f'{spec.tag}_wheel_{side}_{w_idx:02d}_mat',
@@ -451,10 +455,10 @@ def _build_tracked_chassis_nodes(
             rem_mesh = _extract_submesh(smesh, rem_mask)
             vis_nodes.append({
                 'name': f'chassis_chassis_{side}',
-                'positions': _bw_to_dava_pos(rem_mesh.positions),
-                'normals': _bw_to_dava_norm(rem_mesh.normals),
-                'tangents': _bw_to_dava_norm(rem_mesh.tangents) if rem_mesh.tangents is not None else None,
-                'binormals': _bw_to_dava_norm(rem_mesh.binormals) if rem_mesh.binormals is not None else None,
+                'positions': _bw_to_dava_pos(rem_mesh.positions, rot_y_180=rot_ch),
+                'normals': _bw_to_dava_norm(rem_mesh.normals, rot_y_180=rot_ch),
+                'tangents': _bw_to_dava_norm(rem_mesh.tangents, rot_y_180=rot_ch) if rem_mesh.tangents is not None else None,
+                'binormals': _bw_to_dava_norm(rem_mesh.binormals, rot_y_180=rot_ch) if rem_mesh.binormals is not None else None,
                 'uvs': rem_mesh.uvs,
                 'indices': flip_winding(rem_mesh.indices),
                 'mat_name': f'{spec.tag}_chass_{side}_mat',
