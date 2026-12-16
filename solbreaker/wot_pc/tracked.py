@@ -582,7 +582,7 @@ def install_tracked_vehicle(
             recoil_dists=(0.14, 0.14, 0.14) if rapid_recoil else (0.42, 0.38, 0.36),
             marker_height=2.85, shadow_scale=(3.8, 7.2, 1.8),
             enable_suspension=True,
-            suspension_travel=(0.35, 0.55) if spec.hydropneumatic_pitch is not None else (0.09, 0.04),
+            suspension_travel=(0.18, 0.22) if spec.hydropneumatic_pitch is not None else (0.09, 0.04),
             fit_track_chains=spec.fit_track_chains,
             double_barrel=spec.double_barrel,
             hydropneumatic_pitch=spec.hydropneumatic_pitch,
