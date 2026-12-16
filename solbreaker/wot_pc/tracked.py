@@ -497,12 +497,13 @@ def install_tracked_vehicle(
             default_gun_pos=(0.0, 0.3, 1.0), default_weights=('35000', '12000', '14000'),
             default_carrying='1.45 2.15',
         )
-        turret_pref = find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'turret', turret_prim=meta.turret_prim)
+        hull_pref = find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'hull', turret_prim=meta.turret_prim)
+        turret_pref = find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'turret', turret_prim=meta.turret_prim) or hull_pref
         track_pref = _find_track_tex_prefix(pool, meta.base_path, spec.fallback_track_prefix)
         chassis_pref = find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'chassis', turret_prim=meta.turret_prim)
         tex_jobs: list[tuple[str, str | None]] = [
             ('chassis', chassis_pref),
-            ('hull', find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'hull', turret_prim=meta.turret_prim)),
+            ('hull', hull_pref),
             ('turret', turret_pref),
             ('gun', find_tex_prefix(pool, meta.base_path, spec.tex_stem, 'gun', turret_prim=meta.turret_prim) or turret_pref),
             ('track', track_pref or chassis_pref),

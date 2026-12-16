@@ -669,6 +669,26 @@ def _split_double_barrel_gun(
     return left_sub, right_sub, mantlet_sub
 
 
+def _dummy_turret_mesh() -> PrimitiveMesh:
+    """Tiny valid hidden pivot mesh for turretless tank destroyers without Turret_01 primitives."""
+    s = 0.01
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [s, 0.0, 0.0],
+        [0.0, s, 0.0],
+        [0.0, 0.0, s],
+    ], dtype=np.float32)
+    nrm = np.array([
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ], dtype=np.float32)
+    uv = np.zeros((4, 2), dtype=np.float32)
+    tris = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]], dtype=np.int32)
+    return PrimitiveMesh(positions=pos, normals=nrm, uvs=uv, indices=tris)
+
+
 def append_upper_body_nodes(
     pool: PackagePool,
     meta: PcVehicleMeta,
@@ -684,10 +704,13 @@ def append_upper_body_nodes(
 ) -> tuple[dict[str, tuple[float, float, float]], bool, bool]:
     """Load hull/turrets/guns, append to vis_nodes & icon_parts, and build muzzle map."""
     _, hull_meshes = read_part_primitives(pool, meta.base_path, 'Hull', vis_lods)
-    _, turret_meshes = read_part_primitives(pool, meta.base_path, meta.turret_prim, vis_lods)
+    try:
+        _, turret_meshes = read_part_primitives(pool, meta.base_path, meta.turret_prim, vis_lods)
+        turret_mesh = next(iter(turret_meshes.values()))
+    except FileNotFoundError:
+        turret_mesh = _dummy_turret_mesh()
     _, gun_meshes = read_part_primitives(pool, meta.base_path, meta.gun_prim, vis_lods)
     hull_mesh = next(iter(hull_meshes.values()))
-    turret_mesh = next(iter(turret_meshes.values()))
     gun_mesh = next(iter(gun_meshes.values()))
 
     stock_gun_mesh = None
@@ -1032,10 +1055,13 @@ def build_and_write_collision(
     """
     col_lods = ('lod3', 'lod2', 'lod4', 'lod1', 'lod0')
     _, hull_cols = read_part_primitives(pool, meta.base_path, 'Hull', col_lods)
-    _, turret_cols = read_part_primitives(pool, meta.base_path, meta.turret_prim, col_lods)
+    try:
+        _, turret_cols = read_part_primitives(pool, meta.base_path, meta.turret_prim, col_lods)
+        turret_col = next(iter(turret_cols.values()))
+    except FileNotFoundError:
+        turret_col = _dummy_turret_mesh()
     _, gun_cols = read_part_primitives(pool, meta.base_path, meta.gun_prim, col_lods)
     hull_col = next(iter(hull_cols.values()))
-    turret_col = next(iter(turret_cols.values()))
     gun_col = next(iter(gun_cols.values()))
     top_turret_node = 'turret_02' if meta.has_two_turrets else 'turret_01'
 
@@ -1593,6 +1619,16 @@ def register_vehicle_and_modules(
     gun_fx = getattr(spec, 'gun_effects', None) or gun_fx
     top_max_ammo = getattr(spec, 'max_ammo', None)
     top_burst = getattr(spec, 'burst', None)
+    pitch_override = getattr(spec, 'pitch_limits', None)
+    if isinstance(pitch_override, (tuple, list)) and len(pitch_override) == 2:
+        pc_pitch = f'{float(pitch_override[0]):g} {float(pitch_override[1]):g}'
+        gun_pitch_str = pc_pitch
+    elif isinstance(pitch_override, str) and pitch_override.strip():
+        pc_pitch = pitch_override.strip()
+        gun_pitch_str = pc_pitch
+    else:
+        pc_pitch = extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
+        gun_pitch_str = pitch_str
     chassis_tag = f'Chassis_{spec.tag}'
     turret_tag = f'Turret_1_{spec.tag}'
     register_component(client_dir, nation, 'chassis', chassis_tag, spec.chassis_id)
@@ -1615,7 +1651,7 @@ def register_vehicle_and_modules(
             'reloadTime': str(spec.reload_s),
             'aimingTime': str(spec.aim_s),
             'shotDispersionRadius': str(spec.disp),
-            'pitchLimits': pitch_str,
+            'pitchLimits': gun_pitch_str,
             'rotationSpeed': str(float(turret_rot_top)),
             'maxAmmo': top_max_ammo or max_ammo,
         },
@@ -1642,7 +1678,7 @@ def register_vehicle_and_modules(
                 'reloadTime': str(alt_gun.reload_s),
                 'aimingTime': str(alt_gun.aim_s),
                 'shotDispersionRadius': str(alt_gun.disp),
-                'pitchLimits': pitch_str,
+                'pitchLimits': gun_pitch_str,
                 'rotationSpeed': str(float(turret_rot_top)),
                 'maxAmmo': max_ammo,
             },
@@ -1673,7 +1709,7 @@ def register_vehicle_and_modules(
                 'reloadTime': str(st.gun_reload_s),
                 'aimingTime': str(st.gun_aim_s),
                 'shotDispersionRadius': str(st.gun_disp),
-                'pitchLimits': pitch_str,
+                'pitchLimits': gun_pitch_str,
                 'maxAmmo': st.gun_max_ammo or max_ammo,
             },
             clip=st.gun_clip,
@@ -1710,7 +1746,6 @@ def register_vehicle_and_modules(
             },
         )
 
-    pc_pitch = getattr(spec, 'pitch_limits', None) or extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
     top_chassis_entry = {
         'tag': chassis_tag,
         'user_name': names.get(chassis_tag, f'{spec.user_name} Top' if spec.stock is not None else spec.user_name),
