@@ -224,8 +224,10 @@ def _autocannon_advertisement(arena, account_id):
     if barrel is not None:
         from .battle import autocannon_hud_message
         out += autocannon_hud_message(barrel.indicator)
-    if account_id is not None and account_id in arena.players:
-        vehicle = arena.vehicles.get(arena.players[account_id].vehicle_id)
+    players = getattr(arena, 'players', None)
+    if account_id is not None and isinstance(players, dict) and account_id in players:
+        vehicles = getattr(arena, 'vehicles', None)
+        vehicle = vehicles.get(players[account_id].vehicle_id) if isinstance(vehicles, dict) else None
         limits = getattr(getattr(vehicle, 'definition', None), 'hydropneumatic_pitch', (0.0, 0.0))
         if vehicle is not None and limits and (limits[0] != 0.0 or limits[1] != 0.0):
             import math
