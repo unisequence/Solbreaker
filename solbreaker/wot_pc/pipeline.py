@@ -1058,8 +1058,13 @@ def build_and_write_collision(
     try:
         _, turret_cols = read_part_primitives(pool, meta.base_path, meta.turret_prim, col_lods)
         turret_col = next(iter(turret_cols.values()))
+        # WoT PC turretless TDs ship a 1-triangle (3-vertex, <10 cm) pivot stub as Turret_01.
+        # Omit it from CollisionMeshes so Blitz/Solbreaker recognizes the vehicle as casemate/turretless.
+        if (len(turret_col.positions) < 4
+                or float(np.max(turret_col.positions.max(axis=0) - turret_col.positions.min(axis=0))) < 0.2):
+            turret_col = None
     except FileNotFoundError:
-        turret_col = _dummy_turret_mesh()
+        turret_col = None
     _, gun_cols = read_part_primitives(pool, meta.base_path, meta.gun_prim, col_lods)
     hull_col = next(iter(hull_cols.values()))
     gun_col = next(iter(gun_cols.values()))
@@ -1075,11 +1080,6 @@ def build_and_write_collision(
     hull_tris = _strip_small_hull_attachments(hull_pos, flip_winding(hull_col.indices))
     hull_pos, hull_nrm, hull_uvs, hull_tris = _decimate_collision_mesh(hull_pos, hull_nrm, hull_col.uvs, hull_tris, 320)
 
-    tur_pos = _bw_to_dava_pos(turret_col.positions)
-    tur_nrm = _bw_to_dava_norm(turret_col.normals)
-    tur_tris = _strip_small_hull_attachments(tur_pos, flip_winding(turret_col.indices), max_extent=0.80)
-    tur_pos, tur_nrm, tur_uvs, tur_tris = _decimate_collision_mesh(tur_pos, tur_nrm, turret_col.uvs, tur_tris, 240)
-
     gun_pos, gun_nrm, gun_uvs, gun_tris = _decimate_collision_mesh(
         _bw_to_dava_pos(gun_col.positions, rot_y_180=True),
         _bw_to_dava_norm(gun_col.normals, rot_y_180=True),
@@ -1094,16 +1094,21 @@ def build_and_write_collision(
             'indices': hull_tris, 'mat_name': 'armor_1', 'armor_id': 1,
             'tri_armor_ids': _assign_zone_armor_ids(hull_pos, hull_nrm, hull_tris, pc_hull, is_turret=False),
         },
-        {
+    ]
+    if turret_col is not None:
+        tur_pos = _bw_to_dava_pos(turret_col.positions)
+        tur_nrm = _bw_to_dava_norm(turret_col.normals)
+        tur_tris = _strip_small_hull_attachments(tur_pos, flip_winding(turret_col.indices), max_extent=0.80)
+        tur_pos, tur_nrm, tur_uvs, tur_tris = _decimate_collision_mesh(tur_pos, tur_nrm, turret_col.uvs, tur_tris, 240)
+        coll_nodes.append({
             'name': top_turret_node, 'positions': tur_pos, 'normals': tur_nrm, 'uvs': tur_uvs,
             'indices': tur_tris, 'mat_name': 'armor_1', 'armor_id': 1,
             'tri_armor_ids': _assign_zone_armor_ids(tur_pos, tur_nrm, tur_tris, pc_top_turret, is_turret=True),
-        },
-        {
-            'name': 'gun_05', 'positions': gun_pos, 'normals': gun_nrm, 'uvs': gun_uvs,
-            'indices': gun_tris, 'mat_name': 'armor_1', 'armor_id': 1,
-        },
-    ]
+        })
+    coll_nodes.append({
+        'name': 'gun_05', 'positions': gun_pos, 'normals': gun_nrm, 'uvs': gun_uvs,
+        'indices': gun_tris, 'mat_name': 'armor_1', 'armor_id': 1,
+    })
     if meta.has_two_turrets and meta.stock_turret_prim is not None:
         _, st_cols = read_part_primitives(pool, meta.base_path, meta.stock_turret_prim, col_lods)
         st_col = next(iter(st_cols.values()))
