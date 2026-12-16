@@ -4068,9 +4068,31 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         snapshot = self._movable_armor_snapshot_at(vehicle, now)
         if snapshot is None:
             return
-        if vehicle.movable_armor_state != snapshot:
+        previous = vehicle.movable_armor_state
+        if previous != snapshot:
             vehicle.movable_armor_state = snapshot
             self.emit('armor_states', vehicle.entity_id, states=snapshot, at=now)
+            if previous is not None and getattr(self, 'started', False):
+                from .sense_leakage.media import Media, Mount, Sound
+                if self.sense_media is None:
+                    self.sense_media = Media()
+                controller = getattr(getattr(vehicle, 'definition', None), 'armor_states_controller', None)
+                is_health = (controller is not None
+                             and any(getattr(row, 'kind', None) == 'health' for row in controller.states))
+                activated = any(ident == 1 and enabled for ident, enabled in snapshot.states)
+                if is_health:
+                    # Native movable_armor.bnk (814572545) -> play_mov_armor_oth28_sturmfeur (2456164762)
+                    sound = Sound(814572545, 2456164762, mount=Mount.HULL, gain=1.0, clip_duration_ms=1700)
+                    duration = 1750
+                elif activated:
+                    # Native ability_halloween_2021.bnk (1662939741) -> play_hlwn_2021_abl_shield_on (1238221359)
+                    sound = Sound(1662939741, 1238221359, mount=Mount.HULL, gain=1.0, lifetime_ms=2500)
+                    duration = 2500
+                else:
+                    # Native ability_halloween_2021.bnk (1662939741) -> play_hlwn_2021_abl_shield_off (1441309443)
+                    sound = Sound(1662939741, 1441309443, mount=Mount.HULL, gain=1.0, clip_duration_ms=700)
+                    duration = 750
+                self.sense_media.cue(self, owner=vehicle, sounds=(sound,), duration_ms=duration, now=now)
 
     def _armor_state_segments(self, start, end):
         """Fractions split at ArmorMover expiries strictly inside one sim step."""
@@ -5275,13 +5297,23 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.speed = (landing.velocity[0]*math.sin(vehicle.pose.yaw)
                              + landing.velocity[1]*math.cos(vehicle.pose.yaw))
         previous_speed = vehicle.speed
+        internal_fwd = float(getattr(vehicle.definition, 'internal_track_forward', 0.0) or 0.0)
+        internal_bwd = float(getattr(vehicle.definition, 'internal_track_backward', 0.0) or 0.0)
+        emergency_drive = False
         if broken:
-            forward = turn = 0
+            turn = 0
+            if forward < 0 and internal_bwd > 0.:
+                emergency_drive = True
+            elif forward > 0 and internal_fwd > 0.:
+                emergency_drive = True
+            else:
+                forward = 0
         engine = self.engines.get(vehicle.entity_id)
         if engine is not None and engine.destroyed:
             # A destroyed engine is immobilized on the ground. In flight,
             # retain Bullet's existing momentum/gravity path without a snap.
             forward = turn = 0
+            emergency_drive = False
             if vehicle.alive and not airborne and not ground_motion_active and landing is None:
                 vehicle.speed = 0.
         # Held track input still drives engine audio during flight.
@@ -5312,6 +5344,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if getattr(self, 'football_rules', None) is not None:
                 top_forward *= 1.45
                 top_reverse *= 1.55
+            if emergency_drive:
+                top_forward *= internal_fwd
+                top_reverse *= internal_bwd
             target = forward*(top_forward if forward>0 else top_reverse)*surface_cos
             # Turn rate takes only the timed rotation factor, never the engine one.
             turn_rate = ((assets.rotation_speed if assets else math.radians(35))
@@ -5340,7 +5375,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                                 5*fuel*vehicle.engine_factor*mode_power*sandbox.boost_factor(vehicle, sandbox.BOOST_POWER))
             if not vehicle.alive:
                 acceleration = 5.
-            elif broken:
+            elif broken and not emergency_drive:
                 # An input lease expiring is not a brake impulse. The broken
                 # belts supply their passive contact drag below, including when
                 # both are torn; they cannot power or pivot a stopped hull.
@@ -5389,7 +5424,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 vehicle.speed, target, acceleration, slope, rolling_step, dt)
             if instant_brake:
                 vehicle.speed = 0.
-        if track_motion is not None:
+        if track_motion is not None and not emergency_drive:
             before_drag = vehicle.speed
             passive = passive_track_step(vehicle.speed,track_motion.yaw_rate,
                                          left_broken,right_broken,dt)
@@ -5410,6 +5445,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             planar_velocity,residual_slip = skid_velocity(
                 velocity,middle_yaw,along,grip*dt)
             planar_displacement = tuple(v*dt for v in planar_velocity)
+        elif track_motion is not None and emergency_drive:
+            fx, fz = math.sin(vehicle.pose.yaw), math.cos(vehicle.pose.yaw)
+            planar_velocity = (fx * vehicle.speed, fz * vehicle.speed)
+            planar_displacement = (planar_velocity[0] * dt, planar_velocity[1] * dt)
+            track_motion.velocity = planar_velocity
+            track_motion.yaw_rate = 0.
         effort = getattr(self.world,'set_drive_effort',None) if self.world else None
         if callable(effort):
             effort(vehicle.entity_id,

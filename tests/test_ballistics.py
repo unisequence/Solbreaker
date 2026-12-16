@@ -295,3 +295,93 @@ class BallisticSweepTests(TestCase):
         arena._sync_movable_armor(vehicle, 3.0)
         self.assertEqual(vehicle.movable_armor_state, MovableArmorStateSnapshot(((0, True), (1, False))))
         self.assertEqual(len(emitted), 2)
+
+    def test_titan_armor_transition_triggers_native_wwise_shield_sound(self):
+        from solbreaker.arena import Arena
+        from solbreaker.armor import MovableArmorStateSnapshot
+        from solbreaker.consumables import ACTIVE, ConsumableSpec, ConsumableState
+        from solbreaker.vehicle_data import ArmorState, ArmorStatesController
+
+        controller = ArmorStatesController((
+            ArmorState(0, ('hull.armor_14',), 'default', True, None, True),
+            ArmorState(1, ('hull.armor_10',), 'default', False, None, False),
+        ))
+        spec = ConsumableSpec(
+            ident=73, compact_id=18699, tag='armorMover',
+            duration=17.0, cooldown=60.0,
+            armor_activate_state=1, armor_deactivate_state=0,
+        )
+        cstate = ConsumableState(spec)
+        vehicle = SimpleNamespace(
+            entity_id=200,
+            generation=0,
+            alive=True,
+            health=1500,
+            max_health=1500,
+            consumables=(cstate,),
+            definition=SimpleNamespace(armor_states_controller=controller),
+            movable_armor_state=MovableArmorStateSnapshot(((0, True), (1, False))),
+        )
+        arena = Arena.__new__(Arena)
+        arena.started = True
+        arena.finished_at = None
+        arena.vehicles = {200: vehicle}
+        arena.sense_media = None
+        emitted = []
+        arena.emit = lambda *args, **kwargs: emitted.append((args, kwargs))
+
+        # Activate consumable -> shield_on sound (1662939741 / 1238221359)
+        cstate.started_at = 2.0
+        cstate.active_until = 19.0
+        cstate.ready_at = 79.0
+        cstate.uses = 1
+        arena._sync_movable_armor(vehicle, 2.5)
+        media_events = [kw for args, kw in emitted if args[0] == 'sense_media_start' and 'sound' in kw]
+        self.assertEqual(len(media_events), 1)
+        _, snd_on = media_events[0]['sound']
+        self.assertEqual((snd_on.bank, snd_on.event), (1662939741, 1238221359))
+
+        # Expire consumable -> shield_off sound (1662939741 / 1441309443)
+        arena._sync_movable_armor(vehicle, 20.0)
+        media_events = [kw for args, kw in emitted if args[0] == 'sense_media_start' and 'sound' in kw]
+        self.assertEqual(len(media_events), 2)
+        _, snd_off = media_events[1]['sound']
+        self.assertEqual((snd_off.bank, snd_off.event), (1662939741, 1441309443))
+
+    def test_internal_track_allows_emergency_reverse_on_broken_track(self):
+        from solbreaker.arena import Arena
+        from solbreaker.collision import Pose
+        from solbreaker.modules import TRACK_EXTRAS, TrackSpec, TrackState
+
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='Yoh', team=1)], b'', terrain, now=1.0, solo=True)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.0)
+        v = arena.vehicle_for(1)
+        v.definition = SimpleNamespace(
+            name='M-6-Y',
+            internal_track_forward=0.0,
+            internal_track_backward=0.5,
+            drive=None,
+            weapon=SimpleNamespace(pump_reload_times=(), shells=(), heat_per_round=0., burst_count=1),
+            track_spec=TrackSpec(100., 80., 60., 10.),
+        )
+        tstate = TrackState(TrackSpec(100., 80., 60., 10.))
+        tstate.damage(100., 1.0)
+        self.assertTrue(tstate.broken)
+        v.tracks = {next(iter(TRACK_EXTRAS)): tstate}
+        v.speed = 0.0
+        v.pose = Pose((0., 0., 0.), 0.)
+
+        # Pressing W (forward=1) on broken track stays stopped
+        v.flags = 1
+        for i in range(10):
+            arena.step(1.0 + (i + 1) * 0.05)
+        self.assertAlmostEqual(v.speed, 0.0, places=3)
+
+        # Pressing S (reverse=2) engages InternalTrack emergency reverse
+        v.flags = 2
+        for i in range(10, 25):
+            arena.step(1.0 + (i + 1) * 0.05)
+        self.assertLess(v.speed, -1.0)
+        self.assertGreaterEqual(v.speed, -2.6)  # capped at ~5.0 * 0.5 = 2.5 m/s

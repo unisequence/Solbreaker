@@ -173,6 +173,18 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             install_banana(lab)
             install_megaphone(lab)
             install_swapper(lab)
+            from . import dvpl as _dvpl
+            from .sense_leakage.custom_audio import install_banks, read_bank
+            titan_banks = []
+            for bnk_name in ('movable_armor.bnk.dvpl', 'ability_halloween_2021.bnk.dvpl'):
+                bnk_src = lab / 'client' / 'Data' / 'WwiseSound' / bnk_name
+                if bnk_src.is_file():
+                    try:
+                        titan_banks.append(read_bank(_dvpl.read(bnk_src)))
+                    except (OSError, ValueError):
+                        pass
+            if titan_banks:
+                install_banks(lab, tuple(titan_banks))
             from .runtime_config import RuntimeConfig
             if RuntimeConfig.from_env().sense_media_demo:
                 from .sense_leakage.custom_audio import demo_bank, install_banks

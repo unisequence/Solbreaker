@@ -380,6 +380,9 @@ class VehicleDefinition:
     tier: int = 1  # Actual vehicle level from the national catalog, not component level.
     view_range: float = 250.
     spotting: SpottingProfile = SpottingProfile()
+    # Emergency/reserve track speed multipliers when one or both tracks are broken (Yoh branch, etc.).
+    internal_track_forward: float = 0.0
+    internal_track_backward: float = 0.0
 
     def __post_init__(self):
         if type(self.tier) is not int or not 1 <= self.tier <= 10:
@@ -981,6 +984,21 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
     track_fields = ('maxHealth','maxRegenHealth','hysteresisHealth','healthRegenPerSec')
     track_spec = (TrackSpec(*(scalar(chassis,f) for f in track_fields))
                   if all(chassis.findtext(f) is not None for f in track_fields) else None)
+    internal_fwd, internal_bwd = 0.0, 0.0
+    internal_node = vehicle.find('.//internalTrack')
+    if internal_node is not None:
+        fwd_vals, bwd_vals = [], []
+        for lim in internal_node.findall('limitation'):
+            f_txt = lim.findtext('forwardSpeedLimit')
+            b_txt = lim.findtext('backwardSpeedLimit')
+            if f_txt is not None:
+                fwd_vals.append(max(0.0, min(1.0, float(f_txt))))
+            if b_txt is not None:
+                bwd_vals.append(max(0.0, min(1.0, float(b_txt))))
+        if fwd_vals:
+            internal_fwd = min(fwd_vals)
+        if bwd_vals:
+            internal_bwd = min(bwd_vals)
     gun_spec = None
     if gun.findtext('maxRegenHealth') is not None and gun.findtext('hitTester/collisionModel'):
         # Per-gun armor/gun chance (M2 20mm: 0) overrides the common gun kind (.33).
@@ -1039,7 +1057,9 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         track_spec=track_spec,gun_spec=gun_spec,armor_states_controller=controller,
         tier=int(listing.findtext('level')),
         view_range=float(turret.findtext('circularVisionRadius', '250')),
-        spotting=_spotting_profile(root, vehicle, turret, gun, listing))
+        spotting=_spotting_profile(root, vehicle, turret, gun, listing),
+        internal_track_forward=internal_fwd,
+        internal_track_backward=internal_bwd)
     for asset in (definition.collision_asset,definition.visual_asset):
         for suffix in ('.sc2.dvpl','.scg.dvpl'):
             if not Path(str(asset)+suffix).is_file():
