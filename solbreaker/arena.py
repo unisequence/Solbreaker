@@ -5678,9 +5678,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         new_yaw = p.yaw
         yaw_lo, yaw_hi = vehicle.gun.yaw_limits
         fixed_mount = (abs(yaw_lo) < 0.02 and abs(yaw_hi) < 0.02)
-        manual_turn = bool(vehicle.flags & 12)
+        manual_drive = bool(vehicle.flags & 15)
         tracks_ok = not any(t.broken for t in vehicle.tracks.values())
-        if active and fixed_mount and not manual_turn and tracks_ok and abs(yaw_err) > 1e-4:
+        if active and fixed_mount and not manual_drive and tracks_ok and abs(yaw_err) > 1e-4:
             base_rot = (self.world.assets_for(vehicle.entity_id).rotation_speed
                         if self.world is not None else vehicle.definition.drive.rotation)
             yaw_rate = min(base_rot, math.radians(55.0)) * vehicle.effective_hull_rotation_factor

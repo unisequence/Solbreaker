@@ -187,7 +187,7 @@ def _autocannon_hud():
 
 def _hydro_hud():
     """Translucent siege/hydropneumatic brackets & pitch degree readouts flanking the reticle."""
-    w, h = 280., 160.
+    w, h = 320., 160.
 
     def _brackets(name, color):
         # Left & right translucent vertical arcs with top/bottom/center ticks
@@ -217,11 +217,11 @@ def _hydro_hud():
     def _deg_label(name, x, align):
         return {
             'class': 'UIStaticText', 'name': name, 'input': False,
-            'position': [x, h / 2. - 11.], 'size': [46., 22.],
+            'position': [x, h / 2. - 28.], 'size': [46., 22.],
             'components': {'UITextComponent': {
-                'text': '0°', 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': 13.,
-                'align': [align, 'VCENTER'], 'color': [.82, .96, .90, .78],
-                'shadowColor': [.06, .08, .10, .75], 'shadowOffset': [0., 1.],
+                'text': '0°', 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': 14.,
+                'align': [align, 'VCENTER'], 'color': [.84, .98, .92, .88],
+                'shadowColor': [.06, .08, .10, .82], 'shadowOffset': [0., 1.],
             }},
         }
 
