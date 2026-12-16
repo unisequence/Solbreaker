@@ -275,6 +275,32 @@ class RequiredWotPcAssetsTests(unittest.TestCase):
             self.required.install_required(self.lab, packages=self.lab/'WoT', report=lambda _: None)
         self.assertFalse(self.required.assets_ready(self.lab))
 
+    def test_reuses_valid_cache_without_launching_downloader(self):
+        from solbreaker.wot_pc import depot
+
+        cached = self.lab/'runtime/wot-pc-cache'/depot.PACKAGE_PATH
+        cached.mkdir(parents=True)
+        for family in depot.PACKAGE_GROUPS:
+            with ZipFile(cached/f'{family}.pkg', 'w') as archive:
+                archive.writestr('placeholder.txt', b'ok')
+        with patch('solbreaker.wot_pc.depot.download_packages') as download:
+            self.required.install_required(self.lab, report=lambda _: None)
+            download.assert_not_called()
+        self.assertTrue(self.required.assets_ready(self.lab))
+        self.install.assert_called_once()
+        self.assertEqual(self.install.call_args.args[0], cached.resolve())
+
+    def test_choose_packages_resolves_nested_res_packages(self):
+        from solbreaker.wot_pc import depot
+
+        nested = self.lab/'WoT'/'ru/res/packages'
+        nested.mkdir(parents=True)
+        for family in depot.PACKAGE_GROUPS:
+            with ZipFile(nested/f'{family}.pkg', 'w') as archive:
+                archive.writestr('placeholder.txt', b'ok')
+        self.required.install_required(self.lab, packages=self.lab/'WoT', report=lambda _: None)
+        self.assertEqual(self.install.call_args.args[0], nested.resolve())
+
     def test_catalog_update_preserves_hardlinked_original(self):
         from solbreaker.wot_pc.blitz_xml import register_shell
 

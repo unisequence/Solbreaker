@@ -154,7 +154,7 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
         if not missing:
             return
         if packages is None:
-            from .depot import download_packages
+            from .depot import download_packages, find_cached_packages
 
             default_cache = lab/'runtime/wot-pc-cache'
             pointer = lab / CACHE_POINTER
@@ -173,21 +173,28 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
                 cache = current_cache_dir(lab)
                 if cache == default_cache and cache.resolve() != cache:
                     raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
-            if check_disk_space:
-                free = disk_free_bytes(cache)
-                existing = _dir_size(cache)
-                needed = max(0, REQUIRED_CACHE_BYTES - existing)
-                if free is not None and free < needed:
-                    free_gib = free / (1024 ** 3)
-                    need_gib = needed / (1024 ** 3)
-                    raise ValueError(
-                        f'Недостаточно места на диске ({free_gib:.1f} ГиБ свободно, нужно ~{need_gib:.1f} ГиБ). '
-                        'Выбери другую папку загрузки.'
-                    )
-            report('Проверяем кеш пакетов WoT…')
-            packages = download_packages(cache, run_command=run_download)
+            cached_packages = find_cached_packages(cache)
+            if cached_packages is not None:
+                report('Используем готовый кеш пакетов WoT…')
+                packages = cached_packages
+            else:
+                if check_disk_space:
+                    free = disk_free_bytes(cache)
+                    existing = _dir_size(cache)
+                    needed = max(0, REQUIRED_CACHE_BYTES - existing)
+                    if free is not None and free < needed:
+                        free_gib = free / (1024 ** 3)
+                        need_gib = needed / (1024 ** 3)
+                        raise ValueError(
+                            f'Недостаточно места на диске ({free_gib:.1f} ГиБ свободно, нужно ~{need_gib:.1f} ГиБ). '
+                            'Выбери другую папку загрузки.'
+                        )
+                report('Проверяем кеш пакетов WoT…')
+                packages = download_packages(cache, run_command=run_download)
         else:
-            packages = Path(packages).expanduser().resolve()
+            from .depot import resolve_packages_dir
+
+            packages = resolve_packages_dir(packages)
             if not packages.is_dir():
                 raise ValueError('Укажи существующую папку res/packages из установки World of Tanks.')
         for key, (specs, installer) in registry.items():

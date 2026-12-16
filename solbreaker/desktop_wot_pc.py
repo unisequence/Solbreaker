@@ -130,6 +130,7 @@ class RequiredAssetsDialog(QDialog):
         self.close_button = button(tr('Закрыть'), self.reject)
         self.use_folder = button(tr('Выбрать пакеты WoT'), self.choose_packages)
         self.download = button(tr('Скачать и установить'), lambda: self.start(), True)
+        self._update_cache_label()
         row.addWidget(self.close_button)
         row.addStretch()
         row.addWidget(self.use_folder)
@@ -157,6 +158,13 @@ class RequiredAssetsDialog(QDialog):
                          if cached >= 1024 ** 3
                          else f'{cached / (1024 ** 2):.0f} {tr("МиБ")}')
             self.clear_cache_btn.setText(tr('Очистить кеш ({size})').format(size=size_text))
+        if hasattr(self, 'download'):
+            from .wot_pc.depot import find_cached_packages
+            try:
+                ready = find_cached_packages(self.cache_dir) is not None
+            except (ValueError, OSError):
+                ready = False
+            self.download.setText(tr('Установить из кеша') if ready else tr('Скачать и установить'))
 
     def clear_cache(self):
         if self.worker is not None:

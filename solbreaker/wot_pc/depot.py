@@ -60,6 +60,44 @@ def _check_unlinked_packages(cache, packages):
                     raise ValueError(f'Linked path in the WoT cache: {path}')
 
 
+def find_cached_packages(cache):
+    """Return an existing valid res/packages directory inside cache, or None."""
+    cache = Path(cache).expanduser().resolve()
+    if not cache.is_dir():
+        return None
+    for candidate in _package_candidates(cache):
+        _check_unlinked_packages(cache, candidate)
+        if not _groups_with_missing_packages(candidate):
+            return candidate
+    return None
+
+
+def resolve_packages_dir(path):
+    """Resolve a user-chosen WoT root, cache root, or res/packages directory."""
+    target = Path(path).expanduser().resolve()
+    if not target.is_dir():
+        return target
+    if any(p.is_file() and p.suffix.lower() == '.pkg' for p in target.iterdir()):
+        return target
+    candidates = []
+    direct = target / PACKAGE_SUBPATH
+    if direct.is_dir():
+        candidates.append(direct)
+    for entry in sorted(target.iterdir()):
+        if entry.name.startswith('.') or not entry.is_dir():
+            continue
+        sub = entry / PACKAGE_SUBPATH
+        if sub.is_dir():
+            candidates.append(sub)
+    for candidate in candidates:
+        if not _groups_with_missing_packages(candidate):
+            return candidate
+    for candidate in candidates:
+        if any(p.is_file() and p.suffix.lower() == '.pkg' for p in candidate.iterdir()):
+            return candidate
+    return target
+
+
 def download_packages(cache, *, downloader=None, run_command=None):
     """Let Steam select the account's regional depot and validate cached chunks."""
     cache = Path(cache).expanduser().resolve()
