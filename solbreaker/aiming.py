@@ -249,7 +249,8 @@ class GunAim:
 
     def packed(self):
         yaw = int((self.yaw+math.pi)*1024/math.tau) & 1023
-        pitch = round((self.pitch-self.PACKED_MIN)*63/(self.PACKED_MAX-self.PACKED_MIN))
+        span = self.PACKED_MAX - self.PACKED_MIN
+        pitch = round((self.pitch-self.PACKED_MIN)*63/span) if span > 1e-6 else 31
         return struct.pack('<H', (yaw << 6) | max(0, min(63, pitch)))
 
     def ray(self, position, hull_yaw, hull_pitch=0., hull_roll=0.):
