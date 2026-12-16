@@ -5652,7 +5652,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             base_pitch = p.pitch - vehicle.hydro_pitch if abs(p.pitch) > 1e-6 and abs(p.pitch - vehicle.hydro_pitch) < 1e-5 else p.pitch
         airborne = (self.world is not None and vehicle.entity_id in self.world.motion
                     and not self.world.motion[vehicle.entity_id].grounded)
-        active = bool(vehicle.alive and not airborne and abs(vehicle.speed) <= 4.5)
+        active = bool(vehicle.alive and not airborne and abs(vehicle.speed) <= 6.0)
         vehicle.hydro_active = active
 
         desired_pitch = 0.0
@@ -5673,9 +5673,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     yaw_err = math.atan2(lx, lz)
                     fwd = max(0.2, horiz - vehicle.gun.GUN[2])
                     raw_pitch = math.atan2(vehicle.gun.GUN[1] - ly, fwd)
-                    # Only tilt the hull once the nose is roughly facing the aim direction
-                    # so free-looking sideways/behind in 3rd-person doesn't pitch the hull wildly.
-                    align = max(0.0, math.cos(yaw_err))
+                    # Full pitch within ±35 deg forward cone; taper smoothly when looking sideways/back.
+                    ay = abs(yaw_err)
+                    align = 1.0 if ay <= 0.61 else max(0.0, 1.0 - (ay - 0.61) / 0.96)
                     desired_pitch = max(limits[0], min(limits[1], raw_pitch * align))
             else:
                 desired_pitch = max(limits[0], min(limits[1], vehicle.gun.pitch))
@@ -5688,7 +5688,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if active and fixed_mount and not manual_drive and tracks_ok and abs(yaw_err) > 1e-4:
             base_rot = (self.world.assets_for(vehicle.entity_id).rotation_speed
                         if self.world is not None else vehicle.definition.drive.rotation)
-            yaw_rate = min(base_rot, math.radians(55.0)) * vehicle.effective_hull_rotation_factor
+            yaw_rate = min(base_rot, math.radians(68.0)) * vehicle.effective_hull_rotation_factor
             max_yaw_step = yaw_rate * dt
             step_yaw = max(-max_yaw_step, min(max_yaw_step, yaw_err))
             new_yaw = wrap(p.yaw + step_yaw)
@@ -5702,7 +5702,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     vel = motion.velocity if motion is not None else (0.0, 0.0, 0.0)
                     unified.relocate(vehicle.entity_id, new_ground, velocity=vel, grounded=True)
 
-        max_pitch_step = math.radians(24.0) * dt
+        max_pitch_step = math.radians(34.0) * dt
         delta = desired_pitch - vehicle.hydro_pitch
         if abs(delta) <= max_pitch_step:
             vehicle.hydro_pitch = desired_pitch

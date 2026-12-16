@@ -912,6 +912,7 @@ def _assign_zone_armor_ids(
     tc = pos[tris].mean(axis=1)
     z_lo, z_hi = float(pos[:, 2].min()), float(pos[:, 2].max())
     z_span = max(z_hi - z_lo, 0.1)
+    y_mid = 0.5 * (float(pos[:, 1].min()) + float(pos[:, 1].max()))
     lfp_z_cut = z_lo + 0.42 * z_span
     roof_z_cut = z_lo + 0.65 * z_span
     floor_z_cut = z_lo + 0.35 * z_span
@@ -920,8 +921,9 @@ def _assign_zone_armor_ids(
     ids = np.full(m, side_id, dtype=np.int32)
     # Rear faces (-Y)
     ids[tn[:, 1] < -0.35] = rear_id
-    # Front faces (+Y), including steeply sloped UFP (up to ~73 deg); split UFP/LFP on hull
-    front_mask = tn[:, 1] > 0.28
+    # Front faces (+Y), including extreme wedge UFPs (Strv 103 / UDES 03 up to ~82 deg); split UFP/LFP on hull
+    wedge_ufp = ((tn[:, 1] > 0.14) & (tc[:, 1] > y_mid) & (tn[:, 2] > 0.5)) if not is_turret else np.zeros(m, dtype=bool)
+    front_mask = (tn[:, 1] > 0.28) | wedge_ufp
     ids[front_mask] = front_id
     if not is_turret and lfp_id != front_id:
         ids[front_mask & (tc[:, 2] < lfp_z_cut)] = lfp_id
@@ -929,7 +931,7 @@ def _assign_zone_armor_ids(
     if is_turret:
         ids[(tc[:, 2] > cupola_z_cut) & (tn[:, 2] <= 0.92)] = rear_id
     # Only truly flat upper/lower plates count as roof/floor so sloped UFPs stay front armor
-    ids[(tn[:, 2] > 0.92) & (tc[:, 2] > roof_z_cut)] = roof_id
+    ids[(tn[:, 2] > 0.92) & (tc[:, 2] > roof_z_cut) & ~wedge_ufp] = roof_id
     ids[(tn[:, 2] < -0.90) & (tc[:, 2] < floor_z_cut)] = floor_id
     return ids
 
