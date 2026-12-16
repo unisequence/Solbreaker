@@ -1060,7 +1060,8 @@ def upgrade_form(lab, manifest, *, use_external_source=True):
         raw = dvpl.decode(original)
         if relative == FORM:
             if manifest.get('battle_settings_ui_version') == 3:
-                source = Path(manifest.get('source_game', manifest['game']))/'Data'/FORM
+                raw_src = Path(manifest.get('source_game', manifest['game']))/'Data'/FORM
+                source = raw_src if raw_src.is_file() else target
                 document = yaml.safe_load(dvpl.read(source))
                 patch_form(document)
                 changed = True

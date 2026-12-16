@@ -143,9 +143,11 @@ def install(lab):
         raise ValueError('Replay UI manifest must be a private regular file')
     manifest = json.loads(manifest_path.read_text())
     game = Path(manifest['game']).resolve(strict=True)
-    pinned = Path(manifest.get('source_game', game)).resolve(strict=True)
+    raw_pinned = Path(manifest.get('source_game', game))
+    pinned = raw_pinned.resolve(strict=True) if raw_pinned.is_dir() else game
     client = lab/'client'
-    if client.is_symlink() or not client.is_dir() or client.is_relative_to(pinned):
+    allow_self = pinned == client.resolve() if client.is_dir() else False
+    if client.is_symlink() or not client.is_dir() or (client.is_relative_to(pinned) and not allow_self):
         raise ValueError('Replay UI client must be a private directory')
     patches = patched_resources(game)
     overrides = manifest.get('ui_overrides', {})

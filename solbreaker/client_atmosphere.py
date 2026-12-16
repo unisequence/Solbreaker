@@ -48,8 +48,11 @@ def install_weather_maps(lab, manifest, *, use_external_source=True):
     catalog = data/MAP_CATALOG_RESOURCE
     if not catalog.is_file() or manifest.get('weather_maps_version') == 1:
         return manifest
-    source = (Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
-              if use_external_source else (lab/'client').resolve(strict=True))
+    raw_source = Path(manifest.get('source_game', manifest['game']))
+    if use_external_source and raw_source.is_dir():
+        source = raw_source.resolve(strict=True)
+    else:
+        source = (lab/'client').resolve(strict=True)
     rows = yaml.safe_load(dvpl.read(catalog))
     maps = rows['maps']
     local_directory(data, source)
@@ -147,7 +150,11 @@ def apply_preset(lab, manifest, preset, *, mines_only=False):
     names = selected | tracked.keys() | ({MINES} if legacy_mines else set())
     if not names:
         return
-    source = Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+    raw_source = Path(manifest.get('source_game', manifest['game']))
+    if raw_source.is_dir():
+        source = raw_source.resolve(strict=True)
+    else:
+        source = (lab/'client').resolve(strict=True)
     manifest_path = lab/'manifest.json'
     pending = {}
     final = {}

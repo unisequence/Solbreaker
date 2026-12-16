@@ -61,7 +61,8 @@ def restore(lab, source):
         client = lab/'client'
         require_executable_idle(client/'wotblitz.exe')
         game = Path(manifest['game']).resolve(strict=True)
-        original = Path(manifest.get('source_game', manifest['game'])).resolve(strict=True)
+        raw_orig = Path(manifest.get('source_game', manifest['game']))
+        original = raw_orig.resolve(strict=True) if raw_orig.is_dir() else game
         roots = (game, original)
         stock = dvpl.read(original/SCENE)
         if hashlib.sha256(stock).hexdigest() != SCENE_SHA256:
