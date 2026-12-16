@@ -2857,7 +2857,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def shot_ray(self, vehicle):
         p = vehicle.pose
-        if self.world is not None:
+        if self.world is not None and abs(getattr(vehicle, 'hydro_pitch', 0.0)) <= 1e-4:
             rotation = self.world._dynamic_rotation(vehicle.entity_id)
             if rotation is not None:
                 return vehicle.gun.ray_rotation(p.position,rotation)
@@ -2866,7 +2866,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _ability_ray(self, vehicle):
         pose = vehicle.pose
         dyn_rot = getattr(self.world, '_dynamic_rotation', None) if self.world is not None else None
-        rotation = dyn_rot(vehicle.entity_id) if callable(dyn_rot) else None
+        rotation = (dyn_rot(vehicle.entity_id)
+                    if callable(dyn_rot) and abs(getattr(vehicle, 'hydro_pitch', 0.0)) <= 1e-4
+                    else None)
         if rotation is None:
             rotation = matrix(pose.yaw, pose.pitch, pose.roll)
         point = None
@@ -5689,7 +5691,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             new_yaw = wrap(p.yaw + step_yaw)
             if self.world is not None and vehicle.entity_id in self.world.poses:
                 wp = self.world.poses[vehicle.entity_id]
-                self.world.poses[vehicle.entity_id] = Pose(wp.position, new_yaw, wp.pitch, wp.roll)
+                new_ground = Pose(wp.position, new_yaw, wp.pitch, wp.roll)
+                self.world.poses[vehicle.entity_id] = new_ground
+                unified = getattr(self.world, '_unified_physics', None)
+                if unified is not None:
+                    motion = self.world.motion.get(vehicle.entity_id)
+                    vel = motion.velocity if motion is not None else (0.0, 0.0, 0.0)
+                    unified.relocate(vehicle.entity_id, new_ground, velocity=vel, grounded=True)
 
         max_pitch_step = math.radians(24.0) * dt
         delta = desired_pitch - vehicle.hydro_pitch
