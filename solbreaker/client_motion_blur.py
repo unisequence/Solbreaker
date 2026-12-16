@@ -75,6 +75,12 @@ def battle_framebuffer(source):
         if old_passives is not None:
             root['children'].remove(old_passives)
         root['children'].insert(-1, passive_hud)
+    hydro_hud = _hydro_hud()
+    old_hydro = next((node for node in root['children'] if node.get('name') == 'SolHydroHUD'), None)
+    if old_hydro != hydro_hud:
+        if old_hydro is not None:
+            root['children'].remove(old_hydro)
+        root['children'].insert(-1, hydro_hud)
     if 'SolAimTime' in names:
         picker = next((node for node in root['children'] if node.get('name') == 'SolBossPicker'), {})
         supplier = next((node for node in _walk(picker) if node.get('name') == 'Role6'), None)
@@ -92,7 +98,7 @@ def battle_framebuffer(source):
             if (not quick_changed and artwork_current and badge_current and bonus_current and salvo_current
                     and old_passives == passive_hud
                     and old_vote == vote_hud and old_draw == draw_hud and old_heat == heat_hud
-                    and old_magazine == magazine
+                    and old_magazine == magazine and old_hydro == hydro_hud
                     and {'SolAutoRecovery', 'SolSupplyPulses', 'SolSupplierTeam', 'SolSalvoArc'} <= names):
                 return source
             artwork['sprite'] = '~res:/SolbreakerSupply/role'
@@ -175,6 +181,59 @@ def _autocannon_hud():
              'children': [segment(i, 6., [.13, .14, .16, .88]) for i in range(40)]},
             fill('Warm', [1., .63, .22, 1.]),
             fill('Locked', [1., .25, .17, 1.]),
+        ],
+    }
+
+
+def _hydro_hud():
+    """Translucent siege/hydropneumatic brackets & pitch degree readouts flanking the reticle."""
+    w, h = 280., 160.
+
+    def _brackets(name, color):
+        # Left & right translucent vertical arcs with top/bottom/center ticks
+        items = []
+        for side, bx in (('L', 18.), ('R', w - 20.)):
+            # Main vertical bar
+            items.append({
+                'class': 'UIControl', 'name': f'{side}Bar', 'input': False,
+                'position': [bx, 24.], 'size': [2., h - 48.],
+                'components': {'Background': {'drawType': 'DRAW_FILL', 'color': list(color)}},
+            })
+            # Top, center (0 deg), and bottom horizontal ticks pointing inward
+            tick_x = bx if side == 'L' else bx - 8.
+            center_x = bx if side == 'L' else bx - 5.
+            for tname, ty, tx, tw in (
+                ('Top', 24., tick_x, 10.),
+                ('Mid', h / 2. - 1., center_x, 7.),
+                ('Bot', h - 26., tick_x, 10.),
+            ):
+                items.append({
+                    'class': 'UIControl', 'name': f'{side}{tname}', 'input': False,
+                    'position': [tx, ty], 'size': [tw, 2.],
+                    'components': {'Background': {'drawType': 'DRAW_FILL', 'color': list(color)}},
+                })
+        return {'class': 'UIControl', 'name': name, 'input': False, 'visible': False, 'children': items}
+
+    def _deg_label(name, x, align):
+        return {
+            'class': 'UIStaticText', 'name': name, 'input': False,
+            'position': [x, h / 2. - 11.], 'size': [46., 22.],
+            'components': {'UITextComponent': {
+                'text': '0°', 'fontPath': '~res:/Fonts/WarHeliosCondCBold.ttf', 'fontSize': 13.,
+                'align': [align, 'VCENTER'], 'color': [.82, .96, .90, .78],
+                'shadowColor': [.06, .08, .10, .75], 'shadowOffset': [0., 1.],
+            }},
+        }
+
+    return {
+        'class': 'UIControl', 'name': 'SolHydroHUD', 'input': False, 'visible': False,
+        'size': [w, h],
+        'components': {'Anchor': {'hCenterAnchorEnabled': True, 'vCenterAnchorEnabled': True}},
+        'children': [
+            _brackets('Active', [.36, .92, .68, .58]),
+            _brackets('Idle', [.76, .80, .84, .24]),
+            _deg_label('LeftDeg', -34., 'RIGHT'),
+            _deg_label('RightDeg', w - 12., 'LEFT'),
         ],
     }
 

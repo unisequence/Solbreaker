@@ -668,6 +668,8 @@ def _handle_boss_and_sense(w, ctx, event, actor, own, client_actor, d):
         result += w.salvo_hud_message(dur_ms)
     elif kind == 'autocannon_heat' and own:
         result += w.autocannon_hud_message(d['indicator'])
+    elif kind == 'hydro_hud' and own:
+        result += w.hydro_hud_message(d['code'])
     elif kind == 'consumable_state':
         if own:
             if getattr(arena, 'battle_mode', None) != 'sense_leakage':

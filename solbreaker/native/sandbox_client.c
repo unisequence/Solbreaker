@@ -354,6 +354,8 @@ typedef struct {
     float autocannon_heat_from, autocannon_heat_drawn[2];
     void *magazine_hud, *magazine_fill, *magazine_count, *magazine_stock;
     uint32_t magazine_status, magazine_applied, magazine_checked;
+    void *hydro_hud, *hydro_active_layer, *hydro_idle_layer, *hydro_left_deg, *hydro_right_deg;
+    uint32_t hydro_status, hydro_applied;
     uint8_t stats[TANK_STAT_COUNT];
     TargetPicker picker;
     SetupEditor setup;
@@ -841,6 +843,9 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->sense_item_own = s->sense_item_last_trigger = 0;
     s->autocannon_active = s->autocannon_status = s->autocannon_held = s->autocannon_report = 0;
     boss_visible(s->autocannon_hud, 0, delta);
+    s->hydro_status = 0;
+    s->hydro_applied = UINT32_MAX;
+    boss_visible(s->hydro_hud, 0, delta);
     // The countdown snapshot can precede the first Avatar binding. Preserve
     // it on that first bind only. Teardown clears it even for aborted loads.
     if (s->avatar || s->owner) {
@@ -1635,6 +1640,32 @@ static void magazine_hud(uint32_t delta, Sandbox *s, uint32_t now) {
     }
 }
 
+static void hydro_hud(uint32_t delta, Sandbox *s) {
+    if (!s->hydro_hud) return;
+    if (s->hydro_applied == s->hydro_status) return;
+    s->hydro_applied = s->hydro_status;
+    unsigned present = s->hydro_status & 1u;
+    boss_visible(s->hydro_hud, present, delta);
+    if (!present) return;
+    unsigned active = (s->hydro_status & 2u) != 0u;
+    if (s->hydro_active_layer) boss_visible(s->hydro_active_layer, active, delta);
+    if (s->hydro_idle_layer) boss_visible(s->hydro_idle_layer, !active, delta);
+    int deg = (int)(int8_t)((s->hydro_status >> 8) & 0xffu);
+    NativeString text = {{0}, 0, 15};
+    if (deg > 0) text.text[text.size++] = '+';
+    else if (deg < 0) {
+        text.text[text.size++] = '-';
+        deg = -deg;
+    }
+    if (deg >= 10) text.text[text.size++] = (char)('0' + (deg / 10) % 10);
+    text.text[text.size++] = (char)('0' + deg % 10);
+    text.text[text.size++] = (char)0xc2;
+    text.text[text.size++] = (char)0xb0;
+    typedef void (THISCALL *SetText)(void *, const NativeString *);
+    if (s->hydro_left_deg) ((SetText)(0xb8e900u + delta))(s->hydro_left_deg, &text);
+    if (s->hydro_right_deg) ((SetText)(0xb8e900u + delta))(s->hydro_right_deg, &text);
+}
+
 __attribute__((section(".late_sandbox"), noinline))
 int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     const uint32_t *second, const uint32_t *second_end) {
@@ -1744,6 +1775,18 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
             s->autocannon_active = 1u;
             s->autocannon_status = status;
             autocannon_hud(delta, s);
+        }
+        return 1;
+    }
+    if (first && end == first+3 && first[0] == 0x31534654u && first[1] == 0x4f524448u
+            && second == second_end) {
+        Sandbox *s = state(delta, 1);
+        if (s) {
+            if (!s->thread) s->thread = thread_id();
+            if (s->thread == thread_id()) {
+                s->hydro_status = first[2];
+                hydro_hud(delta, s);
+            }
         }
         return 1;
     }
@@ -2097,6 +2140,9 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         __builtin_memset(s->autocannon_heat_drawn, 0, sizeof(s->autocannon_heat_drawn));
         s->magazine_hud = s->magazine_fill = s->magazine_count = s->magazine_stock = 0;
         s->magazine_status = s->magazine_applied = 0;
+        s->hydro_hud = s->hydro_active_layer = s->hydro_idle_layer = s->hydro_left_deg = s->hydro_right_deg = 0;
+        s->hydro_status = 0;
+        s->hydro_applied = UINT32_MAX;
         s->temporal_panel = s->temporal_label = 0;
         s->recovery_panel = s->recovery_label = 0;
         __builtin_memset(s->recovery_rings, 0, sizeof(s->recovery_rings));
@@ -4737,6 +4783,13 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
     s->magazine_stock = 0;
     s->magazine_applied = 0;
     magazine_hud(delta, s, clock_ms(delta));
+    s->hydro_hud = find_control(root, "SolHydroHUD", delta);
+    s->hydro_active_layer = s->hydro_hud ? find_control(s->hydro_hud, "Active", delta) : 0;
+    s->hydro_idle_layer = s->hydro_hud ? find_control(s->hydro_hud, "Idle", delta) : 0;
+    s->hydro_left_deg = s->hydro_hud ? find_control(s->hydro_hud, "LeftDeg", delta) : 0;
+    s->hydro_right_deg = s->hydro_hud ? find_control(s->hydro_hud, "RightDeg", delta) : 0;
+    s->hydro_applied = UINT32_MAX;
+    hydro_hud(delta, s);
     s->salvo_arc = find_control(root, "SolSalvoArc", delta);
     s->salvo_duration = s->salvo_lit = 0;
     if (s->salvo_arc) {

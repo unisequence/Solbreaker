@@ -220,10 +220,22 @@ def autocannon_report(arena, account_id, control):
 
 def _autocannon_advertisement(arena, account_id):
     barrel = _autocannon_barrel(arena, account_id)
-    if barrel is None:
-        return b''
-    from .battle import autocannon_hud_message
-    return autocannon_hud_message(barrel.indicator)
+    out = b''
+    if barrel is not None:
+        from .battle import autocannon_hud_message
+        out += autocannon_hud_message(barrel.indicator)
+    if account_id is not None and account_id in arena.players:
+        vehicle = arena.vehicles.get(arena.players[account_id].vehicle_id)
+        limits = getattr(getattr(vehicle, 'definition', None), 'hydropneumatic_pitch', (0.0, 0.0))
+        if vehicle is not None and limits and (limits[0] != 0.0 or limits[1] != 0.0):
+            import math
+            from .battle import hydro_hud_message
+            pitch_deg = int(round(-math.degrees(getattr(vehicle, 'hydro_pitch', 0.0))))
+            max_deg = int(round(math.degrees(max(abs(limits[0]), abs(limits[1])))))
+            active = getattr(vehicle, 'hydro_active', True)
+            code = 1 | (2 if active else 0) | ((pitch_deg & 0xFF) << 8) | ((max_deg & 0xFF) << 16)
+            out += hydro_hud_message(code)
+    return out
 
 
 def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim=False):

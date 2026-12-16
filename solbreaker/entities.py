@@ -106,6 +106,8 @@ class Vehicle:
     # retain None and therefore never enter the state-geometry query path.
     movable_armor_state: object | None = None
     hydro_pitch: float = 0.0
+    hydro_active: bool = False
+    hydro_hud_code: int = -1
     mad_passive: str | None = None
     sense_mad_passives: frozenset[str] = frozenset()
     mad_revenge: dict[tuple[int, int], float] = field(default_factory=dict)

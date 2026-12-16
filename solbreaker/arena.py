@@ -5637,25 +5637,75 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         return {v.entity_id: self._drive(v, dt, now) for v in vehicles}
 
     def _step_hydropneumatic(self, vehicle, dt):
-        """Auto-hydropneumatic hull pitch for Swedish TDs (no siege-mode toggle button needed)."""
+        """Auto-hydropneumatic hull pitch & smooth mouse-follow hull traverse for Swedish TDs."""
         limits = getattr(vehicle.definition, 'hydropneumatic_pitch', (0.0, 0.0))
         if not limits or (limits[0] == 0.0 and limits[1] == 0.0):
             return
+        p = vehicle.pose
+        if self.world is not None and vehicle.entity_id in self.world.poses:
+            base_pitch = self.world.poses[vehicle.entity_id].pitch
+        else:
+            # In unit tests without a physics world, caller may either reset pose.pitch
+            # each tick or leave the previous hydro-adjusted pitch in place.
+            base_pitch = p.pitch - vehicle.hydro_pitch if abs(p.pitch) > 1e-6 and abs(p.pitch - vehicle.hydro_pitch) < 1e-5 else p.pitch
         airborne = (self.world is not None and vehicle.entity_id in self.world.motion
                     and not self.world.motion[vehicle.entity_id].grounded)
-        if vehicle.alive and not airborne and abs(vehicle.speed) <= 4.5:
-            desired = max(limits[0], min(limits[1], vehicle.gun.pitch))
+        active = bool(vehicle.alive and not airborne and abs(vehicle.speed) <= 4.5)
+        vehicle.hydro_active = active
+
+        desired_pitch = 0.0
+        yaw_err = 0.0
+        if active:
+            if vehicle.gun.point is not None:
+                px, py, pz = vehicle.gun.point
+                if not vehicle.gun.local:
+                    px -= p.position[0]
+                    py -= p.position[1]
+                    pz -= p.position[2]
+                lx, ly, lz = matrix(p.yaw, base_pitch, p.roll).T @ (px, py, pz)
+                lx -= vehicle.gun.TURRET[0]
+                ly -= vehicle.gun.TURRET[1]
+                lz -= vehicle.gun.TURRET[2]
+                horiz = math.hypot(lx, lz)
+                if horiz > 0.2:
+                    yaw_err = math.atan2(lx, lz)
+                    fwd = max(0.2, horiz - vehicle.gun.GUN[2])
+                    raw_pitch = math.atan2(vehicle.gun.GUN[1] - ly, fwd)
+                    desired_pitch = max(limits[0], min(limits[1], raw_pitch))
+            else:
+                desired_pitch = max(limits[0], min(limits[1], vehicle.gun.pitch))
+
+        new_yaw = p.yaw
+        yaw_lo, yaw_hi = vehicle.gun.yaw_limits
+        fixed_mount = (abs(yaw_lo) < 0.02 and abs(yaw_hi) < 0.02)
+        manual_turn = bool(vehicle.flags & 12)
+        tracks_ok = not any(t.broken for t in vehicle.tracks)
+        if active and fixed_mount and not manual_turn and tracks_ok and abs(yaw_err) > 1e-4:
+            base_rot = (self.world.assets_for(vehicle.entity_id).rotation_speed
+                        if self.world is not None else vehicle.definition.drive.rotation)
+            yaw_rate = min(base_rot, math.radians(55.0)) * vehicle.effective_hull_rotation_factor
+            max_yaw_step = yaw_rate * dt
+            step_yaw = max(-max_yaw_step, min(max_yaw_step, yaw_err))
+            new_yaw = wrap(p.yaw + step_yaw)
+            if self.world is not None and vehicle.entity_id in self.world.poses:
+                wp = self.world.poses[vehicle.entity_id]
+                self.world.poses[vehicle.entity_id] = Pose(wp.position, new_yaw, wp.pitch, wp.roll)
+
+        max_pitch_step = math.radians(24.0) * dt
+        delta = desired_pitch - vehicle.hydro_pitch
+        if abs(delta) <= max_pitch_step:
+            vehicle.hydro_pitch = desired_pitch
         else:
-            desired = 0.0
-        max_step = math.radians(18.0) * dt
-        delta = desired - vehicle.hydro_pitch
-        if abs(delta) <= max_step:
-            vehicle.hydro_pitch = desired
-        else:
-            vehicle.hydro_pitch += math.copysign(max_step, delta)
-        if abs(vehicle.hydro_pitch) > 1e-4:
-            p = vehicle.pose
-            vehicle.pose = Pose(p.position, p.yaw, p.pitch + vehicle.hydro_pitch, p.roll)
+            vehicle.hydro_pitch += math.copysign(max_pitch_step, delta)
+        vehicle.pose = Pose(p.position, new_yaw, base_pitch + vehicle.hydro_pitch, p.roll)
+
+        # Notify client HUD (TFS1HDRO): bit0=present, bit1=active, bits8..15=signed pitch_deg (+up/-down), bits16..23=max_deg
+        pitch_deg = int(round(-math.degrees(vehicle.hydro_pitch)))
+        max_deg = int(round(math.degrees(max(abs(limits[0]), abs(limits[1])))))
+        code = 1 | (2 if active else 0) | ((pitch_deg & 0xFF) << 8) | ((max_deg & 0xFF) << 16)
+        if code != vehicle.hydro_hud_code:
+            vehicle.hydro_hud_code = code
+            self.emit('hydro_hud', vehicle.entity_id, code=code)
 
     def _aim(self, vehicle, dt, previous_yaw=None):
         if vehicle.autoaim_target:
@@ -5682,6 +5732,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                    else math.radians(35))*vehicle.effective_hull_rotation_factor  # same bound as _drive
             omega = max(-cap,min(cap,wrap(pose.yaw-previous_yaw)/dt))
         vehicle.gun.tick(dt,pose.position,pose.yaw,pose.pitch,pose.roll,omega)
+        hydro_limits = getattr(vehicle.definition, 'hydropneumatic_pitch', (0.0, 0.0))
+        yaw_lo, yaw_hi = vehicle.gun.yaw_limits
+        if (hydro_limits and (hydro_limits[0] != 0.0 or hydro_limits[1] != 0.0)
+                and abs(yaw_lo) < 0.02 and abs(yaw_hi) < 0.02):
+            # Fixed hull-mounted gun: keep reticle locked to hull pitch & yaw so aim syncs with suspension.
+            vehicle.gun.yaw = 0.0
+            vehicle.gun.pitch = 0.0
         if self.world:
             self.world.set_turret(vehicle.gun.yaw,vehicle.entity_id,vehicle.gun.pitch)
 

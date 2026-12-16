@@ -1293,6 +1293,10 @@ def autocannon_hud_message(indicator):
     return b'\x13' + variable8(96, b'\x03TFS1HEAT' + struct.pack('<I', indicator) + b'\0')
 
 
+def hydro_hud_message(code):
+    return b'\x13' + variable8(96, b'\x03TFS1HDRO' + struct.pack('<I', code) + b'\0')
+
+
 def magazine_hud_message(vehicle, clip):
     # Only Czech autocannon magazines use the custom HUD; regular clip and
     # autoreloader tanks keep the client's native Shells indicator.
