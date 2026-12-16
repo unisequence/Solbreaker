@@ -385,3 +385,38 @@ class BallisticSweepTests(TestCase):
             arena.step(1.0 + (i + 1) * 0.05)
         self.assertLess(v.speed, -1.0)
         self.assertGreaterEqual(v.speed, -2.6)  # capped at ~5.0 * 0.5 = 2.5 m/s
+
+    def test_auto_hydropneumatic_tilts_hull_when_slow_and_levels_when_fast(self):
+        import math
+        from solbreaker.arena import Arena
+        from solbreaker.collision import Pose
+
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='Strv', team=1)], b'', terrain, now=1.0, solo=True)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.0)
+        v = arena.vehicle_for(1)
+        v.definition = SimpleNamespace(
+            name='S11_Strv_103B',
+            hydropneumatic_pitch=(-math.radians(11.0), math.radians(11.0)),
+            drive=None,
+            weapon=SimpleNamespace(pump_reload_times=(), shells=(), heat_per_round=0., burst_count=1),
+        )
+        v.pose = Pose((0., 0., 0.), 0., 0., 0.)
+        v.speed = 0.0
+        v.gun.pitch = math.radians(10.0)
+
+        # Stationary: hull smoothly pitches toward gun depression angle
+        for _ in range(40):
+            v.pose = Pose((0., 0., 0.), 0., 0., 0.)
+            arena._step_hydropneumatic(v, 0.05)
+        self.assertAlmostEqual(v.hydro_pitch, math.radians(10.0), places=3)
+        self.assertAlmostEqual(v.pose.pitch, math.radians(10.0), places=3)
+
+        # Driving fast (> 4.5 m/s): hull levels back to 0
+        v.speed = 10.0
+        for _ in range(40):
+            v.pose = Pose((0., 0., 0.), 0., 0., 0.)
+            arena._step_hydropneumatic(v, 0.05)
+        self.assertAlmostEqual(v.hydro_pitch, 0.0, places=3)
+        self.assertAlmostEqual(v.pose.pitch, 0.0, places=3)

@@ -1188,6 +1188,7 @@ def write_parameters_yaml(
     suspension_travel: tuple[float, float] = (0.12, 0.14),
     double_barrel: bool = False,
     fit_track_chains: bool = False,
+    hydropneumatic_pitch: tuple[float, float] | None = None,
 ) -> None:
     """Write Data/3d/Tanks/Parameters/<nation>/<tag>.yaml.dvpl with collision bbox & averageThickness."""
     recoil_bwd = 0.050000
@@ -1252,6 +1253,8 @@ def write_parameters_yaml(
     snd_map = {'heavyTank': 'ht', 'mediumTank': 'mt', 'lightTank': 'lt', 'AT-SPG': 'ht'}
     snd_cls = snd_map.get(vehicle_class, 'lt')
     mechanics_line = 'mechanics: [{name: "LTCamo"}]\n' if vehicle_class == 'lightTank' else ''
+    if hydropneumatic_pitch is not None:
+        mechanics_line += f'hydropneumaticPitch: [{float(hydropneumatic_pitch[0]):.1f}, {float(hydropneumatic_pitch[1]):.1f}]\n'
     tex_xform_lines = ['textureTransform:']
     for n in vis_nodes:
         nm = n['name']
@@ -1707,7 +1710,7 @@ def register_vehicle_and_modules(
             },
         )
 
-    pc_pitch = extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
+    pc_pitch = getattr(spec, 'pitch_limits', None) or extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
     top_chassis_entry = {
         'tag': chassis_tag,
         'user_name': names.get(chassis_tag, f'{spec.user_name} Top' if spec.stock is not None else spec.user_name),
@@ -1855,6 +1858,12 @@ def register_vehicle_and_modules(
             'guns': [top_gun_entry] + ([alt_gun_entry] if alt_gun_entry is not None else []),
         }]
         engine_list = [{'tag': spec.default_engine}]
+
+    yaw_override = getattr(spec, 'yaw_limits', None)
+    if yaw_override is not None:
+        yaw_str = f'{float(yaw_override[0]):g} {float(yaw_override[1]):g}'
+        for tu in turret_list:
+            tu['yaw_limits'] = yaw_str
 
     veh_xml = build_vehicle_xml(
         client_dir,

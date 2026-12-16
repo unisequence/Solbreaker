@@ -383,6 +383,8 @@ class VehicleDefinition:
     # Emergency/reserve track speed multipliers when one or both tracks are broken (Yoh branch, etc.).
     internal_track_forward: float = 0.0
     internal_track_backward: float = 0.0
+    # Auto-hydropneumatic suspension pitch limits in radians (Swedish TDs: UDES 03, Strv 103-0, Strv 103B).
+    hydropneumatic_pitch: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self):
         if type(self.tier) is not int or not 1 <= self.tier <= 10:
@@ -1011,6 +1013,12 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
     except yaml.YAMLError as error:
         raise ValueError('Malformed vehicle parameters') from error
     mechanics = parameters.get('mechanics') if isinstance(parameters, dict) else None
+    raw_hydro = parameters.get('hydropneumaticPitch') if isinstance(parameters, dict) else None
+    hydro_pitch = (0.0, 0.0)
+    if isinstance(raw_hydro, (list, tuple)) and len(raw_hydro) == 2:
+        lo_deg, hi_deg = float(raw_hydro[0]), float(raw_hydro[1])
+        if math.isfinite(lo_deg) and math.isfinite(hi_deg) and lo_deg <= 0.0 <= hi_deg:
+            hydro_pitch = (math.radians(lo_deg), math.radians(hi_deg))
     movable_mechanic = any(isinstance(m,dict) and str(m.get('name','')).lower()=='movablearmor'
                            for m in (mechanics if isinstance(mechanics,list) else ()))
     if movable_mechanic and not allow_movable:
@@ -1059,7 +1067,8 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         view_range=float(turret.findtext('circularVisionRadius', '250')),
         spotting=_spotting_profile(root, vehicle, turret, gun, listing),
         internal_track_forward=internal_fwd,
-        internal_track_backward=internal_bwd)
+        internal_track_backward=internal_bwd,
+        hydropneumatic_pitch=hydro_pitch)
     for asset in (definition.collision_asset,definition.visual_asset):
         for suffix in ('.sc2.dvpl','.scg.dvpl'):
             if not Path(str(asset)+suffix).is_file():

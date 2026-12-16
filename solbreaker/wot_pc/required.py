@@ -22,6 +22,7 @@ CUSTOM_CACHE_MARKER = '.solbreaker-wot-cache'
 def branches():
     from .branches.czech_lt import CZECH_LT_BRANCH_SPECS, install_czech_lt_branch
     from .branches.france_ebr import EBR_BRANCH_SPECS, install_ebr_branch
+    from .branches.sweden_td import SWEDEN_TD_BRANCH_SPECS, install_sweden_td_branch
     from .branches.uk_wheeled import UK_WHEELED_BRANCH_SPECS, install_uk_wheeled_branch
     from .branches.ussr_705a import USSR_705A_BRANCH_SPECS, install_ussr_705a_branch
     from .branches.ussr_double import USSR_DOUBLE_BRANCH_SPECS, install_ussr_double_branch
@@ -32,6 +33,7 @@ def branches():
         'ussr-705a': (USSR_705A_BRANCH_SPECS, install_ussr_705a_branch),
         'ussr-double': (USSR_DOUBLE_BRANCH_SPECS, install_ussr_double_branch),
         'czech-lt': (CZECH_LT_BRANCH_SPECS, install_czech_lt_branch),
+        'sweden-td': (SWEDEN_TD_BRANCH_SPECS, install_sweden_td_branch),
     }
 
 

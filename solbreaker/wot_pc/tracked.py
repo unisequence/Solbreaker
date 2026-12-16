@@ -106,6 +106,9 @@ class TrackedSpec:
     fit_track_chains: bool = False
     detailed_tracks: bool = False
     module_names: dict[str, str] = field(default_factory=dict)
+    hydropneumatic_pitch: tuple[float, float] | None = None
+    pitch_limits: tuple[float, float] | None = None
+    yaw_limits: tuple[float, float] | None = None
 
 
 def _concat_meshes(meshes: list[PrimitiveMesh]) -> PrimitiveMesh:
@@ -576,6 +579,7 @@ def install_tracked_vehicle(
             enable_suspension=True, suspension_travel=(0.09, 0.04),
             fit_track_chains=spec.fit_track_chains,
             double_barrel=spec.double_barrel,
+            hydropneumatic_pitch=spec.hydropneumatic_pitch,
         )
         gun_fx = 'wpn_shot_large' if spec.vehicle_class == 'heavyTank' else 'wpn_shot_main'
         register_vehicle_and_modules(

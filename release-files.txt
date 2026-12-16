@@ -622,6 +622,7 @@ solbreaker/wot_pc/blitz_xml.py
 solbreaker/wot_pc/branches/__init__.py
 solbreaker/wot_pc/branches/czech_lt.py
 solbreaker/wot_pc/branches/france_ebr.py
+solbreaker/wot_pc/branches/sweden_td.py
 solbreaker/wot_pc/branches/uk_wheeled.py
 solbreaker/wot_pc/branches/ussr_705a.py
 solbreaker/wot_pc/branches/ussr_double.py

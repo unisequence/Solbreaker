@@ -105,6 +105,7 @@ class Vehicle:
     # is copied into each ballistic frame; ordinary and unsupported vehicles
     # retain None and therefore never enter the state-geometry query path.
     movable_armor_state: object | None = None
+    hydro_pitch: float = 0.0
     mad_passive: str | None = None
     sense_mad_passives: frozenset[str] = frozenset()
     mad_revenge: dict[tuple[int, int], float] = field(default_factory=dict)

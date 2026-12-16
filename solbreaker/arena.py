@@ -5636,6 +5636,27 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._last_drive_parallel = False
         return {v.entity_id: self._drive(v, dt, now) for v in vehicles}
 
+    def _step_hydropneumatic(self, vehicle, dt):
+        """Auto-hydropneumatic hull pitch for Swedish TDs (no siege-mode toggle button needed)."""
+        limits = getattr(vehicle.definition, 'hydropneumatic_pitch', (0.0, 0.0))
+        if not limits or (limits[0] == 0.0 and limits[1] == 0.0):
+            return
+        airborne = (self.world is not None and vehicle.entity_id in self.world.motion
+                    and not self.world.motion[vehicle.entity_id].grounded)
+        if vehicle.alive and not airborne and abs(vehicle.speed) <= 4.5:
+            desired = max(limits[0], min(limits[1], vehicle.gun.pitch))
+        else:
+            desired = 0.0
+        max_step = math.radians(18.0) * dt
+        delta = desired - vehicle.hydro_pitch
+        if abs(delta) <= max_step:
+            vehicle.hydro_pitch = desired
+        else:
+            vehicle.hydro_pitch += math.copysign(max_step, delta)
+        if abs(vehicle.hydro_pitch) > 1e-4:
+            p = vehicle.pose
+            vehicle.pose = Pose(p.position, p.yaw, p.pitch + vehicle.hydro_pitch, p.roll)
+
     def _aim(self, vehicle, dt, previous_yaw=None):
         if vehicle.autoaim_target:
             target = self.vehicles.get(vehicle.autoaim_target)
@@ -5925,6 +5946,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self._track_fall_impacts(track_impacts,now)
                 track_impacts.clear()
                 self._finish_jump_landings(phased)
+            for vehicle in self.vehicles.values():
+                self._step_hydropneumatic(vehicle, dt)
             if (self.world is not None and
                     getattr(self.world, 'experimental_ground_impacts', False)):
                 ground_states = {}
