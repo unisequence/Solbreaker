@@ -109,7 +109,7 @@ SWEDEN_TD_BRANCH_SPECS = {
         speed_fwd=70, speed_bwd=50, hull_hp=1020, turret_hp=230, armor_mm=30,
         reload_s=8.8, aim_s=1.7, disp=0.28, vision_m=250, price=2580000,
         tree_row=5, tex_stem='UDES_03', icon_pad=0.68,
-        hydropneumatic_pitch=(-14.0, 14.0), pitch_limits=(-0.2, 0.2), yaw_limits=(0.0, 0.0), flip_chassis=True,
+        hydropneumatic_pitch=(-14.0, 14.0), pitch_limits=(-0.5, 0.8), yaw_limits=(0.0, 0.0), flip_chassis=True,
         module_names={
             'Chassis_S21_UDES_03': 'UDES 03 m/72',
             'Chassis_S21_UDES_03_stock': 'UDES 03 m/70',
@@ -147,7 +147,7 @@ SWEDEN_TD_BRANCH_SPECS = {
         speed_fwd=50, speed_bwd=45, hull_hp=1280, turret_hp=270, armor_mm=50,
         reload_s=7.2, aim_s=1.5, disp=0.27, vision_m=255, price=3550000,
         tree_row=5, tex_stem='Strv_103_0_Series', icon_pad=0.68,
-        hydropneumatic_pitch=(-11.0, 11.0), pitch_limits=(-0.2, 0.2), yaw_limits=(0.0, 0.0), flip_chassis=True,
+        hydropneumatic_pitch=(-11.0, 11.0), pitch_limits=(-0.5, 0.8), yaw_limits=(0.0, 0.0), flip_chassis=True,
         module_names={
             'Chassis_S10_Strv_103_0_Series': 'Strv 103-0 Serie 2',
             'Chassis_S10_Strv_103_0_Series_stock': 'Strv 103-0 Serie 1',
@@ -185,7 +185,7 @@ SWEDEN_TD_BRANCH_SPECS = {
         speed_fwd=50, speed_bwd=45, hull_hp=1520, turret_hp=330, armor_mm=50,
         reload_s=6.2, aim_s=1.4, disp=0.25, vision_m=260, price=6100000,
         tree_row=5, tex_stem='Strv_103B', icon_pad=0.68,
-        hydropneumatic_pitch=(-11.0, 11.0), pitch_limits=(-0.2, 0.2), yaw_limits=(0.0, 0.0), flip_chassis=True,
+        hydropneumatic_pitch=(-11.0, 11.0), pitch_limits=(-0.5, 0.8), yaw_limits=(0.0, 0.0), flip_chassis=True,
         module_names={
             'Chassis_S11_Strv_103B': 'Strv 103B',
             'Turret_1_S11_Strv_103B': 'Strv 103B',

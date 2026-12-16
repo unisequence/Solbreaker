@@ -5713,8 +5713,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if abs(delta) <= 0.0005:
             vehicle.hydro_pitch = desired_pitch
         else:
-            # Smooth exponential ease-out near target pitch (and still fast on large changes)
-            smooth_delta = delta * min(1.0, 8.5 * dt) if fixed_mount else delta
+            # Downward aim in sniper view is bounded by client pitchLimits (+0.8 deg),
+            # so use a higher gain when depressing (delta > 0) so depression feels as snappy as elevation.
+            gain = 22.0 if delta > 0.0 else 8.5
+            smooth_delta = delta * min(1.0, gain * dt) if fixed_mount else delta
             if abs(smooth_delta) < 0.0005:
                 smooth_delta = math.copysign(min(abs(delta), 0.0005), delta)
             vehicle.hydro_pitch += max(-max_pitch_step, min(max_pitch_step, smooth_delta))
