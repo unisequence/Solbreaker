@@ -32,7 +32,7 @@ SWEDEN_TD_BRANCH_SPECS = {
                               damage_devices=122),
         speed_fwd=60, speed_bwd=20, hull_hp=650, turret_hp=150, armor_mm=20,
         reload_s=7.2, aim_s=1.8, disp=0.33, vision_m=240, price=910000,
-        tree_row=5, tex_stem='Ikv_65_Alt_2', icon_pad=0.72,
+        tree_row=5, tex_stem='Ikv_65_Alt_2', icon_pad=0.78,
         pitch_limits=(-10.0, 12.0), yaw_limits=(-12.0, 12.0), flip_chassis=True,
         module_names={
             'Chassis_S08_Ikv_65_Alt_2': 'Ikv 65 Alt II m/66',
@@ -70,7 +70,7 @@ SWEDEN_TD_BRANCH_SPECS = {
                               damage_devices=122),
         speed_fwd=65, speed_bwd=20, hull_hp=860, turret_hp=190, armor_mm=20,
         reload_s=6.5, aim_s=1.8, disp=0.31, vision_m=245, price=1410000,
-        tree_row=5, tex_stem='Ikv_90_Typ_B_Bofors', icon_pad=0.68,
+        tree_row=5, tex_stem='Ikv_90_Typ_B_Bofors', icon_pad=0.76,
         pitch_limits=(-10.0, 12.0), yaw_limits=(-12.0, 12.0), flip_chassis=True,
         module_names={
             'Chassis_S06_Ikv_90_Typ_B_Bofors': 'Ikv 90 Typ B2',
@@ -108,7 +108,7 @@ SWEDEN_TD_BRANCH_SPECS = {
                               damage_devices=150),
         speed_fwd=70, speed_bwd=50, hull_hp=1020, turret_hp=230, armor_mm=30,
         reload_s=8.8, aim_s=1.7, disp=0.28, vision_m=250, price=2580000,
-        tree_row=5, tex_stem='UDES_03', icon_pad=0.68,
+        tree_row=5, tex_stem='UDES_03', icon_pad=0.80,
         hydropneumatic_pitch=(-14.0, 14.0), pitch_limits=(-0.5, 2.5), yaw_limits=(0.0, 0.0), flip_chassis=True,
         module_names={
             'Chassis_S21_UDES_03': 'UDES 03 m/72',
@@ -146,7 +146,7 @@ SWEDEN_TD_BRANCH_SPECS = {
                               damage_devices=150),
         speed_fwd=50, speed_bwd=45, hull_hp=1280, turret_hp=270, armor_mm=50,
         reload_s=7.2, aim_s=1.5, disp=0.27, vision_m=255, price=3550000,
-        tree_row=5, tex_stem='Strv_103_0_Series', icon_pad=0.68,
+        tree_row=5, tex_stem='Strv_103_0_Series', icon_pad=0.78,
         hydropneumatic_pitch=(-11.0, 11.0), pitch_limits=(-0.5, 2.5), yaw_limits=(0.0, 0.0), flip_chassis=True,
         module_names={
             'Chassis_S10_Strv_103_0_Series': 'Strv 103-0 Serie 2',
@@ -184,7 +184,7 @@ SWEDEN_TD_BRANCH_SPECS = {
                               damage_devices=150),
         speed_fwd=50, speed_bwd=45, hull_hp=1520, turret_hp=330, armor_mm=50,
         reload_s=6.2, aim_s=1.4, disp=0.25, vision_m=260, price=6100000,
-        tree_row=5, tex_stem='Strv_103B', icon_pad=0.68,
+        tree_row=5, tex_stem='Strv_103B', icon_pad=0.80,
         hydropneumatic_pitch=(-11.0, 11.0), pitch_limits=(-0.5, 2.5), yaw_limits=(0.0, 0.0), flip_chassis=True,
         module_names={
             'Chassis_S11_Strv_103B': 'Strv 103B',
