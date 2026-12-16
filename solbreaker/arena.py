@@ -5673,7 +5673,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     yaw_err = math.atan2(lx, lz)
                     fwd = max(0.2, horiz - vehicle.gun.GUN[2])
                     raw_pitch = math.atan2(vehicle.gun.GUN[1] - ly, fwd)
-                    desired_pitch = max(limits[0], min(limits[1], raw_pitch))
+                    # Only tilt the hull once the nose is roughly facing the aim direction
+                    # so free-looking sideways/behind in 3rd-person doesn't pitch the hull wildly.
+                    align = max(0.0, math.cos(yaw_err))
+                    desired_pitch = max(limits[0], min(limits[1], raw_pitch * align))
             else:
                 desired_pitch = max(limits[0], min(limits[1], vehicle.gun.pitch))
 
@@ -5706,6 +5709,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         else:
             vehicle.hydro_pitch += math.copysign(max_pitch_step, delta)
         vehicle.pose = Pose(p.position, new_yaw, base_pitch + vehicle.hydro_pitch, p.roll)
+        if self.world is not None:
+            if not hasattr(self.world, 'hydro_pitches'):
+                self.world.hydro_pitches = {}
+            self.world.hydro_pitches[vehicle.entity_id] = vehicle.hydro_pitch
 
         # Notify client HUD (TFS1HDRO): bit0=present, bit1=active, bits8..15=signed pitch_deg (+up/-down), bits16..23=max_deg
         pitch_deg = int(round(-math.degrees(vehicle.hydro_pitch)))

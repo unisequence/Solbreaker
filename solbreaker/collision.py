@@ -4005,7 +4005,12 @@ class CollisionWorld(_CollisionDynamicsMixin):
             if entity == ignore_entity or entity in self.suspended_entities or entity in ignore_entities:
                 continue
             yaw,pitch = self.gun_angles[entity]
-            rotation = self._dynamic_rotation(entity)
+            hydro_pitch = getattr(self, 'hydro_pitches', {}).get(entity, 0.0)
+            if abs(hydro_pitch) > 1e-4:
+                pose = Pose(pose.position, pose.yaw, pose.pitch + hydro_pitch, pose.roll)
+                rotation = None
+            else:
+                rotation = self._dynamic_rotation(entity)
             kwargs = {'rotation': rotation} if rotation is not None else {}
             if entity in armor_states:
                 kwargs['movable_state'] = armor_states[entity]
