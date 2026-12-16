@@ -188,10 +188,11 @@ def _install(lab, manifest, bundle, authored):
     for ext, expected in SOURCE_HASHES.items():
         raw = donor.with_suffix('.'+ext+'.dvpl').read_bytes()
         if _digest(raw) != expected:
-            # Prepared copies without the original Steam depot may have map lighting overlays
-            # (e.g. evening/fog presets) patched into 06_rudniki_rd.sc2.dvpl. Accept valid SF2
-            # scenes when running self-sourced so deleting the depot never breaks map builds.
-            if not (allow_self_source and ext == 'sc2' and dvpl.decode(raw).startswith(b'SFV2')):
+            # Prepared copies (and dedicated servers sourcing from a prepared lab
+            # client via resource_client) may have map lighting overlays (e.g.
+            # evening/fog presets) patched into 06_rudniki_rd.sc2.dvpl. Accept any
+            # valid SFV2 scene so lighting overlays or missing depots never break builds.
+            if not (ext == 'sc2' and dvpl.decode(raw).startswith(b'SFV2')):
                 raise ValueError(f'Proving ground requires the pinned {ext.upper()} map resources')
         original[ext] = dvpl.decode(raw)
     codes = files[(PARENT/'blitz'/f'{key}.mkm').as_posix()][24:]
