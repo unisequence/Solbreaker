@@ -7,8 +7,11 @@ from tempfile import TemporaryDirectory
 import time
 
 from PySide6.QtCore import QLockFile, QProcess, QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtGui import QDesktopServices, QFontDatabase, QImage, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget,
+)
 
 from .build_info import STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
 from .desktop import button, document, label
@@ -18,6 +21,89 @@ from .steam_depot import DEPOT_FOLDER, DOWNLOAD_COMMAND, bundled_downloader, fin
 
 DEPOT_PROGRESS = re.compile(r'^\s*(\d{1,3}[.,]\d{2})%\s')
 QR_ROW = re.compile(r'(?:██|  ){21,100}')
+DEPOT_ERROR_TOKENS = (
+    'error', 'failed', 'exception', 'not enough', 'disk full', 'no space',
+    'unable', 'access denied', 'unauthorized', 'timed out', 'timeout', 'no license',
+)
+
+
+def friendly_depot_error(detail):
+    """Map common DepotDownloader error lines to an actionable hint."""
+    low = (detail or '').lower()
+    if not low:
+        return None
+    if any(tok in low for tok in ('not enough space', 'disk full', 'no space', 'not enough disk')):
+        return 'Недостаточно места на диске. Выбери другую папку загрузки.'
+    if any(tok in low for tok in ('access denied', 'accessdenied', 'unauthorized', 'no license', 'not have a license')):
+        return 'Нет доступа к сборке в Steam. Добавь игру в библиотеку на этом аккаунте и повтори.'
+    if any(tok in low for tok in ('timed out', 'timeout', 'expired')):
+        return 'Истёк таймаут подключения или QR-кода. Повтори попытку.'
+    if any(tok in low for tok in ('unable to connect', 'connection', 'network', 'ssl', 'tls')):
+        return 'Ошибка соединения со Steam. Проверь интернет и повтори попытку.'
+    return None
+
+
+class DepotLogPanel(QWidget):
+    """Collapsible live log viewer with one-click copy for DepotDownloader output."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._expanded = False
+        self._lines = []
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        controls = QHBoxLayout()
+        self.toggle_btn = button(tr('Показать лог ▾'), self.toggle)
+        self.copy_btn = button(tr('Копировать лог'), self.copy_log)
+        self.copy_btn.setEnabled(False)
+        controls.addWidget(self.toggle_btn)
+        controls.addWidget(self.copy_btn)
+        controls.addStretch()
+        layout.addLayout(controls)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(400)
+        self.view.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.view.setMinimumHeight(130)
+        self.view.setMaximumHeight(180)
+        self.view.hide()
+        layout.addWidget(self.view)
+
+    def clear(self):
+        self._lines.clear()
+        self.view.clear()
+        self.copy_btn.setEnabled(False)
+
+    def append(self, line):
+        text = line.strip()
+        if not text:
+            return
+        self._lines.append(text)
+        if len(self._lines) > 400:
+            self._lines = self._lines[-400:]
+        self.view.appendPlainText(text)
+        self.copy_btn.setEnabled(True)
+        bar = self.view.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(bar.maximum())
+
+    def toggle(self):
+        self.set_expanded(not self._expanded)
+
+    def expand(self):
+        self.set_expanded(True)
+
+    def set_expanded(self, expanded):
+        self._expanded = bool(expanded)
+        self.view.setVisible(self._expanded)
+        self.toggle_btn.setText(tr('Скрыть лог ▴' if self._expanded else 'Показать лог ▾'))
+
+    def copy_log(self):
+        QApplication.clipboard().setText('\n'.join(self._lines))
+
+    def text(self):
+        return '\n'.join(self._lines)
 
 
 def qr_image(rows):
@@ -70,21 +156,24 @@ class DepotDialog(QDialog):
         self.download_percent = -1.
         self.download_output = b''
         self.download_error = ''
+        self.prealloc_count = 0
+        self.log_file = None
         self.qr_rows = None
         self.closing = False
         self.selected_game = ''
+        self._manual_expanded = False
         self.setWindowTitle(tr('Скачать сборку — Solbreaker'))
-        self.resize(760, 600)
+        self.resize(700, 440)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(16)
+        layout.setSpacing(14)
         layout.addWidget(label(tr('Скачать совместимую сборку'), 'heading'))
-        layout.addWidget(label(tr('Windows-сборка 11.21.0.1235_7376187 занимает около 21 ГиБ. '
-                                  'Для загрузки нужен аккаунт Steam с доступом к игре.'), 'muted'))
+        layout.addWidget(label(tr('Windows-сборка 11.21 занимает около 21 ГиБ. '
+                                  'Нажми кнопку ниже, выбери папку на диске и отсканируй QR-код в приложении Steam.'), 'muted'))
         if sys.platform == 'win32':
             layout.addWidget(label(tr('При установке из папки Steam понадобится ещё около 22 ГиБ на диске назначения.'), 'muted'))
         depot_actions = QHBoxLayout()
-        self.download = button(tr('Скачать через DepotDownloader'), self.start_download, True)
+        self.download = button(tr('Скачать автоматически (Steam QR)'), self.start_download, True)
         depot_actions.addWidget(self.download)
         self.change_folder = button(tr('Выбрать другую папку'), self.choose_download_folder)
         depot_actions.addWidget(self.change_folder)
@@ -93,10 +182,15 @@ class DepotDialog(QDialog):
                 QUrl('https://github.com/SteamRE/DepotDownloader/releases/latest'))))
         depot_actions.addStretch()
         layout.addLayout(depot_actions)
+        manual_row = QHBoxLayout()
+        self.manual_toggle = button(tr('Другие способы (консоль Steam / готовая папка) ▾'), self.toggle_manual)
+        manual_row.addWidget(self.manual_toggle)
+        manual_row.addStretch()
+        layout.addLayout(manual_row)
         self.manual = QWidget()
         manual = QVBoxLayout(self.manual)
-        manual.setContentsMargins(0, 0, 0, 0)
-        manual.setSpacing(16)
+        manual.setContentsMargins(0, 4, 0, 4)
+        manual.setSpacing(12)
         layout.addWidget(self.manual)
         manual.addWidget(label(tr('Через консоль Steam'), 'subheading'))
         manual.addWidget(label(tr('Вставь команду в консоль, дождись «Depot download complete» и проверь файлы.'), 'muted'))
@@ -120,7 +214,8 @@ class DepotDialog(QDialog):
         self.browse = button(tr('Выбрать'), self.choose)
         row.addWidget(self.browse)
         manual.addLayout(row)
-        self.status = label(tr('Ожидаем скачанный depot…'), 'muted')
+        self.manual.hide()
+        self.status = label(tr('Нажми «Скачать автоматически» или открой «Другие способы», если сборка уже скачана.'), 'muted')
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
         self.qr = QLabel()
@@ -132,6 +227,8 @@ class DepotDialog(QDialog):
         self.progress.setRange(0, 1000)
         self.progress.setVisible(False)
         layout.addWidget(self.progress)
+        self.log_panel = DepotLogPanel(self)
+        layout.addWidget(self.log_panel)
         layout.addStretch()
         row = QHBoxLayout()
         row.addWidget(button(tr('Закрыть'), self.reject))
@@ -151,6 +248,15 @@ class DepotDialog(QDialog):
         self.refresh_resume()
         self.detect()
 
+    def toggle_manual(self):
+        self._manual_expanded = not self._manual_expanded
+        self.manual.setVisible(self._manual_expanded)
+        self.manual_toggle.setText(tr(
+            'Другие способы (консоль Steam / готовая папка) ▴'
+            if self._manual_expanded
+            else 'Другие способы (консоль Steam / готовая папка) ▾'
+        ))
+
     def start_download(self):
         if self.refresh_resume():
             self.download_to(self.resume_parent)
@@ -165,7 +271,7 @@ class DepotDialog(QDialog):
 
     def refresh_resume(self):
         available = self.resume_parent is not None and (self.resume_parent/DEPOT_FOLDER).is_dir()
-        self.download.setText(tr('Продолжить загрузку' if available else 'Скачать через DepotDownloader'))
+        self.download.setText(tr('Продолжить загрузку' if available else 'Скачать автоматически (Steam QR)'))
         self.download.setToolTip(str(self.resume_parent/DEPOT_FOLDER) if available else '')
         self.change_folder.setVisible(available)
         return available
@@ -212,6 +318,15 @@ class DepotDialog(QDialog):
         self.download_percent = -1.
         self.download_output = b''
         self.download_error = ''
+        self.prealloc_count = 0
+        self.log_panel.clear()
+        self.log_file = None
+        try:
+            log_path = Path(target).parent / 'blitz-depot.log'
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.log_file = log_path.open('wb')
+        except OSError:
+            self.log_file = None
         self.status.setToolTip('')
         self.qr_rows = None
         self.set_working(True)
@@ -235,7 +350,14 @@ class DepotDialog(QDialog):
         process.start(str(Path(executable).resolve()), arguments)
 
     def read_download(self, final=False):
-        self.download_output += bytes(self.downloader.readAllStandardOutput())
+        chunk = bytes(self.downloader.readAllStandardOutput())
+        if chunk and self.log_file is not None:
+            try:
+                self.log_file.write(chunk)
+                self.log_file.flush()
+            except OSError:
+                pass
+        self.download_output += chunk
         lines = self.download_output.split(b'\n')
         remaining = lines.pop()
         if final and remaining:
@@ -246,6 +368,7 @@ class DepotDialog(QDialog):
             if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
                 self.qr_rows = []
                 self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
+                self.log_panel.append(line)
                 continue
             if self.qr_rows is not None:
                 # The Windows console can emit full blocks as OEM byte 0xDB.
@@ -260,17 +383,29 @@ class DepotDialog(QDialog):
                         self.qr.setPixmap(code)
                         self.qr.show()
                         self.qr_rows = None
+                        self.log_panel.append(tr('[QR-код показан]'))
                     continue
                 self.qr_rows = None
+            if QR_ROW.fullmatch(line):
+                continue
+            self.log_panel.append(line)
             if found := DEPOT_PROGRESS.match(line):
                 percent = float(found[1].replace(',', '.'))
                 if self.download_percent <= percent <= 100:
                     self.download_percent = percent
-            elif line.startswith('Downloading depot '):
+            elif line.startswith('Pre-allocating '):
+                self.qr.hide()
+                self.prealloc_count += 1
+                self.status.setText(tr('Выделяем место на диске ({count})…').format(count=self.prealloc_count))
+            elif line.startswith(('Downloading depot ', 'Processing depot ')):
                 self.qr.hide()
                 self.status.setText(tr('Загружаем манифест сборки…'))
-            elif line.startswith(('Error', 'Failed', 'Depot', 'App')):
-                self.download_error = line[:260]
+            elif any(tok in line.lower() for tok in ('got session token', 'logged in')):
+                self.qr.hide()
+                self.status.setText(tr('Вход в Steam выполнен, получаем список файлов…'))
+            elif (line.startswith(('Error', 'Failed', 'Depot', 'App'))
+                  or any(tok in line.lower() for tok in DEPOT_ERROR_TOKENS)):
+                self.download_error = line.strip()[:260]
         if self.download_percent >= 0:
             self.qr.hide()
             self.progress.setRange(0, 1000)
@@ -290,6 +425,12 @@ class DepotDialog(QDialog):
 
     def download_finished(self, code, exit_status):
         self.read_download(final=True)
+        if self.log_file is not None:
+            try:
+                self.log_file.close()
+            except OSError:
+                pass
+            self.log_file = None
         self.downloader.deleteLater()
         self.downloader = None
         self.download_lock.unlock()
@@ -299,7 +440,8 @@ class DepotDialog(QDialog):
         self.stop.hide()
         self.qr.clear()
         self.qr.hide()
-        self.manual.show()
+        self.manual.setVisible(self._manual_expanded)
+        self.manual_toggle.setEnabled(True)
         self.set_working(False)
         if self.closing:
             super().reject()
@@ -309,15 +451,19 @@ class DepotDialog(QDialog):
         elif code or exit_status != QProcess.NormalExit:
             self.progress.hide()
             detail = self.download_error
-            self.status.setText(tr(friendly_error(detail) or
-                                   'Steam не завершил загрузку. Проверь соединение и повтори попытку. Можно продолжить через консоль Steam.'))
+            hint = friendly_depot_error(detail) or friendly_error(detail)
+            message = tr(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку. Можно продолжить через консоль Steam.')
+            if detail and detail not in message:
+                message = f'{message}\n{detail}'
+            self.status.setText(message)
             self.status.setToolTip(detail)
+            self.log_panel.expand()
         else:
             self.folder.setText(str(self.download_target))
             self.verify()
 
     def set_working(self, active):
-        for widget in (self.folder, self.browse, self.check, self.download, self.change_folder):
+        for widget in (self.folder, self.browse, self.check, self.download, self.change_folder, self.manual_toggle):
             widget.setEnabled(not active)
         if not active:
             self.refresh_resume()

@@ -215,10 +215,18 @@ class _ArenaPracticeMixin:
                 self.emit('practice_catalog_status', player_vehicle.entity_id, selected=False)
                 return
         changed = assets is not current
+        # A replacement recreates the native body, including on rollback.
+        # Enable it for the placement query and suspend it again on failure.
+        parked = entity not in self.practice_active
+        if parked:
+            self.world.set_tracked_presence(entity, True)
+        pose = None
         try:
             pose = (self.world.replace_training_body(entity, assets, ((x, z, yaw),)) if changed
                     else self.world.training_placement(entity, x, z, yaw))
         finally:
+            if parked and pose is None:
+                self.world.set_tracked_presence(entity, False)
             if new_scene and self.world.assets_for(entity) is not assets:
                 self.world.release_practice_scene(assets)
         if pose is None:
@@ -266,6 +274,8 @@ class _ArenaPracticeMixin:
         slot = entity-self.entity_base-201
         vehicle.pose = Pose((low_x-70., vehicle.pose.position[1], low_z-70.-20.*slot), 0.)
         self.world.relocate_training_body(entity, vehicle.pose)
+        # Otherwise the solver clamps all off-map targets to the same corner.
+        self.world.set_tracked_presence(entity, False)
         vehicle.health = vehicle.flags = 0
         vehicle.speed = 0.
         vehicle.engine_mode = (0, 0)

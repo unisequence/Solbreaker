@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .garage import SINGLE_CAMO_MODE
-from .training_config import BATTLE_MODES, PROVING_GROUND_MODE, SENSE_QUEUE
+from .training_config import BATTLE_MODES, FOOTBALL_QUEUE, PROVING_GROUND_MODE, SENSE_QUEUE
 from .vehicles import stock_m2, stock_ammo
 
 TRAINING_RETURN = 'Local/BattleSettings/ReturnToBattle'
@@ -14,6 +14,8 @@ PROVING_GROUND_TITLE = 'Local/ProvingGround/Title'
 PROVING_GROUND_DESCRIPTION = 'Local/ProvingGround/Description'
 SENSE_TITLE = 'Local/Sense/Title'
 SENSE_DESCRIPTION = 'Local/Sense/Description'
+FOOTBALL_TITLE = 'Local/Football/Title'
+FOOTBALL_DESCRIPTION = 'Local/Football/Description'
 BOT_QUEUE_TITLES = {mode: f'Local/BotQueue/{mode}' for mode in BATTLE_MODES}
 
 
@@ -56,6 +58,7 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
     if proving_ground:
         slots.append((PROVING_GROUND_MODE, "arcade"))
         slots.append((SENSE_QUEUE, "hellgames"))
+        slots.append((FOOTBALL_QUEUE, "gravitizing"))
     modes = {mode: {"name": name, "allowLevels": list(range(1, 11)),
                     "allowSquads": False, "squadCapacity": 1,
                     "activeStartTime": 0, "activeFinishTime": 4102444800,
@@ -65,6 +68,7 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         modes[PROVING_GROUND_MODE].update(titleString=PROVING_GROUND_TITLE,
                                           description=PROVING_GROUND_DESCRIPTION)
         modes[SENSE_QUEUE].update(titleString=SENSE_TITLE, description=SENSE_DESCRIPTION)
+        modes[FOOTBALL_QUEUE].update(titleString=FOOTBALL_TITLE, description=FOOTBALL_DESCRIPTION)
     modes[1]['titleString'] = 'Local/TargetTitle'
     for mode, fields in game_mode_descriptions(training_return, bot_rules).items():
         modes[mode].update(fields)

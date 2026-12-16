@@ -44,6 +44,7 @@ _SUPPORTED = {
     "user_map": 100,
     "solbreaker_proving_ground": 107,
     SENSE_LOBBY_KEY: SENSE_LOBBY_ID,
+    "solbreaker_football": 110,
 }
 MAP_CATALOG_RESOURCE = "maps.yaml.dvpl"
 _HIDDEN_MAPS = frozenset(key for key, ident in _SUPPORTED.items() if 44 <= ident <= 72)

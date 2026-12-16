@@ -37,7 +37,8 @@ from .vehicle_data import VehicleConfiguration
 from .terrain import MapTerrain
 from .map_catalog import WEATHER_MAPS, load_map_spec, training_map_catalog
 from .dev_map import dev_map_specs_for_lab
-from .training_config import (PROVING_GROUND_ID, PROVING_GROUND_KEY, PROVING_GROUND_MODE,
+from .training_config import (FOOTBALL_ID, FOOTBALL_KEY, FOOTBALL_QUEUE,
+                              PROVING_GROUND_ID, PROVING_GROUND_KEY, PROVING_GROUND_MODE,
                               SHARED_BATTLE_MODES, SENSE_MODE, SENSE_QUEUE, RoomBattleSettings, TrainingConfig)
 from .motion import UPDATE_HZ, SIMULATION_INTERVAL, game_tick, motion_packet_bodies, tick_sync
 from .sense_leakage.match import CAPACITY as SENSE_CAPACITY, DURATION as SENSE_SECONDS
@@ -1207,7 +1208,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             elif event.kind == 'ground_impact':
                 self.server.event('training_ground_impact', arena_id=arena.result_id,
                     entity_a=event.actor, entity_b=event.target, **event.data)
-            elif event.kind in ('proving_range_series', 'proving_sector_restored'):
+            elif event.kind in ('proving_range_series', 'proving_sector_restored', 'football_goal'):
                 self.server.event(event.kind, arena_id=arena.result_id,
                                   entity_id=event.actor, **event.data)
             elif event.kind == 'drive_trace':
@@ -1710,6 +1711,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 if not self.proving_ground_available:
                     raise ValueError('Proving ground is not installed')
                 map_id = PROVING_GROUND_ID
+            elif game_mode == FOOTBALL_QUEUE:
+                if FOOTBALL_ID not in self.map_catalog:
+                    raise ValueError('Tank Football arena is not installed')
+                map_id = FOOTBALL_ID
+                training = TrainingConfig().for_game_mode(FOOTBALL_QUEUE)
             elif game_mode is not None:
                 training = (training or TrainingConfig()).for_game_mode(game_mode)
             if training is not None and map_id in (None, -1, 0):
@@ -1717,7 +1723,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     from secrets import choice
                     from .map_catalog import map_team_capacity
                     available = tuple(ident for ident, key in self.map_catalog.items()
-                        if key != PROVING_GROUND_KEY and key not in WEATHER_MAPS
+                        if key not in (PROVING_GROUND_KEY, FOOTBALL_KEY) and key not in WEATHER_MAPS
                         and (not training.large_teams or map_team_capacity(ident) >= 7)
                         and (training.battle_mode != 'supremacy' or self.resolve_map_spec(ident).strategic_points))
                     if not available:
@@ -2072,8 +2078,9 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         return getattr(settings, 'battle_mode', None)
 
     def progression_update(self, client, *, inventory=True, removed=(), removed_types=(),
-                           vehicle_ids=None, include_unlocks=False):
-        state = self.progression.prepare(client.account_id)
+                           vehicle_ids=None, include_unlocks=False, state=None):
+        if state is None:
+            state = self.progression.prepare(client.account_id)
         progress = self.server.accounts.get(client.account_id).progress
         if client.account_revision is not None and (
                 vehicle_ids is not None or not inventory or removed or removed_types):
@@ -2280,13 +2287,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 if compact_id not in paints.values():
                     raise ValueError('This paint is incompatible with the vehicle')
             if slot == ATTACHMENT_SLOT:
-                self.progression.garage.set_attachment(client.account_id, inventory_id, compact_id)
+                updated = self.progression.garage.set_attachment(client.account_id, inventory_id, compact_id)
             else:
-                self.progression.garage.set_camouflage(client.account_id, inventory_id, compact_id,
-                                                       slot=season)
+                updated = self.progression.garage.set_camouflage(client.account_id, inventory_id, compact_id,
+                                                                 slot=season)
             self.server.event('vehicle_camouflage_changed', account_id=client.account_id,
                               inventory_id=inventory_id, slot=slot, camouflage=compact_id)
-            return self.progression_update(client, vehicle_ids=(inventory_id,)) + command_response(request_id, 0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,), state=updated) + command_response(request_id, 0)
         except (KeyError, ValueError) as exc:
             self.server.event('vehicle_camouflage_rejected', account_id=client.account_id, reason=str(exc))
             return command_response(request_id, -1, message=str(exc))
@@ -2358,11 +2365,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 raise ValueError('Trailing single-camouflage command bytes')
             inventory_id, is_on, slot_index = self._decode_single_camouflage(blob)
             self.require_vehicle_available(client.account_id, inventory_id)
-            self.progression.garage.set_single_camouflage(
+            updated = self.progression.garage.set_single_camouflage(
                 client.account_id, inventory_id, is_on, slot=slot_index)
             self.server.event('vehicle_single_camouflage_changed', account_id=client.account_id,
                               inventory_id=inventory_id, enabled=is_on, slot=slot_index)
-            return self.progression_update(client, vehicle_ids=(inventory_id,)) + command_response(request_id, 0)
+            return self.progression_update(client, vehicle_ids=(inventory_id,), state=updated) + command_response(request_id, 0)
         except (KeyError, ValueError) as exc:
             self.server.event('vehicle_camouflage_rejected', account_id=client.account_id, reason=str(exc))
             return command_response(request_id, -1, message=str(exc))
@@ -2980,7 +2987,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             map_id, queue, requested_inventory, flags, game_mode = struct.unpack_from('<5i', body, 4)
                             self.server.event('solo_queue_requested', account_id=client.account_id,
                                               map_id=map_id, queue=queue, flags=flags, mode=game_mode)
-                            if ((queue, flags) != (0, 0) or game_mode not in (1, 7, PROVING_GROUND_MODE, SENSE_QUEUE)
+                            if ((queue, flags) != (0, 0) or game_mode not in (1, 7, PROVING_GROUND_MODE, SENSE_QUEUE, FOOTBALL_QUEUE)
                                     or map_id not in (-1, 0, *self.map_catalog)):
                                 raise ValueError('Unsupported solo queue options')
                             # Legacy profiles retain their fixed vehicle; the

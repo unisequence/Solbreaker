@@ -409,6 +409,48 @@ class CzechLightTankTests(unittest.TestCase):
                 clear_package_cache(lab)
             self.assertTrue((outside / 'keep.bin').exists())
 
+    def test_custom_cache_dir_pointer_clear_and_disk_space_check(self):
+        from unittest import mock
+        from solbreaker.wot_pc.required import (
+            CACHE_POINTER,
+            CUSTOM_CACHE_MARKER,
+            CUSTOM_CACHE_SUBDIR,
+            clear_package_cache,
+            current_cache_dir,
+            install_required,
+            package_cache_size,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            lab = Path(temporary) / 'lab'
+            (lab / 'client' / 'Data').mkdir(parents=True)
+            (lab / 'private').mkdir(parents=True)
+            other_drive = Path(temporary) / 'disk_d'
+            other_drive.mkdir()
+            user_file = other_drive / 'important.txt'
+            user_file.write_text('keep me', encoding='utf-8')
+
+            # Low disk space check fails cleanly before launching DepotDownloader
+            fake_lab = lambda p: (Path(p), {})
+            with mock.patch('solbreaker.wot_pc.required.ensure_lab', side_effect=fake_lab), \
+                 mock.patch('solbreaker.wot_pc.required.disk_free_bytes', return_value=2 * 1024 ** 3):
+                with self.assertRaisesRegex(ValueError, 'Недостаточно места на диске'):
+                    install_required(lab, cache_dir=other_drive)
+
+            managed = other_drive / CUSTOM_CACHE_SUBDIR
+            self.assertTrue((managed / CUSTOM_CACHE_MARKER).is_file())
+            self.assertEqual(current_cache_dir(lab), managed)
+
+            # Put a fake downloaded file inside the custom cache and verify clear_package_cache removes only managed dir
+            pkg = managed / 'vehicles_level_10.pkg'
+            pkg.write_bytes(b'y' * 8192)
+            self.assertGreaterEqual(package_cache_size(lab), 8192)
+            freed = clear_package_cache(lab)
+            self.assertGreaterEqual(freed, 8192)
+            self.assertFalse(managed.exists())
+            self.assertFalse((lab / CACHE_POINTER).exists())
+            self.assertTrue(user_file.is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

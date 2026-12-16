@@ -309,6 +309,27 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(dialog.progress.value(), 123)
                 self.assertIn('12.3%', dialog.status.text())
 
+    def test_wot_dialog_tracks_prealloc_friendly_errors_and_log_panel(self):
+        from solbreaker.desktop_depot import friendly_depot_error
+        from solbreaker.desktop_wot_pc import RequiredAssetsDialog
+
+        self.assertIn('места на диске', friendly_depot_error('Error: There is not enough space on the disk.'))
+        self.assertIn('библиотеку', friendly_depot_error('Failed: AccessDenied (no license)'))
+        self.assertIn('таймаут', friendly_depot_error('Connection timed out'))
+
+        dialog = RequiredAssetsDialog(self.window, self.root / 'client')
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.log_panel.view.isHidden())
+        dialog.show_steam_line(b'Got session token for user\n')
+        self.assertIn('Вход в Steam', dialog.status.text())
+        dialog.show_steam_line(b'Pre-allocating D:\\wot-cache\\ru\\res\\packages\\scripts.pkg\n')
+        dialog.show_steam_line(b'Pre-allocating D:\\wot-cache\\ru\\res\\packages\\audioww-part1.pkg\n')
+        self.assertIn('(2)', dialog.status.text())
+        dialog.show_steam_line(b'Error: There is not enough space on the disk.\n')
+        self.assertIn('not enough space', dialog.steam_error.lower())
+        self.assertIn('Pre-allocating', dialog.log_panel.text())
+        self.assertTrue(dialog.log_panel.copy_btn.isEnabled())
+
     def test_installed_client_opens_setup_at_the_missing_server_step(self):
         from unittest.mock import patch
         from solbreaker.desktop import SetupWizard

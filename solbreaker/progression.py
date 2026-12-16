@@ -160,6 +160,7 @@ class ProgressionService:
         self.grant_all = grant_all
         self._catalog_entries = None
         self._reconciled_accounts = set()
+        self._provisioned_accounts = set()
         self.garage = GarageStore(store)
 
     # -- catalog helpers -----------------------------------------------
@@ -209,21 +210,12 @@ class ProgressionService:
 
     def _decode(self, descriptor, shells):
         """Definition for a stored descriptor and supported shell; reproduce the descriptor."""
-        return self._decode_with_loader(descriptor, shells, load_vehicle)
+        from .armor import load_battle_vehicle
+        return self._decode_with_loader(descriptor, shells, load_battle_vehicle)
 
     @staticmethod
     def _require_battle_ready(definition):
-        """Reject controller layouts whose state transition is not simulated.
-
-        Collision can query an immutable snapshot for a validated
-        ``MovableArmor`` vehicle, but the arena does not yet evaluate XML
-        health conditions and publish the corresponding state transition.
-        Admitting such a vehicle would freeze its plates at an arbitrary
-        state, so only default-state controllers are battle-ready for now.
-        """
-        controller = definition.armor_states_controller
-        if controller is not None and any(state.kind == 'health' for state in controller.states):
-            raise ValueError('Health-triggered movable armor is not battle-ready')
+        """Return the battle-ready vehicle definition (including health-triggered movable armor)."""
         return definition
 
     def _decode_with_loader(self, descriptor, shells, loader):
@@ -272,7 +264,8 @@ class ProgressionService:
             configuration = replace(configuration, shell=research.stock.shell)
         if configuration.shell is None:
             raise ValueError('Vehicle has no supported shell')
-        return load_vehicle(self.game, research.nation, research.name, configuration)
+        from .armor import load_battle_vehicle
+        return load_battle_vehicle(self.game, research.nation, research.name, configuration)
 
     def selected_definition(self, account_id):
         return self._vehicle_definition(self.garage.snapshot(account_id), None)[1]
@@ -319,8 +312,9 @@ class ProgressionService:
         if not self.garage._initialized(account_id):
             definition = self._decode(inventory['descriptor'], inventory['shells'])
             self.garage.ensure(account_id, researched=_installed_cds(definition))
-        if self.grant_all:
+        if self.grant_all and account_id not in self._provisioned_accounts:
             snapshot = self.garage.provision_catalog(account_id, self._load_catalog())
+            self._provisioned_accounts.add(account_id)
         else:
             snapshot = self.garage.snapshot(account_id)
         if self.needs_reconciliation(account_id):

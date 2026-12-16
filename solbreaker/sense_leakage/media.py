@@ -204,6 +204,16 @@ class Media:
         self._advance(arena, cue, cue.started)
         return cue.ident
 
+    def update_visual(self, arena, handle, visual, *, now=None):
+        """Replace a live visual cue's keyframes in place without reallocating its ID."""
+        cue = self._cues.get(handle)
+        if cue is None or not isinstance(visual, Visual):
+            return False
+        cue.visual = visual
+        cue.started = arena.simulation_time if now is None else now
+        arena.emit('sense_media_start', cue.owner, cue=cue, at=cue.started)
+        return True
+
     def _advance(self, arena, cue, now):
         elapsed = _elapsed(cue, now)
         while cue.next_sound < len(cue.sounds):

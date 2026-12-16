@@ -12,6 +12,10 @@ from ..connection import ensure_lab
 from ..platform_runtime import require_executable_idle
 
 REQUIRED_MESSAGE = 'Для запуска игры установи танки World of Tanks.'
+REQUIRED_CACHE_BYTES = 22 * 1024 ** 3
+CACHE_POINTER = 'private/wot-pc-cache-dir.txt'
+CUSTOM_CACHE_SUBDIR = 'solbreaker-wot-pc-cache'
+CUSTOM_CACHE_MARKER = '.solbreaker-wot-cache'
 
 
 @lru_cache(maxsize=1)
@@ -75,7 +79,67 @@ def assets_ready(lab):
     return not _missing_vehicles(Path(lab)/'client/Data', specs)
 
 
-def install_required(lab, *, packages=None, run_download=None, report=print, cancelled=lambda: False):
+def _reject_symlink_ancestors(path):
+    probe = Path(path).expanduser()
+    for part in (probe, *probe.parents):
+        if part.is_symlink():
+            raise ValueError('Папка кеша WoT не может содержать символические ссылки.')
+
+
+def _resolve_custom_cache(path):
+    raw = Path(path).expanduser()
+    _reject_symlink_ancestors(raw)
+    if not raw.is_absolute():
+        raise ValueError('Укажи полный путь к папке загрузки WoT.')
+    resolved = raw.resolve()
+    if resolved.name not in (CUSTOM_CACHE_SUBDIR, 'wot-pc-cache'):
+        resolved = resolved / CUSTOM_CACHE_SUBDIR
+        if resolved.is_symlink():
+            raise ValueError('Папка кеша WoT не может содержать символические ссылки.')
+    return resolved
+
+
+def disk_free_bytes(path):
+    """Return free bytes on the filesystem containing path (or its nearest existing parent)."""
+    probe = Path(path).expanduser()
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        return shutil.disk_usage(probe).free
+    except OSError:
+        return None
+
+
+def _dir_size(path):
+    if not path.exists():
+        return 0
+    total = 0
+    for item in path.rglob('*'):
+        if item.is_symlink() or not item.is_file():
+            continue
+        try:
+            total += item.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def current_cache_dir(lab):
+    """Return the active WoT PC package cache path (custom if configured, else default)."""
+    lab_path = Path(lab).expanduser().resolve()
+    pointer = lab_path / CACHE_POINTER
+    if pointer.is_file() and not pointer.is_symlink():
+        try:
+            raw = pointer.read_text(encoding='utf-8').strip()
+            if raw:
+                return _resolve_custom_cache(raw)
+        except (OSError, ValueError):
+            pass
+    return lab_path / 'runtime' / 'wot-pc-cache'
+
+
+def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
+                     report=print, cancelled=lambda: False, check_disk_space=True):
     """Finish the shared asset prerequisite before handing control back to Play."""
     lab = Path(lab).expanduser().resolve(strict=True)
     with client_configuration_access(lab):
@@ -90,9 +154,34 @@ def install_required(lab, *, packages=None, run_download=None, report=print, can
         if packages is None:
             from .depot import download_packages
 
-            cache = lab/'runtime/wot-pc-cache'
-            if cache.resolve() != cache:
-                raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+            default_cache = lab/'runtime/wot-pc-cache'
+            pointer = lab / CACHE_POINTER
+            if cache_dir is not None:
+                cache = _resolve_custom_cache(cache_dir)
+                if cache == default_cache:
+                    if default_cache.resolve() != default_cache:
+                        raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+                    pointer.unlink(missing_ok=True)
+                else:
+                    cache.mkdir(parents=True, exist_ok=True)
+                    (cache / CUSTOM_CACHE_MARKER).write_text('solbreaker-wot-pc-cache\n', encoding='ascii')
+                    pointer.parent.mkdir(parents=True, exist_ok=True)
+                    pointer.write_text(str(cache) + '\n', encoding='utf-8')
+            else:
+                cache = current_cache_dir(lab)
+                if cache == default_cache and cache.resolve() != cache:
+                    raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+            if check_disk_space:
+                free = disk_free_bytes(cache)
+                existing = _dir_size(cache)
+                needed = max(0, REQUIRED_CACHE_BYTES - existing)
+                if free is not None and free < needed:
+                    free_gib = free / (1024 ** 3)
+                    need_gib = needed / (1024 ** 3)
+                    raise ValueError(
+                        f'Недостаточно места на диске ({free_gib:.1f} ГиБ свободно, нужно ~{need_gib:.1f} ГиБ). '
+                        'Выбери другую папку загрузки.'
+                    )
             report('Проверяем кеш пакетов WoT…')
             packages = download_packages(cache, run_command=run_download)
         else:
@@ -124,31 +213,45 @@ def _validated_package_cache(lab):
     return lab, cache
 
 
+def _custom_package_cache(lab):
+    pointer = lab / CACHE_POINTER
+    if not pointer.is_file() or pointer.is_symlink():
+        return None
+    raw = pointer.read_text(encoding='utf-8').strip()
+    if not raw:
+        return None
+    cache = _resolve_custom_cache(raw)
+    if cache == lab / 'runtime' / 'wot-pc-cache':
+        return None
+    if not cache.exists() or not (cache / CUSTOM_CACHE_MARKER).is_file():
+        return None
+    return cache
+
+
 def package_cache_size(lab):
     """Return total size in bytes of the downloaded WoT PC package cache."""
-    _, cache = _validated_package_cache(lab)
-    if not cache.exists():
-        return 0
-    total = 0
-    for path in cache.rglob('*'):
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            total += path.stat().st_size
-        except OSError:
-            pass
+    lab, default_cache = _validated_package_cache(lab)
+    total = _dir_size(default_cache)
+    custom = _custom_package_cache(lab)
+    if custom is not None:
+        total += _dir_size(custom)
     return total
 
 
 def clear_package_cache(lab):
-    """Remove <lab>/runtime/wot-pc-cache safely and return freed bytes."""
-    lab, cache = _validated_package_cache(lab)
+    """Remove WoT PC package cache safely (default and custom) and return freed bytes."""
+    lab, default_cache = _validated_package_cache(lab)
     with client_configuration_access(lab):
         require_executable_idle(lab / 'client' / 'wotblitz.exe')
-        if not cache.exists():
-            return 0
-        if cache.is_symlink() or cache.resolve() != cache:
-            raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
-        freed = package_cache_size(lab)
-        shutil.rmtree(cache)
+        freed = 0
+        if default_cache.exists():
+            if default_cache.is_symlink() or default_cache.resolve() != default_cache:
+                raise ValueError('Кеш пакетов WoT должен находиться внутри папки клиента.')
+            freed += _dir_size(default_cache)
+            shutil.rmtree(default_cache)
+        custom = _custom_package_cache(lab)
+        if custom is not None and custom.exists():
+            freed += _dir_size(custom)
+            shutil.rmtree(custom)
+        (lab / CACHE_POINTER).unlink(missing_ok=True)
         return freed

@@ -19,7 +19,8 @@ from .client_practice_picker import STRINGS as PRACTICE_PICKER_STRINGS
 from .consumables import GRAVITY_JUMP_SPEC
 from .localization import login_error_labels
 from .resource_source import BASE_HEADER
-from .profile import BOT_QUEUE_TITLES, PROVING_GROUND_DESCRIPTION, PROVING_GROUND_TITLE, SENSE_TITLE, SENSE_DESCRIPTION
+from .profile import (BOT_QUEUE_TITLES, FOOTBALL_DESCRIPTION, FOOTBALL_TITLE,
+                      PROVING_GROUND_DESCRIPTION, PROVING_GROUND_TITLE, SENSE_TITLE, SENSE_DESCRIPTION)
 
 
 BASE_LOBBY = "UI/Screens3/BaseLobby.yaml.dvpl"
@@ -91,7 +92,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 60
+SANDBOX_BINDINGS_VERSION = 61
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -225,6 +226,8 @@ LOCAL_MODE_STRINGS = {
                  PROVING_GROUND_MAP_NAME: 'Proving Ground',
                  SENSE_LOBBY_MAP_NAME: 'Voting Lobby',
                  SENSE_TITLE: 'sense leakage', SENSE_DESCRIPTION: 'potato.',
+                 FOOTBALL_TITLE: 'TANK FOOTBALL',
+                 FOOTBALL_DESCRIPTION: 'Score goals in 3v3 Tank Football. LMB — Dash, 7 — Jump.',
                  'Local/Sense/Watch': 'Watch bots',
                  'Local/Sense/Objective': 'Free-for-all. Score the most kills in 10 minutes.',
                  'Local/Sense/Personal': 'You', 'Local/Sense/Opponents': 'Opponents',
@@ -240,6 +243,8 @@ LOCAL_MODE_STRINGS = {
                  PROVING_GROUND_MAP_NAME: 'Испытательный полигон',
                  SENSE_LOBBY_MAP_NAME: 'Лобби голосования',
                  SENSE_TITLE: 'утечка смысла', SENSE_DESCRIPTION: 'картошка.',
+                 FOOTBALL_TITLE: 'ТАНКОВЫЙ ФУТБОЛ',
+                 FOOTBALL_DESCRIPTION: 'Забей мяч в ворота в режиме 3×3. ЛКМ — рывок, 7 — прыжок.',
                  'Local/Sense/Watch': 'Наблюдать за ботами',
                  'Local/Sense/Objective': 'Каждый сам за себя. За 10 минут уничтожь больше противников, чем остальные.',
                  'Local/Sense/Personal': 'Ты', 'Local/Sense/Opponents': 'Соперники',
@@ -1039,7 +1044,8 @@ action SolbreakerSettingsSaved(int arg1)
         bindings = root.setdefault('bindings', [])
         visible_binding = ['visible',
             'mode.gameMode == eGameMode.Regular or mode.gameMode == eGameMode.Rating or ('
-            + client_bot_mode.CARD_PROVING_GROUND + ') or (' + client_bot_mode.CARD_SENSE + ')']
+            + client_bot_mode.CARD_PROVING_GROUND + ') or (' + client_bot_mode.CARD_SENSE + ') or ('
+            + client_bot_mode.CARD_FOOTBALL + ')']
         for index, row in enumerate(bindings):
             if row and row[0] == 'visible':
                 bindings[index] = visible_binding
@@ -1150,12 +1156,14 @@ def local_directory(path, pinned_game):
 
 def sense_card_patches():
     assets = Path(__file__).with_name('assets')
-    cover = client_bot_mode.SENSE_COVER.removeprefix('~res:/')
-    return {
-        f'{cover}{suffix}.packed.webp.dvpl':
-        dvpl.encode((assets / f'{Path(cover).name}{suffix}.packed.webp').read_bytes())
-        for suffix in ('', '@2x')
-    }
+    patches = {}
+    for cover_ref in (client_bot_mode.SENSE_COVER, client_bot_mode.FOOTBALL_COVER):
+        cover = cover_ref.removeprefix('~res:/')
+        for suffix in ('', '@2x'):
+            patches[f'{cover}{suffix}.packed.webp.dvpl'] = dvpl.encode(
+                (assets / f'{Path(cover).name}{suffix}.packed.webp').read_bytes()
+            )
+    return patches
 
 
 def community_icon_patches():

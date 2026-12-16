@@ -240,7 +240,8 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     if mode == 'sense_leakage' and resume_aim:
         return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, 0x800)) + heat
     capabilities = (SANDBOX_KEYS | FAST_RELOAD_KEY if arena.sandbox_enabled else 0) | (
-        GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability else 0)
+        GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability
+        or getattr(arena, 'football_mode', False) is True else 0)
     if arena.sandbox_enabled:
         capabilities |= TELEPORT_KEY | RESTORE_HP_KEY | GOD_MODE_KEY | CAP_TOGGLE_MAP_BORDER | CAP_TANK_STATS
     editor = (arena.scenario_editor_allowed(account_id)
@@ -483,7 +484,9 @@ def receive(endpoint, addr, client, arena, body, now):
     automatic = autocannon_report(arena, client.account_id, control)
     if control.op == OP_AUTOCANNON and not automatic:
         return True
-    if not (sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability
+    football_jump = getattr(arena, 'football_mode', False) is True and (
+        control.op == OP_GRAVITY_JUMP or (not control.token and control.op == OP_STATE))
+    if not (football_jump or sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability
             or automatic or salvo_report(arena, client.account_id, control)
             or (not control.token and _autocannon_barrel(arena, client.account_id) is not None)):
         return True

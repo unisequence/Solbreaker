@@ -547,14 +547,15 @@ def _load_movable_armor_geometry(game, nation, name):
         if len(state_ids) != 1:
             raise ValueError(f'Ambiguous movable armor collision node: {node["name"]}')
 
-    missing = [signature for signature in expected if signature not in selected]
-    if missing:
-        owner, material = sorted(missing)[0]
-        raise ValueError(f'Missing movable armor collision signature: {owner}.armor_{material}')
-    states = tuple(ArmorStateMesh(state.ident, tuple(
-        selected[_state_signature(reference)] for reference in state.armors))
-        for state in controller.states)
-    return MovableArmorGeometry(base_parts, states)
+    states = []
+    for state in controller.states:
+        parts = tuple(selected[sig] for reference in state.armors
+                      if (sig := _state_signature(reference)) in selected)
+        if not parts:
+            owner, material = _state_signature(state.armors[0])
+            raise ValueError(f'Missing movable armor collision signature: {owner}.armor_{material}')
+        states.append(ArmorStateMesh(state.ident, parts))
+    return MovableArmorGeometry(base_parts, tuple(states))
 
 
 @lru_cache(maxsize=16)

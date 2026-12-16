@@ -42,6 +42,7 @@ map_keys:
     .long 104, map_key_104-0x400000
     .long 105, map_key_105-0x400000
     .long 106, map_key_106-0x400000
+    .long 110, map_key_110-0x400000
     .long 0,0
 map_key_1: .asciz "#maps:karelia:17_karelia_ka/17_karelia_ka.sc2"
 map_key_2: .asciz "#maps:desert_train:02_desert_train_dt/02_desert_train_dt.sc2"
@@ -83,3 +84,4 @@ map_key_103: .asciz "#maps:amigosville_evening:05_amigosville_am/amigosville_eve
 map_key_104: .asciz "#maps:amigosville_fog:05_amigosville_am/amigosville_fog.sc2"
 map_key_105: .asciz "#maps:italy_evening:22_italy_it/italy_evening.sc2"
 map_key_106: .asciz "#maps:italy_fog:22_italy_it/italy_fog.sc2"
+map_key_110: .asciz "#maps:solbreaker_football:06_rudniki_rd/solbreaker_football.sc2"

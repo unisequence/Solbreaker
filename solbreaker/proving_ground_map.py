@@ -200,7 +200,8 @@ def _install(lab, manifest, bundle, authored):
         original['sc2'], original['scg'], layout['objects'], height, surface,
         key=key, bounds=authored.bounds, landscape_bbox=authored.landscape_bbox,
         texture_prefix=authored.texture_prefix, compact=authored.compact,
-        aim_heights=heights)
+        aim_heights=heights, atmosphere=layout.get('atmosphere'),
+        extra_props=layout.get('props'))
     files.update({(PARENT/(key+'.sc2')).as_posix():scene,
                   (PARENT/(key+'.scg')).as_posix():meshes,
                   (PARENT/'blitz'/(key+'.lka')).as_posix():index})

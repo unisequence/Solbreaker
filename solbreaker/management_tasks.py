@@ -81,6 +81,7 @@ def refresh_client_resources(lab, manifest, lighting, *, use_external_source=Tru
     from .client_atmosphere import apply_preset, install_weather_maps
     from .proving_ground_map import install as install_proving_ground
     from .lobbymap import install as install_sense_lobby
+    from .football_map import install_lab as install_football
     from .client_dll import has_dll
     from .client_patch import BUILD_SHA256
 
@@ -95,6 +96,7 @@ def refresh_client_resources(lab, manifest, lighting, *, use_external_source=Tru
     manifest = install_weather_maps(lab, manifest, **extra)
     install_proving_ground(lab, manifest)
     install_sense_lobby(lab, manifest)
+    install_football(lab, manifest)
     from .runtime_config import RuntimeConfig
     legacy_lighting = RuntimeConfig.from_env().mines_lighting if lighting is None else 'day'
     if legacy_lighting not in ('day', 'evening'):

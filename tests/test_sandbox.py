@@ -778,6 +778,7 @@ class SandboxTests(TestCase):
             action(sandbox.OP_NEXT_TARGET, sandbox.OP_TOGGLE_TARGET_FIRE, sandbox.OP_SPAWN_TARGET)
             self.assertEqual(arena.practice_selection, 1)
             self.assertEqual(set(arena.practice_gunners), {alternate})
+            world.set_tracked_presence.assert_called_with(alternate, True)
             self.assertTrue(arena.vehicles[alternate].alive)
             self.assertFalse(arena.vehicles[entity].alive)
             self.assertEqual(arena.vehicles[alternate].nickname, 'dummy 1')
@@ -785,13 +786,21 @@ class SandboxTests(TestCase):
             self.assertTrue(next(e for e in arena.drain_events() if e.kind == 'practice_spawn').data['first'])
 
             action(sandbox.OP_CLEAR_TARGETS)
+            world.set_tracked_presence.assert_called_with(alternate, False)
             self.assertFalse(arena.vehicles[alternate].alive)
             self.assertFalse(arena.practice_gunners)
             self.assertNotEqual(arena.vehicles[alternate].pose, pose)
             self.assertIn('practice_clear', [e.kind for e in arena.drain_events()])
             self.assertEqual(arena.vehicle_for(1), player)
 
+            world.training_placement.return_value = None
+            action(sandbox.OP_SPAWN_TARGET)
+            world.set_tracked_presence.assert_called_with(alternate, False)
+            self.assertFalse(arena.vehicles[alternate].alive)
+            world.training_placement.return_value = pose
+            arena.simulation_time += .5
             action(sandbox.OP_TOGGLE_TARGET_FIRE, sandbox.OP_SPAWN_TARGET)
+            world.set_tracked_presence.assert_called_with(alternate, True)
             self.assertTrue(arena.vehicles[alternate].alive)
             self.assertFalse(arena.practice_gunners)
             self.assertFalse(next(e for e in arena.drain_events() if e.kind == 'practice_spawn').data['first'])

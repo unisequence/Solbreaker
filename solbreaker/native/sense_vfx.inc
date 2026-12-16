@@ -22,6 +22,8 @@ typedef struct {
     uint32_t id, model, entity, mount, started, duration, count, retry;
     void *node;
     uint32_t last_sample;
+    SenseAttachmentTransform last_pose;
+    unsigned posed;
     unsigned materials_count;
     float last_opacity;
     SenseVfxMaterial materials[SENSE_VFX_MATERIALS];
@@ -80,6 +82,7 @@ static VFX_CODE void sense_vfx_unload(uint32_t delta, SenseVfx *row) {
         SenseAttachment model = {.node = row->node};
         sense_attachment_unload(delta, &model);
         row->node = 0;
+        row->posed = 0;
         row->materials_count = 0;
     }
 }
@@ -163,6 +166,16 @@ static VFX_CODE void sense_vfx_state(uint32_t delta, Sandbox *s, const uint32_t 
     }
     if (!row) row = free_row;
     if (!row) return;
+    /* Smooth in-place keyframe update when updating a live opaque world prop (e.g. football). */
+    if (row->node && row->id == incoming.id && row->model == incoming.model
+            && row->entity == incoming.entity && row->mount == incoming.mount) {
+        row->started = clock_ms(delta) - words[5];
+        row->duration = incoming.duration;
+        row->count = incoming.count;
+        row->last_sample = UINT32_MAX;
+        __builtin_memcpy(row->frames, incoming.frames, sizeof(row->frames));
+        return;
+    }
     /* A start is a complete snapshot. Drop the old scene node with its authored
      * property values, so a resync never uses the sampled alpha as its base. */
     sense_vfx_unload(delta, row);
@@ -220,7 +233,7 @@ static VFX_CODE void sense_vfx_opacity(uint32_t delta, SenseVfx *row, float opac
     }
 }
 
-static VFX_CODE void sense_vfx_pose(uint32_t delta, SenseVfx *row, uint32_t elapsed) {
+static VFX_CODE int sense_vfx_pose(uint32_t delta, SenseVfx *row, uint32_t elapsed) {
     typedef void (THISCALL *TransformSet)(void *, const SenseAttachmentTransform *);
     SenseVfxKeyframe *from = &row->frames[0], *to = from;
     float t = 0.f;
@@ -236,8 +249,13 @@ static VFX_CODE void sense_vfx_pose(uint32_t delta, SenseVfx *row, uint32_t elap
     pose.position = sense_vfx_lerp(from->position, to->position, t);
     pose.scale = sense_vfx_lerp(from->scale, to->scale, t);
     sense_attachment_rotation(&pose, sense_vfx_lerp(from->angles, to->angles, t));
-    ((TransformSet)(0xd6c810u + delta))((void *)FIELD(row->node, 0x3c), &pose);
     sense_vfx_opacity(delta, row, from->opacity+(to->opacity-from->opacity)*t);
+    /* Repeated snapshots of a resting prop need no scene graph updates. */
+    if (row->posed && !__builtin_memcmp(&pose, &row->last_pose, sizeof(pose))) return 0;
+    row->last_pose = pose;
+    row->posed = 1;
+    ((TransformSet)(0xd6c810u + delta))((void *)FIELD(row->node, 0x3c), &pose);
+    return 1;
 }
 
 static VFX_CODE void sense_vfx_frame(uint32_t delta, Sandbox *s, uint32_t now) {
@@ -268,15 +286,18 @@ static VFX_CODE void sense_vfx_frame(uint32_t delta, Sandbox *s, uint32_t now) {
             row->last_sample = UINT32_MAX;
         }
         void *previous = (void *)FIELD(row->node, 0x18);
-        if (previous != parent) {
-            if (previous) ((Remove)(0xd65d20u + delta))(row->node);
-            ((Add)FIELD(FIELD(parent, 0), 0x14))(parent, row->node);
-        }
         uint32_t last = row->frames[row->count-1].offset;
         uint32_t sample = elapsed < last ? elapsed : last;
+        int moved = 0;
         if (row->last_sample != sample) {
-            sense_vfx_pose(delta, row, sample);
+            moved = sense_vfx_pose(delta, row, sample);
             row->last_sample = sample;
+        }
+        /* The static scene root does not propagate local pose changes to
+         * attached world props. Reattach the same node without reloading. */
+        if (previous != parent || (!row->mount && moved)) {
+            if (previous) ((Remove)(0xd65d20u + delta))(row->node);
+            ((Add)FIELD(FIELD(parent, 0), 0x14))(parent, row->node);
         }
     }
 }

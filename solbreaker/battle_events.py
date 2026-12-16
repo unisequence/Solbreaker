@@ -879,7 +879,13 @@ def event_messages(arena, player, events, *, public_parts=None):
         if (kind in ('ready', 'reload', 'pump_reload') and not own
                 and actor is not None and w._can_view_reload(arena, player, actor)):
             ctx.allied_reload.add(event.actor)
-        if media is not None and kind.startswith('sense_media_'):
+        if kind == 'football_goal':
+            from .battle_chat import COMMON_CHANNEL, PUSH, TEXT_ACTION, chat_action
+            ctx.update_team_score = True
+            left, right = d['score']
+            text = f"Гол! Команда {d['team']} забивает. Счёт {left} : {right}"
+            ctx.result += chat_action(TEXT_ACTION, PUSH, player.account_id, COMMON_CHANNEL, 'Solbreaker', text)
+        elif media is not None and kind.startswith('sense_media_'):
             ctx.result += sense_media.event_message(arena, player, event, client_actor, public_parts=public_parts)
         elif kind.startswith('time_stop_'):
             _handle_time_stop(w, ctx, event, actor, own, client_actor, d, media)

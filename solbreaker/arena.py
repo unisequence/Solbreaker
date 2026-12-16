@@ -388,6 +388,18 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.building = False
         self.sense_rules = SenseModeRules(self)
         self.mode_rules = [self.sense_rules] if (self.sense_match or self.sense_lobby) else []
+        self.football_rules = None
+        self.football_mode = self.map_id == 110
+        if self.football_mode:
+            from .football import FootballRules
+            from .sense_leakage.media import Media
+            if self.sense_media is None:
+                self.sense_media = Media()
+            self.endless = True
+            self.unlimited_lives = True
+            self.prebattle_seconds = 0.
+            self.football_rules = FootballRules(self)
+            self.mode_rules.append(self.football_rules)
         self.shell = collision_scene.armor.shell if collision_scene else shell
         teams = [a.get('team',i%2+1) for i,a in enumerate(accounts)]
         if solo:
@@ -452,14 +464,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 own.sandbox_preset = tuple(account.get('sandbox_preset', ()))
             controller = getattr(own.definition, 'armor_states_controller', None)
             if controller is not None:
-                # The five geometry-complete Titan scenes have either fixed
-                # default rows or an HP controller.  The latter's exact 50%
-                # boundary and native update timing are still unproved, so it
-                # stays outside battle instead of receiving a guessed rule.
-                if any(state.kind != 'default' for state in controller.states):
-                    raise ValueError('Movable armor health transitions are not implemented')
-                own.movable_armor_state = MovableArmorStateSnapshot(
-                    tuple((state.ident,state.enabled) for state in controller.states))
+                own.movable_armor_state = self._movable_armor_snapshot_at(own, self.epoch)
             own.loadout_ammo = account.get('ammo')
             own.consumables = tuple(ConsumableState(spec) if spec is not None else None
                                     for spec in account.get('consumables', ()))
@@ -468,10 +473,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if self.range_abilities:
                 own.consumables += (None,) * max(0, 3-len(own.consumables))
                 own.consumables += tuple(self._new_consumable(own, spec) for spec in self.range_abilities)
-            if self._gravity_game is not None:
-                if vehicle_class(self._gravity_game, own.definition) in ('lightTank', 'mediumTank', 'AT-SPG'):
-                    own.consumables += (None,) * max(0, 3-len(own.consumables))
-                    own.consumables += (ConsumableState(GRAVITY_JUMP_SPEC),)
+            if self._has_jump(own.definition):
+                own.consumables += (None,) * max(0, 3-len(own.consumables))
+                own.consumables += (self._new_consumable(own, GRAVITY_JUMP_SPEC),)
             own.consumable_clock = self.epoch
             raw_shells = account.get('shells')
             if raw_shells is not None:
@@ -696,7 +700,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self.world = CollisionWorld(collision_scene,terrain,
                         vehicles={e:v.pose for e,v in self.vehicles.items()},incremental=incremental,
                         vehicle_assets=entity_assets, tank_collisions=not self.sense_lobby,
-                        gravity=2.5 if self.gravity_mode else CollisionWorld.GRAVITY,
+                        gravity=(2.5 if self.gravity_mode else 6.0 if self.football_rules is not None
+                                 else CollisionWorld.GRAVITY),
                         large_battle=self.large_teams,
                         collision_zone=None)
                 self.building = True
@@ -739,8 +744,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self._park_practice_target(vehicle)
                 elif entity in self.observer_entities:
                     self._park_practice_target(vehicle)
-                    if getattr(self.world, '_unified_physics', None) is not None:
-                        self.world._unified_physics.set_presence(entity, False)
             if self.sense_match and self.map_spec and self.map_spec.key != proving_ground_rules.MAP_KEY:
                 environment = getattr(self.world.assets, 'environment', None)
                 if environment is not None and environment.water:
@@ -893,8 +896,18 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         return (vehicle for vehicle in self.vehicles.values()
                 if vehicle.entity_id not in self.practice_slots)
 
+    def _has_jump(self, definition):
+        return self.football_rules is not None or (
+            self._gravity_game is not None
+            and vehicle_class(self._gravity_game, definition) in ('lightTank', 'mediumTank', 'AT-SPG'))
+
+    def _consumable_limit(self, vehicle, spec):
+        if self.football_rules is not None and spec is GRAVITY_JUMP_SPEC:
+            return self.football_rules.JUMP_COOLDOWN
+        return sandbox.reload_limit(vehicle)
+
     def _new_consumable(self, vehicle, spec):
-        limit = sandbox.reload_limit(vehicle)
+        limit = self._consumable_limit(vehicle, spec)
         return ConsumableState(spec, cooldown_limit=limit)
 
     def _configure_battle_vehicle(self, vehicle, scene):
@@ -1667,7 +1680,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._emit_pump(vehicle, now)
         for state in vehicle.consumables:
             if state is not None:
-                state.set_cooldown_limit(now, limit)
+                state.set_cooldown_limit(now, self._consumable_limit(vehicle, state.spec))
         if self.uprising is not None:
             self.uprising.set_shot_upgrade_cooldown_limit(vehicle.entity_id, now, limit)
             for compact_id, remaining, total in self.uprising.shot_upgrade_statuses(vehicle.entity_id, now):
@@ -2241,7 +2254,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 state = next((s for s in vehicle.consumables if s and s.spec in big_boss.ACTIVE_SPECS), None)
                 if state is not None:
                     self._activate_boss_role_ability(vehicle, state, self.simulation_time)
-        elif self.gravity_mode:
+        elif self.gravity_mode or self.football_rules is not None:
             self._gravity_jump(self.vehicle_for(account_id))
         elif self.mad_games_mode:
             vehicle = self.vehicle_for(account_id)
@@ -2366,6 +2379,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                                             shell_hit=False, manual_respawn=True)
             return
         if (not (self.sandbox_enabled or self.gravity_mode or self.big_boss_mode or self.mad_games_mode
+                 or (self.football_rules is not None and control.op == sandbox.OP_GRAVITY_JUMP)
                  or sandbox.salvo_report(self, account_id, control))
                 or control.token != sandbox.token(self)
                 or not player or not player.attached or not player.loaded
@@ -2602,8 +2616,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._configure_ammunition(candidate)
         if self.range_abilities:
             consumables += (None,) * max(0, 3-len(consumables)) + self.range_abilities
-        if self.gravity_mode and vehicle_class(self._gravity_game, scene.definition) in (
-                'lightTank', 'mediumTank', 'AT-SPG'):
+        if self._has_jump(scene.definition):
             consumables += (None,) * max(0, 3-len(consumables)) + (GRAVITY_JUMP_SPEC,)
         from .map_catalog import map_team_capacity
         team_spawns = getattr(self.map_spec, 'team_spawns', None)
@@ -3055,6 +3068,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def fire(self, account_id, now=None):
         self.step(time.monotonic() if now is None else now)
         vehicle = self.vehicle_for(account_id)
+        if getattr(self, 'football_rules', None) is not None:
+            return self.football_rules.dash(self, vehicle, self.simulation_time)
         return self._fire_vehicle(vehicle, self.simulation_time)
 
     def _step_autocannon(self, vehicle, now, dt):
@@ -3068,7 +3083,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 or now - barrel.last_round > .22)):
             barrel.cool(dt)
         if held and not (self.sense_equipment and self.sense_equipment.equipped(vehicle)):
-            self._fire_vehicle(vehicle, now)
+            if getattr(self, 'football_rules', None) is not None:
+                self.football_rules.dash(self, vehicle, now)
+            else:
+                self._fire_vehicle(vehicle, now)
         if player is not None and player.attached:
             indicator = barrel.indicator
             if indicator != barrel.published:
@@ -3086,7 +3104,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                       equipment=self.equipment_state(vehicle, at))
 
     def _step_double_barrel_salvo(self, now):
-        if self.sense_lobby or not self.started or self.finished_at:
+        if self.football_rules is not None or self.sense_lobby or not self.started or self.finished_at:
             return
         for vehicle in self.vehicles.values():
             if vehicle.account_id is None or vehicle.definition is None:
@@ -4004,6 +4022,23 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                              'armor_states_controller', None)
         if controller is None:
             return None
+        if any(getattr(row, 'kind', None) == 'health' for row in controller.states):
+            hp_pct = (vehicle.health * 100.0 / vehicle.max_health) if vehicle.max_health > 0 else 0.0
+            chosen = None
+            for row in controller.states:
+                cond = getattr(row, 'condition', None)
+                if cond is None:
+                    continue
+                if cond.operation == 'more' and hp_pct > cond.health_percent:
+                    chosen = row.ident
+                    break
+                if cond.operation == 'less' and hp_pct <= cond.health_percent:
+                    chosen = row.ident
+                    break
+            if chosen is None:
+                default_row = next((row for row in controller.states if row.is_default), controller.states[0])
+                chosen = default_row.ident
+            return MovableArmorStateSnapshot(tuple((row.ident, row.ident == chosen) for row in controller.states))
         active = tuple(state for state in vehicle.consumables if state
                        and state.spec.armor_activate_state is not None
                        and state.state_at(now).state == ACTIVE)
@@ -4734,7 +4769,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _fall_impacts(self, impacts, at):
         """Apply contact-episode fractions through the normal HP/death path."""
-        if self.gravity_mode:
+        if self.gravity_mode or getattr(self, 'football_rules', None) is not None:
             return
         for impact in impacts:
             vehicle = self.vehicles[impact['entity']]
@@ -4760,7 +4795,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _track_fall_impacts(self, impacts, at):
         """Apply measured belt contacts through the ordinary module lifecycle."""
-        if self.gravity_mode:
+        if self.gravity_mode or getattr(self, 'football_rules', None) is not None:
             return
         for impact in impacts:
             vehicle = self.vehicles.get(impact['entity'])
@@ -4836,7 +4871,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         if details.get('ram'):
             a, b = self.vehicles[actor], self.vehicles[target]
-            if not self.gravity_mode and a.alive and b.alive and (a.team != b.team or self.mad_games_mode):
+            if (not self.gravity_mode and self.football_rules is None and a.alive and b.alive
+                    and (a.team != b.team or self.mad_games_mode)):
                 if self.mad_games_mode or self.sense_match:
                     self._end_vehicle_cloak(a, at)
                     self._end_vehicle_cloak(b, at)
@@ -5122,7 +5158,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             slope = gravity * math.sin(pitch) * math.cos(pitch)
         powered = self._powered_acceleration(vehicle,forward,
             speed=vehicle.speed/surface_cos,resistance=mobility.resistance,
-            mode_power=1.5 if self.gravity_mode else 1.) if forward else None
+            mode_power=2.2 if getattr(self, 'football_rules', None) is not None else 1.5 if self.gravity_mode else 1.) if forward else None
         surface_code = None
         sampler = getattr(self.terrain, 'surface_code', None)
         if callable(sampler):
@@ -5186,7 +5222,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 vx, _, vz = self.world.motion[vehicle.entity_id].velocity
                 self.world.add_flight_velocity(vehicle.entity_id,
                     ((pull[0]-vx)*trap_response, 0., (pull[1]-vz)*trap_response))
-        if ((self.gravity_mode or (self.world is not None and getattr(self.world.motion[vehicle.entity_id], 'protect_jump_landing', False)))
+        if ((self.gravity_mode or getattr(self, 'football_rules', None) is not None
+                or (self.world is not None and getattr(self.world.motion[vehicle.entity_id], 'protect_jump_landing', False)))
                 and airborne and vehicle.alive):
             self._gravity_air_control(vehicle, flags, dt)
         turn = int(bool(flags&8))-int(bool(flags&4))
@@ -5272,10 +5309,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             top_forward = ((assets.forward_speed if assets else 11.5) + vehicle.forward_speed_bias) * driver_factor
             top_reverse = (((assets.reverse_speed if assets else 5.) + vehicle.reverse_speed_bias) *
                            driver_factor * sandbox.stat_bonus(vehicle, sandbox.STAT_REVERSE))
+            if getattr(self, 'football_rules', None) is not None:
+                top_forward *= 1.45
+                top_reverse *= 1.55
             target = forward*(top_forward if forward>0 else top_reverse)*surface_cos
             # Turn rate takes only the timed rotation factor, never the engine one.
             turn_rate = ((assets.rotation_speed if assets else math.radians(35))
                          *vehicle.effective_hull_rotation_factor*mobility.turn_factor)
+            if getattr(self, 'football_rules', None) is not None:
+                turn_rate *= 1.45
             if pull is not None:
                 pull_speed = math.hypot(*pull)
                 intensity = 1. if pull_speed < 1e-6 else min(1., pull_speed / 5.)
@@ -5291,7 +5333,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             acceleration = (self._braking_acceleration(vehicle)
                             if not forward or vehicle.speed*forward<0 else None)
             if acceleration is None:
-                mode_power = 1.5 if self.gravity_mode else 1.
+                mode_power = 2.2 if getattr(self, 'football_rules', None) is not None else 1.5 if self.gravity_mode else 1.
                 powered = self._powered_acceleration(vehicle,forward,
                     speed=vehicle.speed/surface_cos,resistance=mobility.resistance,mode_power=mode_power)
                 acceleration = (abs(powered) if powered is not None else
@@ -5738,7 +5780,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self.emit('gravitrap_expired', traps=tuple(remaining))
             before = body_states(self.vehicles)
             drive_results = {}
-            bot_targets = self.bot_director.step(now) if self.bot_director is not None else {}
+            if getattr(self, 'football_rules', None) is not None:
+                bot_targets = self.football_rules.step_bots(self, now)
+            else:
+                bot_targets = self.bot_director.step(now) if self.bot_director is not None else {}
             if (self.world is not None and
                     getattr(self.world, 'experimental_ground_impacts', False)):
                 self.world.begin_ground_step()

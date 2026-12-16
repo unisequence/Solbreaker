@@ -259,3 +259,39 @@ class BallisticSweepTests(TestCase):
         end = Arena._armor_frame_state(arena, None, before, after, 1., .5)
         self.assertEqual(end.pose, after.pose)
         self.assertEqual(end.armor_state, active)
+
+    def test_health_triggered_titan_movable_armor_switches_at_50_percent(self):
+        from solbreaker.arena import Arena
+        from solbreaker.armor import MovableArmorStateSnapshot
+        from solbreaker.vehicle_data import ArmorState, ArmorStateCondition, ArmorStatesController
+
+        controller = ArmorStatesController((
+            ArmorState(0, ('hull.armor_13',), 'health', None, ArmorStateCondition('more', 50.0), True),
+            ArmorState(1, ('hull.armor_14',), 'health', None, ArmorStateCondition('less', 50.0), False),
+        ))
+        vehicle = SimpleNamespace(
+            entity_id=200,
+            health=1000,
+            max_health=1000,
+            consumables=(),
+            definition=SimpleNamespace(armor_states_controller=controller),
+            movable_armor_state=None,
+        )
+        arena = Arena.__new__(Arena)
+        emitted = []
+        arena.emit = lambda *args, **kwargs: emitted.append((args, kwargs))
+
+        snap_full = arena._movable_armor_snapshot_at(vehicle, 1.0)
+        self.assertEqual(snap_full, MovableArmorStateSnapshot(((0, True), (1, False))))
+        vehicle.movable_armor_state = snap_full
+
+        vehicle.health = 500
+        arena._sync_movable_armor(vehicle, 2.0)
+        self.assertEqual(vehicle.movable_armor_state, MovableArmorStateSnapshot(((0, False), (1, True))))
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0][0][0], 'armor_states')
+
+        vehicle.health = 600
+        arena._sync_movable_armor(vehicle, 3.0)
+        self.assertEqual(vehicle.movable_armor_state, MovableArmorStateSnapshot(((0, True), (1, False))))
+        self.assertEqual(len(emitted), 2)

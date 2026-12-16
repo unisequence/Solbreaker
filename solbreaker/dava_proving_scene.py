@@ -170,7 +170,7 @@ def _render_stream(obj, coords, faces, origin):
             raise ValueError('Degenerate corner normal in ' + obj['name'])
         vertices['normal'] = smooth / lengths[:, None]
     sun = np.maximum(0, vertices['normal'] @ light)
-    shade = .65 + .35 * sun
+    shade = np.ones_like(sun) if obj.get('baked_light') else .65 + .35 * sun
     rgba = np.clip(rgba, 0, 255)
     vertices['color'][:, :3] = (shade[:, None] * rgba[..., :3]).astype(np.uint8)
     vertices['color'][:, 3] = rgba[..., 3].astype(np.uint8)
@@ -182,6 +182,8 @@ def _render_stream(obj, coords, faces, origin):
         select = vertical == axis
         uv[select] = points[select][:,:,axes]
     vertices['uv'] = uv.reshape(-1,2) * .25
+    if 'uv' in obj:
+        vertices['uv'] = np.asarray(obj['uv'], dtype='<f4')[faces].reshape(-1, 2)
     if 'sign' in obj:
         vertices['uv'] = np.asarray(((0,1),(1,1),(1,0),(0,0)),dtype='<f4')[faces.reshape(-1)]
     if obj.get('water', False):
@@ -238,6 +240,17 @@ def _mesh(obj, index, transform, water_parent=None):
             fields['textures'] = 8,{'albedo':(4, f'landscape/solbreaker_range_{finish}.tex')}
             fields['textureSampleStates'] = 8,{'albedo':_u(2103616)}
             break
+    if 'tile_texture' in obj:
+        fields = material[1]
+        fields['fxName'] = 4, '~res:/Materials/Textured.material'
+        flags = {'VERTEX_COLOR': _i(1)}
+        if obj.get('shadow_receiver'):
+            flags['SHADOW_RECEIVER'] = _i(1)
+        if obj.get('alpha_test'):
+            flags['ALPHATEST'] = _i(1)
+        fields['flags'] = 8, flags
+        fields['textures'] = 8, {'albedo': (4, obj['tile_texture'])}
+        fields['textureSampleStates'] = 8, {'albedo': _u(2103616)}
     if 'sign' in obj:
         fields = material[1]
         fields['fxName'] = 4,'~res:/Materials/Textured.material'
@@ -399,7 +412,8 @@ def _aim_terrain(heights):
 def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
                   key='solbreaker_proving_ground', bounds=(-504, -504, 504, 504),
                   landscape_bbox=(-512, -512, 0, 512, 512, 100),
-                  texture_prefix='solbreaker_range', compact=False, aim_heights=None):
+                  texture_prefix='solbreaker_range', compact=False, aim_heights=None,
+                  atmosphere=None, extra_props=None):
     reader = _TypedReader(scene_bytes)
     if reader.take(20) != b'SFV2' + _u32(48) + scene_bytes[8:12] + b'KA\x01\x00\x00\x00\x00\x00':
         raise ValueError('The proving ground requires the pinned v48 scene')
@@ -411,7 +425,10 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
     sources = {}
     for _, node in hierarchy:
         sources.setdefault(node['name'][1], []).append(node)
-    root = [(8,sources[key][0]) for key in ('Landscape','SkySphereDeepHorizon.sc2','MapSettings')]
+    root_keys = ('Landscape', 'MapSettings') if (atmosphere and atmosphere.get('drop_sky')) else (
+        'Landscape', 'SkySphereDeepHorizon.sc2', 'MapSettings'
+    )
+    root = [(8, sources[name][0]) for name in root_keys]
     land = _components(root[0][1])
     render = land['RenderComponent']['rc.renderObj'][1]
     render['hmap'] = (4,f'landscape/{key}.heightmap')
@@ -420,7 +437,7 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
     root.append(_entity('sb_range_bounds',49999,[
         ('MapBorderComponent',{'mbc.rect': (6,struct.pack('<4f', *bounds))}),
         ('TransformComponent',transform)]))
-    settings = _components(root[2][1])['TerrainDataComponent']
+    settings = _components(sources['MapSettings'][0])['TerrainDataComponent']
     settings['tdc.lkaPaths'][1][''] = (4,f'blitz/{key}.lka')
     settings['tdc.mkmPath'] = (4,f'blitz/{key}.mkm')
     settings['tdc.mapEffectsPath'] = (4,f'blitz/{key}.yaml')
@@ -434,10 +451,28 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
     tiling = terrain_mat['properties'][1]['textureTiling'][1]
     repeats = (landscape_bbox[3] - landscape_bbox[0]) / (1024. / 208.)
     terrain_mat['properties'][1]['textureTiling'] = 6,tiling[:5]+struct.pack('<2f',repeats,repeats)
+    atmo = atmosphere or {}
     for _, config in top['#sceneComponentSets'][1]['Default'][1]:
         if 'fogStart' in config and 'fogEnd' in config:
-            config['fogStart'] = 3,struct.pack('<f',90. if compact else 205.)
-            config['fogEnd'] = 3,struct.pack('<f',200. if compact else 910.)
+            config['fogStart'] = 3, struct.pack('<f', float(atmo.get('fog_start', 90. if compact else 205.)))
+            config['fogEnd'] = 3, struct.pack('<f', float(atmo.get('fog_end', 200. if compact else 910.)))
+            if 'fog_limit' in atmo and 'fogLimit' in config:
+                config['fogLimit'] = 3, struct.pack('<f', float(atmo['fog_limit']))
+            for src_key, dst_key in (
+                ('fog_color', 'fogColor'),
+                ('fog_sky', 'fogAtmosphereColorSky'),
+                ('fog_sun', 'fogAtmosphereColorSun'),
+            ):
+                if src_key in atmo and dst_key in config:
+                    config[dst_key] = 17, struct.pack('<4f', *atmo[src_key])
+        if 'light' in config and ('light_color' in atmo or 'ambient_color' in atmo):
+            light_fields = config['light'][1]
+            if 'light_color' in atmo:
+                for ch, val in zip(('r', 'g', 'b', 'a'), atmo['light_color']):
+                    light_fields[f'color.{ch}'] = 3, struct.pack('<f', float(val))
+            if 'ambient_color' in atmo:
+                for ch, val in zip(('r', 'g', 'b', 'a'), atmo['ambient_color']):
+                    light_fields[f'ambColor.{ch}'] = 3, struct.pack('<f', float(val))
     water_parent = next(_q(struct.unpack('<Q',n['#id'][1])[0]) for _,n in data_nodes
                         if n.get('materialName') == (4,'sea'))
     for key in ('tileColor0','tileColor1','tileColor2','tileColor3'):
@@ -482,15 +517,18 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
     ids = iter(range(100000,200000))
     rng = random.Random(514)
     ambience = ((name, x, y, False) for name, x, y in _ambience())
-    props = () if compact else (*_props(), *vegetation(surface), *ambience)
-    for name,x,y,breakable in props:
+    props = tuple(extra_props or ()) if compact else (*_props(), *vegetation(surface), *ambience, *(extra_props or ()))
+    for entry in props:
+        name, x, y, breakable = entry[:4]
+        z_offset = float(entry[4]) if len(entry) > 4 else 0.0
         source_nodes = sources[name]
         template = rng.choice(source_nodes) if 'tree' in name or 'bush' in name or 'flowers' in name else source_nodes[0]
         node = copy.deepcopy(template)
         part = _components(node)['TransformComponent']
         previous = struct.unpack('<3f',part['tc.worldTranslation'][1])
-        altitude = AIRCRAFT_ALTITUDE_OFFSET if name.startswith('env_rd_plane_03') else 0.
-        delta = tuple(val-old for val,old in zip((x,y,height(x,y)+altitude),previous))
+        altitude = (AIRCRAFT_ALTITUDE_OFFSET if name.startswith('env_rd_plane_03') else 0.) + z_offset
+        ground_z = height(x, y) if height is not None else 0.0
+        delta = tuple(val-old for val,old in zip((x,y,ground_z+altitude),previous))
         _shift(node,delta,ids)
         if breakable:
             area = ((math.floor(x/100)+127)<<8) | (math.floor(y/100)+127)

@@ -23,6 +23,10 @@ FILE_NAME = 'training.json'
 PROVING_GROUND_MODE = 8
 # HellGames is a registered arcade queue in the pinned client.
 SENSE_QUEUE = 23
+# Gravitizing (ID 42) hosts the standalone Tank Football mode card.
+FOOTBALL_QUEUE = 42
+FOOTBALL_ID = 110
+FOOTBALL_KEY = 'solbreaker_football'
 PROVING_GROUND_ID = 107
 PROVING_GROUND_KEY = 'solbreaker_proving_ground'
 MAX_BYTES = 4096
@@ -148,6 +152,9 @@ class TrainingConfig:
         """Apply the selected hangar card without changing the saved recipe."""
         if type(mode) is int and mode == PROVING_GROUND_MODE:
             return TrainingConfig(mode='target', map=PROVING_GROUND_KEY,
+                                  unlimited_lives=True, minutes=0, unlimited_ammo=True)
+        if type(mode) is int and mode == FOOTBALL_QUEUE:
+            return TrainingConfig(mode='bots', map=FOOTBALL_KEY, enemies=3, allies=2,
                                   unlimited_lives=True, minutes=0, unlimited_ammo=True)
         if type(mode) is not int or mode not in (1, 7):
             raise ValueError('Unsupported TFS solo game mode')

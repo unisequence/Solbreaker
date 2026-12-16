@@ -993,10 +993,16 @@ static void apply_kill_score(uint32_t delta, Sandbox *s) {
     typedef void (*Format)(NativeString *, uint32_t);
     typedef void (THISCALL *SetText)(void *, const NativeString *);
     typedef void (THISCALL *Destroy)(NativeString *);
-    if (!s->score_active || !s->score_panel) return;
+    if (!s->score_active) return;
+    /* Goals can arrive before the first stock kill-score callback. */
+    void *panel = s->score_panel;
+    if (!panel && s->battle_controls_root)
+        panel = find_control(s->battle_controls_root,
+            "BattleHUD/HUDLayer/PanelsContainerLayoutProtector/PanelsContainer/Top/Content/BattleStatusControl", delta);
+    if (!panel) return;
     const uint32_t scores[] = {s->ally_kills, s->enemy_kills};
     for (unsigned i = 0; i < 2; ++i) {
-        void *text = (void *)FIELD(s->score_panel, 0x154 + 4*i);
+        void *text = (void *)FIELD(panel, 0x154 + 4*i);
         if (!text) continue;
         NativeString label;
         ((Format)(0x815b80u + delta))(&label, scores[i]);

@@ -6,7 +6,8 @@ All other BattleButton prerequisites stay in the original prototype.
 """
 from copy import deepcopy
 
-from .profile import BOTS_TITLE, TRAINING_RETURN, PROVING_GROUND_DESCRIPTION, SENSE_DESCRIPTION
+from .profile import (BOTS_TITLE, FOOTBALL_DESCRIPTION, TRAINING_RETURN,
+                      PROVING_GROUND_DESCRIPTION, SENSE_DESCRIPTION)
 
 BOT_MODE = 'eGameMode.Rating'
 BOT_DESCRIPTION = 'Local/BotsDescription'
@@ -29,7 +30,10 @@ CARD_PROVING_GROUND = ('mode.gameMode == eGameMode.Arcade and '
                        + _mode_description('mode', PROVING_GROUND_DESCRIPTION))
 CARD_SENSE = ('mode.gameMode == eGameMode.HellGames and '
               + _mode_description('mode', SENSE_DESCRIPTION))
+CARD_FOOTBALL = ('mode.gameMode == eGameMode.Gravitizing and '
+                 + _mode_description('mode', FOOTBALL_DESCRIPTION))
 SENSE_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_sense_leakage'
+FOOTBALL_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_solbreaker_football'
 PROVING_GROUND_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_solbreaker_proving_ground'
 SELECTED_BOT_MODE = _bot_mode('session.gameModesAccountModel.mode')
 SELECTED_POLYGON_MODE = ('session.gameModesAccountModel.mode.gameMode == eGameMode.Regular and '
@@ -210,6 +214,8 @@ def patch_card(document):
         sprite[2] = 'when '+CARD_PROVING_GROUND+' -> "'+PROVING_GROUND_COVER+'", '+sprite[2][5:]
     if CARD_SENSE not in sprite[2]:
         sprite[2] = 'when '+CARD_SENSE+' -> "'+SENSE_COVER+'", '+sprite[2][5:]
+    if CARD_FOOTBALL not in sprite[2]:
+        sprite[2] = 'when '+CARD_FOOTBALL+' -> "'+FOOTBALL_COVER+'", '+sprite[2][5:]
     # Keep the picker label short. The queue reads the rules-specific title.
     patched_title = f'when {CARD_BOT_MODE} -> localize("{BOTS_TITLE}"), mode.gameModeOptions.title'
     title_node, = [node for node in _walk(root)

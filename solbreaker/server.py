@@ -75,8 +75,10 @@ class LocalServer:
             self.manifest.update(game=str(game), source_game=source_game)
         from .proving_ground_map import install as install_proving_ground
         from .lobbymap import install as install_sense_lobby
+        from .football_map import install_lab as install_football
         install_proving_ground(lab, self.manifest)
         install_sense_lobby(lab, self.manifest)
+        install_football(lab, self.manifest)
         from .sim_native import backend_status
         from .drive_workers import configured_workers
         self.simulation_backend = backend_status()

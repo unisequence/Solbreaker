@@ -536,7 +536,9 @@ def viewer_winner(arena, player, winner):
 
 def team_kill_score(arena, player):
     totals = [0, 0]
-    if getattr(arena, 'battle_mode', None) == 'sense_leakage':
+    if (football := getattr(arena, 'football_rules', None)) is not None:
+        totals = [football.score[player.team], football.score[3 - player.team]]
+    elif getattr(arena, 'battle_mode', None) == 'sense_leakage':
         totals = [arena.vehicles[player.vehicle_id].kills,
                   max((v.kills for v in arena.vehicles.values() if v.team != player.team), default=0)]
     elif getattr(arena, 'proving_ground', None):

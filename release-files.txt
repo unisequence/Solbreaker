@@ -305,6 +305,8 @@ solbreaker/assets/banana-icon.packed.webp
 solbreaker/assets/banhammer-icon.packed.webp
 solbreaker/assets/battle-type_sense_leakage.packed.webp
 solbreaker/assets/battle-type_sense_leakage@2x.packed.webp
+solbreaker/assets/battle-type_solbreaker_football.packed.webp
+solbreaker/assets/battle-type_solbreaker_football@2x.packed.webp
 solbreaker/assets/benchmark-report.html
 solbreaker/assets/big-boss-supplier-hud.packed.webp
 solbreaker/assets/big-boss-supply.packed.webp
@@ -419,6 +421,8 @@ solbreaker/entities.py
 solbreaker/fall_damage.py
 solbreaker/fire.py
 solbreaker/flight.py
+solbreaker/football.py
+solbreaker/football_map.py
 solbreaker/garage.py
 solbreaker/hit_effects.py
 solbreaker/impact_native.py
@@ -664,6 +668,7 @@ tests/test_desktop.py
 tests/test_diagnostic_fast_paths.py
 tests/test_discovery.py
 tests/test_flight.py
+tests/test_football.py
 tests/test_hit_marks.py
 tests/test_launcher_stdin.py
 tests/test_loadout_prices.py

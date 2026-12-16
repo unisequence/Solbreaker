@@ -25,6 +25,19 @@ class UnifiedPhysicsTests(unittest.TestCase):
         self._env.start()
         self.addCleanup(self._env.stop)
 
+    def test_parked_target_stays_outside_instead_of_clamping_to_map_corner(self):
+        assets = BenchAssets()
+        self.addCleanup(assets.close)
+        arena, world, player, target = make_harness(assets, make_terrain())
+        self.addCleanup(arena.close)
+        arena._park_practice_target(target)
+        parked = target.pose
+        for _ in range(10):
+            step_arena(arena, player, 0)
+        self.assertIn(target.entity_id, world.suspended_entities)
+        self.assertEqual(world.poses[target.entity_id], parked)
+        self.assertEqual(target.pose, parked)
+
     def test_world_runs_without_pybullet_or_dynamic_body_handoffs(self):
         rv, rf = _oriented_box(
             center=(0.0, 0.85, -3.0),
