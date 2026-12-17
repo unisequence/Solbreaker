@@ -89,7 +89,15 @@ def install(args):
             print('Installing Python dependencies', flush=True)
             run([python, ROOT/'tools/install_dependencies.py', '--profile', 'server'])
     # Remaining work uses the installed dependencies in the project's environment.
-    run([python, ROOT/'tools/setup_state.py', '--options', json.dumps(vars(args), default=str)])
+    # Pass options via a UTF-8 temp file so non-ASCII Windows paths survive CLI boundaries.
+    import tempfile
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.json', delete=False) as handle:
+        json.dump(vars(args), handle, default=str, ensure_ascii=False)
+        options_file = Path(handle.name)
+    try:
+        run([python, ROOT/'tools/setup_state.py', '--options-file', str(options_file)])
+    finally:
+        options_file.unlink(missing_ok=True)
 
 
 def main():

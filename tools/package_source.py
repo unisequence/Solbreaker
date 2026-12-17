@@ -106,7 +106,9 @@ def source_inputs():
                 relative = path.relative_to(ROOT).as_posix()
                 if path.is_symlink():
                     raise ValueError('Source archive refuses symbolic links: '+relative)
-                if child == '__pycache__' or relative in {'solbreaker/native/'+crate+'/target' for crate in SOURCE_CRATES}:
+                if (child == '__pycache__'
+                        or relative in {'solbreaker/native/'+crate+'/target' for crate in SOURCE_CRATES}
+                        or relative == 'solbreaker/native/launcher/target'):
                     children.remove(child)
             for filename in files:
                 path = directory/filename
@@ -137,7 +139,8 @@ def validate_contents(payloads):
 def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=None,
             linux_native=None, server_only=False, windows_physics=None,
             windows_armor=None, linux_contact=None,
-            windows_contact=None, client_dll=None, depot_bundle=None):
+            windows_contact=None, client_dll=None, depot_bundle=None,
+            windows_launcher=None):
     if windows_wheel and not windows_native:
         raise ValueError('Windows wheel requires the Windows DLL directory')
     if windows_runtime and not windows_native:
@@ -156,6 +159,11 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
         for name in FILES:
             if name.startswith('launch-gui.'):
                 del payloads[name]
+    elif windows_launcher is not None:
+        launcher_bytes = read_input(Path(windows_launcher))
+        if launcher_bytes[:2] != b'MZ':
+            raise ValueError('Expected a Windows PE executable for Solbreaker.exe')
+        payloads['Solbreaker.exe'] = launcher_bytes
     if linux_native:
         binaries = {f'solbreaker/native/{crate}/{name}': read_input(Path(linux_native)/crate/name)
                     for crate, name in LINUX_LIBRARIES.items()}

@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.7.0
+
+- Added a standalone Windows bootstrapper (`Solbreaker.exe`, Rust/Win32 dark UI)
+  with install folder selection, SHA-256 verification, OneDrive-aware desktop
+  shortcut creation and automatic handling of in-place updates (exit code 42).
+- Redesigned the desktop launcher with a clean sidebar (`Play`, `Mods`, `Replays`,
+  `Multiplayer`, `Settings`, `Logs`), full-width Hero home banner, full-window
+  first-run onboarding screen and a dedicated **Solbreaker Features** controls
+  dialog (`Numpad` / `Laptop` presets backed by `sandbox_bindings.py`).
+- Made the ~22 GB World of Tanks PC vehicle pack optional with an explicit
+  incompatibility warning for servers/replays using those vehicles; base Blitz
+  11.21 now launches without downloading WoT PC.
+- Automated classic T49 P texture download (~4 MB in the same Steam session) and
+  application during client setup, defaulted depot downloads to the client drive
+  so NTFS hardlinks keep total disk usage around ~23 GB, and enabled Sandbox
+  mode by default on new profiles.
+- Added `.sbpack` content pack support (`solbreaker/packs.py`, CLI and **Mods**
+  GUI) with pre-install archive validation, backups and snapshot rollback, plus
+  offline `.zip` launcher updates.
+- Unlocked 538 hidden `notInShop` camouflages (`575 → 1,113`, #26).
+- Fixed AE Phase I battle entry error 4 (split multi-track merge), Waffen F1.0
+  150 mm gun swap (#25), stat presets outside Proving Ground (#27) with a
+  visible `SaveHint` on the preset panel, Tank Football vehicle restrictions,
+  autoloader intra-clip reload display, and WoT PC LOD1/LOD2 wheels and broken
+  tracks (`SFV2` v48).
+- Upgraded replay `C` HUD toggle in `d3d11.dll` (`sandbox_client.c`) to a
+  3-state cycle: full HUD → markers/nicknames only → clean screen.
+- Fixed Windows setup crashes on non-Latin paths (`--options-file` UTF-8) and
+  non-EU `regions_publish.yaml.dvpl` (`initial_regions` fallback), plus bug
+  report `log_tail` `TypeError` and `launcher-client.log` path resolution.
+
+### Русский
+
+- Добавлен отдельный Windows-установщик `Solbreaker.exe` (Rust/Win32 в тёмной
+  теме) с выбором папки установки, проверкой SHA-256, созданием ярлыка на
+  Рабочем столе (включая OneDrive) и поддержкой встроенного обновления (код 42).
+- Переработан дизайн лаунчера: чистое боковое меню (`Играть`, `Моды`, `Реплеи`,
+  `С друзьями`, `Настройки`, `Журнал`), полноширинный Hero-экран, полноэкранный
+  онбординг при первом запуске и окно **Возможности Solbreaker** с переключением
+  раскладки (`Numpad` / `Ноутбук`) из единого источника `sandbox_bindings.py`.
+- Пак танков World of Tanks (~22 ГБ) стал опциональным с предупреждением о
+  несовместимости на серверах/реплеях, где они включены: базовый Blitz 11.21
+  запускается без их загрузки.
+- Автоматизирована докачка (~4 МБ в той же сессии Steam) и установка
+  классических текстур T49 П; депот по умолчанию качается на один диск с
+  клиентом для работы хардлинков (~23 ГБ вместо 45 ГБ); песочница включена по
+  умолчанию на новых профилях.
+- Добавлена система `.sbpack` паков (CLI и раздел **Моды**) с предварительной
+  проверкой архива, бэкапом и откатом при ошибке, а также офлайн-обновление
+  лаунчера из `.zip`.
+- Открыты 538 скрытых `notInShop` камуфляжей (`575 → 1113`, #26).
+- Исправлены: ошибка 4 при входе в бой на AE Phase I, смена 150-мм орудия на
+  Waffen F1.0 (#25), пресеты характеристик вне Полигона (#27) и подсказка
+  «Сохранить» на панели пресетов, допуск всех танков в «Танковый футбол»,
+  индикация внутрибарабанного КД, а также пропадание катков/гусениц на дальности
+  и ломание гусениц у моделей WoT PC.
+- В `d3d11.dll` (`sandbox_client.c`) клавиша `C` в реплеях теперь переключает
+  3 режима: полный HUD → только маркеры/ники → чистый экран.
+- Исправлены падения установки на Windows из-за кириллицы в путях и отсутствия
+  ключа `Europe` в `regions_publish.yaml.dvpl`, а также `TypeError` при сборе
+  баг-репорта и путь поиска `launcher-client.log`.
+
 ## 0.6.3
 
 - Unlocked non-XP event-season modules for all 16 Hybrid/Other nation seasonal tanks

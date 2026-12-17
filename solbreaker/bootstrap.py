@@ -34,7 +34,11 @@ def initial_regions(game, origin):
     original = yaml.safe_load(dvpl.read(game/'Data/regions_publish.yaml.dvpl'))
     regions = dict(Common=dict(original['Common']), Regions={}, ClanEmblems=original.get('ClanEmblems', {}))
     regions['Common'].update(public='false', useDefaultAccount=False, isWgniV3=False)
-    local = _local_urls(original['Regions']['Europe'], origin)
+    regions_map = original.get('Regions') or {}
+    template = regions_map.get('Europe') or next(iter(regions_map.values()), None)
+    if not isinstance(template, dict):
+        raise ValueError('regions_publish.yaml.dvpl has no valid region entries')
+    local = _local_urls(template, origin)
     local.update(realm='us', flag='us', public='false', isWgniV3=False, isGGMAllowed=False,
                  wgnwn=origin, preferredHost='LOCAL', isVisibleOnMap=True,
                  layoutPosition=dict(x=0.52, y=0.39))

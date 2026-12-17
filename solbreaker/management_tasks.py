@@ -119,9 +119,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             raise ValueError('Выбери существующий файл .wotbreplay')
     with client_configuration_access(lab):
         lab, manifest = ensure_lab(lab)
-        from .wot_pc.required import REQUIRED_MESSAGE, assets_ready
-        if not assets_ready(lab):
-            raise ValueError(REQUIRED_MESSAGE)
+        from .wot_pc.required import assets_ready
+        wot_pc_installed = assets_ready(lab)
         executable = lab/'client/wotblitz.exe'
         require_executable_idle(executable)
         with executable.open('rb') as source:
@@ -132,13 +131,14 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .resource_source import copied_game, is_prepared_copy
         standalone = is_prepared_copy(manifest)
         client_dll.ensure_installed(lab)
-        from .wot_pc.branches.czech_lt import refresh_czech_assets
-        from .wot_pc.depot import PACKAGE_PATH
-        refresh_czech_assets(lab/'client')
-        packages = lab/'runtime/wot-pc-cache'/PACKAGE_PATH
-        if packages.is_dir() and packages.resolve() == packages:
-            from .wot_pc.wwise_patcher import install_autocannon_wwise_audio
-            install_autocannon_wwise_audio(lab/'client', packages)
+        if wot_pc_installed:
+            from .wot_pc.branches.czech_lt import refresh_czech_assets
+            from .wot_pc.depot import PACKAGE_PATH
+            refresh_czech_assets(lab/'client')
+            packages = lab/'runtime/wot-pc-cache'/PACKAGE_PATH
+            if packages.is_dir() and packages.resolve() == packages:
+                from .wot_pc.wwise_patcher import install_autocannon_wwise_audio
+                install_autocannon_wwise_audio(lab/'client', packages)
         manifest = client_dll.restore_stock_executable(lab, manifest)
         digest = manifest.get('client_exe_sha256', digest)
         if standalone:
@@ -156,6 +156,18 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         from .client_ui import install_server_name
         install_server_name(lab)
         _, manifest = ensure_lab(lab)
+        for t49_candidate in (
+            Path(manifest.get('source_game', '')).parent / 't49-textures' if manifest.get('source_game') else None,
+            Path(manifest.get('game', '')).parent / 't49-textures' if manifest.get('game') else None,
+            lab.parent / 't49-textures',
+        ):
+            if t49_candidate is not None and t49_candidate.is_dir():
+                try:
+                    from . import client_t49_textures
+                    client_t49_textures.restore(lab, t49_candidate)
+                except (OSError, ValueError):
+                    pass
+                break
         if client_dll.has_dll(lab):
             from .sense_leakage.attachment_assets import install as install_sense_items
             from .sense_leakage.banana_assets import install as install_banana

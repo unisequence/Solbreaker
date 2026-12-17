@@ -15,7 +15,8 @@ if __name__ == '__main__':
             sys.stdout = sys.stderr = stream
             try:
                 from solbreaker.desktop import run
-                sys.exit(run(Path(sys.argv[1])))
+                config = Path(sys.argv[1]) if len(sys.argv) > 1 else root/'runtime/manager.json'
+                sys.exit(run(config))
             except Exception:
                 traceback.print_exc()
                 raise

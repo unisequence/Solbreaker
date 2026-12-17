@@ -20,7 +20,8 @@ COUNTRY = ROOT + 'CountryChoosing.yaml.dvpl'
 COUNTRY_ANIMATION = ROOT + 'SolbreakerRegistrationCountry.animation.dvpl'
 PRELOGIN = ROOT + 'PreLogin.yaml.dvpl'
 PRELOGIN_ACTIONS = ROOT + 'PreLogin.actions.dvpl'
-VERSION = 'solbreaker-email-registration-v5'
+ENTRY = ROOT + 'Entry.yaml.dvpl'
+VERSION = 'solbreaker-email-registration-v6'
 
 
 def _controls(document):
@@ -60,12 +61,26 @@ action SOLBREAKER_CREATE_ACCOUNT
         animations='_INIT,~res:/UI/Screens3/PreLogin/SolbreakerRegistrationCountry.animation')
     screen['components']['UIOpacityComponent'] = dict(opacity=0.0)
     animation = b'animation CONFIRM_COUNTRY\n{\n    Event("ON_CONFIRM_COUNTRY");\n}\n'
-    return {COUNTRY_ANIMATION: dvpl.encode(animation),
-            PRELOGIN: dvpl.encode(yaml.safe_dump(prelogin, sort_keys=False, allow_unicode=True).encode()),
-            PRELOGIN_ACTIONS: dvpl.encode(welcome_script),
-            ACTIONS: dvpl.encode(actions),
-            COUNTRY: dvpl.encode(yaml.safe_dump(country, sort_keys=False, allow_unicode=True).encode()),
-            FORM: dvpl.encode(yaml.safe_dump(form, sort_keys=False, allow_unicode=True).encode())}
+    outputs = {COUNTRY_ANIMATION: dvpl.encode(animation),
+               PRELOGIN: dvpl.encode(yaml.safe_dump(prelogin, sort_keys=False, allow_unicode=True).encode()),
+               PRELOGIN_ACTIONS: dvpl.encode(welcome_script),
+               ACTIONS: dvpl.encode(actions),
+               COUNTRY: dvpl.encode(yaml.safe_dump(country, sort_keys=False, allow_unicode=True).encode()),
+               FORM: dvpl.encode(yaml.safe_dump(form, sort_keys=False, allow_unicode=True).encode())}
+    entry_path = source/ENTRY
+    if entry_path.is_file():
+        entry = yaml.safe_load(dvpl.read(entry_path))
+        for node in _controls(entry):
+            bindings = node.get('bindings')
+            if not isinstance(bindings, list):
+                continue
+            for item in bindings:
+                if item == ['visible', 'not preLoginData.socialNetworks.Empty()']:
+                    item[1] = 'false'
+                elif item == ['visible', 'preLoginData.socialNetworks.Empty()']:
+                    item[1] = 'true'
+        outputs[ENTRY] = dvpl.encode(yaml.safe_dump(entry, sort_keys=False, allow_unicode=True).encode())
+    return outputs
 
 
 def _private_directory(path, game):

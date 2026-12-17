@@ -357,6 +357,7 @@ typedef struct {
     void *hydro_hud, *hydro_active_layer, *hydro_idle_layer, *hydro_left_deg, *hydro_right_deg;
     uint32_t hydro_status, hydro_applied;
     uint8_t stats[TANK_STAT_COUNT];
+    uint8_t replay_hud_mode, replay_hud_seen, replay_hud_last;
     TargetPicker picker;
     SetupEditor setup;
     QuickTargets quick;
@@ -871,6 +872,7 @@ static void reset(uint32_t delta, Sandbox *s) {
     for (unsigned i = 0; i < SUPPLY_PULSES; ++i) s->supply_pulses[i].started = 0;
     for (unsigned slot = 0; slot < 7; slot++) s->abilities[slot].state = 0;
     __builtin_memset(s->stats, 0, sizeof(s->stats));
+    s->replay_hud_mode = s->replay_hud_seen = s->replay_hud_last = 0;
     s->picker.menu = 0;
     s->bindings_layout = 0;
     s->respawn_menu = s->respawn_value = 0;
@@ -3160,19 +3162,40 @@ void THISCALL sandbox_project_markers(void *system, float elapsed) {
     swap_pose(camera, previous);
 }
 
-/* The replay camera toggle hides the vehicle marker layer alongside the HUD.
- * Let the existing marker system keep updating the recorded targets. */
+/* The replay camera toggle (C) cycles three HUD states:
+ *   0: full HUD
+ *   1: markers/nicknames only (HUD hidden, markers kept visible)
+ *   2: clean screen (original Blitz behaviour — HUD and markers both hidden)
+ */
 void THISCALL sandbox_keep_replay_markers(void *controller, uint32_t hud_visible, uint32_t replay) {
     uint32_t delta = sandbox_delta();
     typedef void (THISCALL *SetHud)(void *, uint32_t, uint32_t);
     typedef void (THISCALL *SetVisible)(void *, uint32_t);
-    ((SetHud)(0x1751400u + delta))(controller, hud_visible, replay);
-    if (hud_visible || !replay) return;
+    if (!replay) {
+        ((SetHud)(0x1751400u + delta))(controller, hud_visible, replay);
+        return;
+    }
+    Sandbox *s = state(delta, 0);
+    uint8_t arg = hud_visible ? 1u : 0u;
+    uint8_t mode = arg ? 0u : 1u;
+    if (s) {
+        if (!s->replay_hud_seen) {
+            s->replay_hud_seen = 1u;
+            s->replay_hud_last = arg;
+            s->replay_hud_mode = arg ? 0u : 1u;
+        } else if (arg != s->replay_hud_last) {
+            s->replay_hud_last = arg;
+            s->replay_hud_mode = (uint8_t)((s->replay_hud_mode + 1u) % 3u);
+        }
+        mode = s->replay_hud_mode;
+    }
+    ((SetHud)(0x1751400u + delta))(controller, mode == 0u ? 1u : 0u, replay);
+    if (mode == 0u) return;
     uint32_t context = FIELD(controller, 0x150);
     uint32_t layers = FIELD(context, 0x38);
     void *markers = (void *)FIELD(layers, 0x5c);
     if (markers && FIELD(markers, 0) == 0x382ee60u + delta)
-        ((SetVisible)(0xd05020u + delta))(markers, 1);
+        ((SetVisible)(0xd05020u + delta))(markers, mode == 1u ? 1u : 0u);
 }
 
 static void sample_camera_blur(Sandbox *s, uint32_t camera, uint32_t now) {

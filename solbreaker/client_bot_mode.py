@@ -36,11 +36,23 @@ SENSE_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_sense_leakage'
 FOOTBALL_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_solbreaker_football'
 PROVING_GROUND_COVER = '~res:/Gfx/UI/Hangar/GameTypes/battle-type_solbreaker_proving_ground'
 SELECTED_BOT_MODE = _bot_mode('session.gameModesAccountModel.mode')
+SELECTED_PROVING_GROUND_MODE = (
+    'session.gameModesAccountModel.mode.gameMode == eGameMode.Arcade and '
+    + _mode_description('session.gameModesAccountModel.mode', PROVING_GROUND_DESCRIPTION))
+SELECTED_SENSE_MODE = (
+    'session.gameModesAccountModel.mode.gameMode == eGameMode.HellGames and '
+    + _mode_description('session.gameModesAccountModel.mode', SENSE_DESCRIPTION))
+SELECTED_FOOTBALL_MODE = (
+    'session.gameModesAccountModel.mode.gameMode == eGameMode.Gravitizing and '
+    + _mode_description('session.gameModesAccountModel.mode', FOOTBALL_DESCRIPTION))
+SELECTED_LOCAL_VEHICLE_MODE = (
+    f'({SELECTED_BOT_MODE}) or ({SELECTED_FOOTBALL_MODE}) or '
+    f'({SELECTED_PROVING_GROUND_MODE}) or ({SELECTED_SENSE_MODE})')
 SELECTED_POLYGON_MODE = ('session.gameModesAccountModel.mode.gameMode == eGameMode.Regular and '
                          + _mode_description('session.gameModesAccountModel.mode', POLYGON_DESCRIPTION))
 ORIGINAL_VEHICLE_GATE = ('not isNull(selectedTank) and selectedTank.allowedForGameMode '
                          'and not selectedTank.needsTopMastery and not selectedTank.needsTopModules')
-LOCAL_VEHICLE_GATE = ('not isNull(selectedTank) and (('+SELECTED_BOT_MODE+') or '
+LOCAL_VEHICLE_GATE = ('not isNull(selectedTank) and (('+SELECTED_LOCAL_VEHICLE_MODE+') or '
                       '(selectedTank.allowedForGameMode and not selectedTank.needsTopMastery '
                       'and not selectedTank.needsTopModules))')
 TRAINING_RETURN_ACTIVE = _mode_description('session.gameModesAccountModel.mode', TRAINING_RETURN)
@@ -140,7 +152,7 @@ def patch_hangar(document):
               '~res:/UI/Screens3/Lobby/Hangar/TanksPanel/TanksPanel.yaml']
     if len(panels) != 1 or 'localBotsMode' in panels[0].get('args', {}):
         raise ValueError('Unsupported local bot carousel attachment')
-    panels[0]['args']['localBotsMode'] = SELECTED_BOT_MODE
+    panels[0]['args']['localBotsMode'] = SELECTED_LOCAL_VEHICLE_MODE
     if any(item.get('name') == BADGE_NAME for item in _walk(root)):
         raise ValueError('Duplicate local bot-mode badge')
     calls[0]['args']['localBotsMode'] = SELECTED_BOT_MODE

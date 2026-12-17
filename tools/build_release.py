@@ -141,7 +141,8 @@ def release_version(tag):
 
 
 def build(tag, output, native_archive, linux_native=None, windows_physics=None,
-          windows_contact=None, *, linux_contact=None, windows_armor=None, client_dll=None):
+          windows_contact=None, *, linux_contact=None, windows_armor=None, client_dll=None,
+          windows_launcher=None):
     if linux_contact and not linux_native:
         raise ValueError('Linux contact collector requires dedicated Linux libraries')
     version = release_version(tag)
@@ -162,7 +163,8 @@ def build(tag, output, native_archive, linux_native=None, windows_physics=None,
         windows_inputs = dict(windows_native=native,
                               windows_runtime=work, windows_physics=windows_physics,
                               windows_armor=windows_armor, windows_contact=windows_contact)
-        package(windows, **windows_inputs, client_dll=client_dll, depot_bundle=depot['windows-x64'])
+        package(windows, **windows_inputs, client_dll=client_dll, depot_bundle=depot['windows-x64'],
+                windows_launcher=windows_launcher)
         package(server, **windows_inputs, depot_bundle=depot['windows-x64'], server_only=True)
         archives = [(launcher, 'source'), (windows, 'windows-x64'), (server, 'server-windows-x64')]
         if linux_native:
@@ -179,12 +181,16 @@ def build(tag, output, native_archive, linux_native=None, windows_physics=None,
         checksums = work/updates.CHECKSUMS
         digests = {path.name: sha256(path) for path, _ in archives}
         digests[alias] = digests[launcher.name]
+        if windows_launcher is not None:
+            digests['Solbreaker.exe'] = sha256(Path(windows_launcher))
         checksums.write_text(''.join(f'{digest}  {name}\n' for name, digest in digests.items()),
                              encoding='ascii', newline='\n')
         output.mkdir()
         for path in [*(archive for archive, _ in archives), checksums]:
             shutil.copyfile(path, output/path.name)
         shutil.copyfile(launcher, output/alias)
+        if windows_launcher is not None:
+            shutil.copyfile(Path(windows_launcher), output/'Solbreaker.exe')
 
 
 if __name__ == '__main__':
@@ -198,7 +204,8 @@ if __name__ == '__main__':
     parser.add_argument('--windows-armor', type=Path, help='Armor query DLL built from this checkout')
     parser.add_argument('--windows-contact', type=Path, help='Contact query module built from this checkout')
     parser.add_argument('--client-dll', type=Path, help='Win32 x86 d3d11.dll client proxy built from this checkout')
+    parser.add_argument('--windows-launcher', type=Path, help='Win64 Solbreaker.exe bootstrapper built from this checkout')
     args = parser.parse_args()
     build(args.tag, args.output, args.windows_input, args.linux_native, args.windows_physics,
           args.windows_contact, linux_contact=args.linux_contact, windows_armor=args.windows_armor,
-          client_dll=args.client_dll)
+          client_dll=args.client_dll, windows_launcher=args.windows_launcher)

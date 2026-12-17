@@ -31,6 +31,12 @@ class CamouflageTests(unittest.TestCase):
             <hidden><id>11</id><script>Camouflage</script>
                 <kind>desert summer winter</kind><group>legendary</group><notInShop>true</notInShop>
             </hidden>
+            <event_epic><id>13</id><script>Camouflage</script>
+                <kind>desert summer winter</kind><group>improved</group><notInShop>true</notInShop>
+            </event_epic>
+            <clan_std><id>14</id><script>Camouflage</script>
+                <kind>desert summer winter</kind><group>standard</group><notInShop>true</notInShop>
+            </clan_std>
             <attachment><id>12</id><script>Camouflage</script>
                 <kind>customization</kind><group>legendary</group><notInShop>true</notInShop>
                 <vehicleFilter><include><vehicle><name>european:Carro</name></vehicle></include></vehicleFilter>
@@ -40,14 +46,18 @@ class CamouflageTests(unittest.TestCase):
         glitch = (648 << 8) | 0xf8
         shop = (10 << 8) | 0xf8
         attach = (12 << 8) | 0xf8
+        event_epic = (13 << 8) | 0xf8
+        clan_std = (14 << 8) | 0xf8
         self.addCleanup(_paint_catalog.cache_clear)
         with patch('solbreaker.camouflage.read', side_effect=[catalog, vehicles, vehicles, vehicles, vehicles]), \
              patch('solbreaker.camouflage.vehicle_key',
                    side_effect=[('european', 'Carro'), ('european', 'Other'),
                                 ('european', 'Carro'), ('european', 'Other')]):
-            self.assertEqual(unlocked_paints(game), [attach, glitch, shop])
-            self.assertEqual(compatible_paints(game, 1), {'glitch': glitch, 'shop': shop})
-            self.assertEqual(compatible_paints(game, 2), {'shop': shop})
+            self.assertEqual(unlocked_paints(game), [attach, clan_std, event_epic, glitch, shop])
+            self.assertEqual(compatible_paints(game, 1),
+                             {'clan_std': clan_std, 'event_epic': event_epic, 'glitch': glitch, 'shop': shop})
+            self.assertEqual(compatible_paints(game, 2),
+                             {'clan_std': clan_std, 'event_epic': event_epic, 'shop': shop})
             self.assertEqual(compatible_paints(game, 1, slot=ATTACHMENT_SLOT), {'attachment': attach})
             self.assertEqual(compatible_paints(game, 2, slot=ATTACHMENT_SLOT), {})
 

@@ -59,7 +59,56 @@ DIAGNOSTIC_MESSAGES = (
      'wotblitz.exe не совпадает со стоковой сборкой 11.21. Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader (нужен QR в приложении Steam) или пересоздать клиент полностью.'),
     (('choose an absent client directory', 'client directory already exists'),
      'Папка клиента уже существует. Выбери новый путь для подготовки клиента.'),
+    (('[winerror 225]', 'virus or potentially unwanted software', 'native library missing',
+      'solbreaker_physics_core.dll', 'tfs_armor_query.dll', 'd3d11.dll', '_contact_queries.pyd',
+      '[winerror 126]'),
+     'Похоже, антивирус (Защитник Windows) удалил или заблокировал системную библиотеку Solbreaker (d3d11.dll или библиотеку физики). Добавь папку Solbreaker в исключения Защитника Windows и переустанови/восстанови файлы.'),
 )
+
+_WINDOWS_SERVER_ENV = {
+    'SOLBREAKER_SIM_BACKEND': 'rust',
+    'SOLBREAKER_ARENA_OWNERS': '1',
+    'SOLBREAKER_OWNER_IPC': 'socket',
+    'SOLBREAKER_TIME_STOP': '1',
+    'SOLBREAKER_SIM_WORKERS': '0',
+    'SOLBREAKER_DRIVE_PREFIX': '1',
+    'SOLBREAKER_ROTATION_PREFIX': '1',
+    'SOLBREAKER_SUPPORT_PIPELINE': '1',
+    'SOLBREAKER_REPLICA_PIPELINE': '1',
+    'SOLBREAKER_GROUND_RAY_BATCH': '1',
+    'SOLBREAKER_MAX_ARENAS': '1',
+    'OPENBLAS_NUM_THREADS': '1',
+    'OMP_NUM_THREADS': '1',
+}
+
+
+def missing_windows_native_files(client_lab=None):
+    """Return missing Windows DLLs likely quarantined by Defender in a portable bundle."""
+    if sys.platform != 'win32':
+        return ()
+    missing = []
+    bundled = (PROJECT/'runtime/python/solbreaker-bundle.json').is_file()
+    if bundled:
+        checks = (
+            ('solbreaker_physics_core.dll', (
+                PROJECT/'solbreaker/native/physics_core/solbreaker_physics_core.dll',
+                PROJECT/'solbreaker/native/physics_core/target/release/solbreaker_physics_core.dll',
+            )),
+            ('tfs_armor_query.dll', (
+                PROJECT/'solbreaker/native/armor_query/tfs_armor_query.dll',
+                PROJECT/'solbreaker/native/armor_query/target/release/tfs_armor_query.dll',
+            )),
+            ('d3d11.dll', (
+                PROJECT/'solbreaker/native/client_dll/d3d11.dll',
+            )),
+            ('_contact_queries.pyd', (
+                PROJECT/'solbreaker/_contact_queries.pyd',
+            )),
+        )
+        for label, candidates in checks:
+            if not any(path.is_file() for path in candidates):
+                missing.append(label)
+    return tuple(missing)
 
 
 def _has_client_resources(path, *, allow_links=False):
@@ -89,7 +138,7 @@ def friendly_error(detail):
     return ''
 
 
-def log_tail(path, *, start=0):
+def log_tail(path, *, start=0, lines=None):
     try:
         with Path(path).open('rb') as stream:
             bom = stream.read(2)
@@ -97,9 +146,13 @@ def log_tail(path, *, start=0):
             offset = min(end, max(start, end - 32768))
             if bom in (b'\xff\xfe', b'\xfe\xff'):
                 stream.seek(max(2, offset + offset % 2))
-                return stream.read().decode('utf-16-le' if bom == b'\xff\xfe' else 'utf-16-be', 'replace')
-            stream.seek(offset)
-            return stream.read().decode('utf-8-sig', 'replace')
+                text = stream.read().decode('utf-16-le' if bom == b'\xff\xfe' else 'utf-16-be', 'replace')
+            else:
+                stream.seek(offset)
+                text = stream.read().decode('utf-8-sig', 'replace')
+        if lines is not None:
+            return '\n'.join(text.splitlines()[-int(lines):])
+        return text
     except OSError:
         return ''
 
@@ -125,7 +178,7 @@ class Settings:
     gui_language: str = 'ru'
     remember_login: bool = True
     server_name: str = 'Solbreaker'
-    sandbox: bool = False
+    sandbox: bool = True
     map_lighting: str = 'original'
     dx11_shaders: bool = False
     keyboard_preset: str = 'numpad'
@@ -260,17 +313,16 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         return cli + ['configure-server', '--state', state, '--name', settings.server_name]
     if action == 'prepare-server':
         if windows:
-            source = (['-ResourceClient', str(Path(settings.client).expanduser().absolute())]
+            source = (['--resource-client', str(Path(settings.client).expanduser().absolute())]
                       if has_prepared_copy(settings.client)
-                      else ['-Game', required(settings.game, 'папку оригинальной игры')])
-            args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-                    str(PROJECT/'setup.ps1'), *source, '-State', state,
-                    '-Distribution', settings.distribution, '-HttpPort', str(settings.http_port),
-                    '-LoginPort', str(settings.login_port), '-BindAddress', settings.host]
+                      else ['--game', required(settings.game, 'папку оригинальной игры')])
+            args = [python, str(PROJECT/'tools/setup.py'), *source, '--state', state,
+                    '--host', settings.host, '--http-port', str(settings.http_port),
+                    '--login-port', str(settings.login_port), '--skip-dependencies']
             if Path(state).exists():
-                args.append('-Resume')
-            if settings.reuse_native:
-                args.append('-SkipBuild')
+                args.append('--resume')
+            if settings.reuse_native or (PROJECT/'runtime/python/solbreaker-bundle.json').is_file():
+                args.append('--skip-build')
             return args
         game = required(settings.game, 'папку оригинальной игры')
         args = [python, str(PROJECT/'tools/setup.py'), '--game', game, '--state', state,
@@ -293,12 +345,11 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         return args
     if action == 'server':
         if windows:
-            args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-                    str(PROJECT/'start-server.ps1'), '-Distribution', settings.distribution,
-                    '-State', state, '-Owned']
+            args = cli + ['serve', '--state', state,
+                          '--log-file', str(Path(state)/'server.log'), '--stop-on-stdin']
             if has_prepared_copy(settings.client):
-                args += ['-ResourceClient', str(Path(settings.client).expanduser().absolute())]
-            return args + (['-Sandbox'] if settings.sandbox else [])
+                args += ['--resource-client', str(Path(settings.client).expanduser().absolute())]
+            return args + (['--sandbox'] if settings.sandbox else [])
         args = ['bash', str(PROJECT/'start-server.sh'), '--state', state,
                 '--log-file', str(Path(state)/'server.log'), '--stop-on-stdin']
         if _has_client_resources(settings.client, allow_links=True):
@@ -347,9 +398,13 @@ class Job:
         self.failure_notice = ''
         self._stop_requested = False
         self.progress = {}
+        env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONUTF8='1')
+        if sys.platform == 'win32' and action == 'server':
+            for key, value in _WINDOWS_SERVER_ENV.items():
+                env.setdefault(key, value)
         self.process = subprocess.Popen(argv, cwd=PROJECT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
-            env=dict(os.environ, PYTHONUNBUFFERED='1', PYTHONUTF8='1'), bufsize=1,
+            env=env, bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
         self.thread = threading.Thread(target=self._read, args=(output,), daemon=True)
         self.thread.start()
@@ -495,9 +550,6 @@ class Manager:
             lab = Path(required(self.settings.client, 'папку клиента'))
             if not (lab/'manifest.json').is_file() or not (lab/'client/wotblitz.exe').is_file():
                 raise ValueError('Сначала подготовь отдельный игровой клиент')
-            from .wot_pc.required import REQUIRED_MESSAGE, assets_ready
-            if not assets_ready(lab):
-                raise ValueError(REQUIRED_MESSAGE)
             local = self.settings.local_connection
             if local and self.server_status() in ('Сервер остановлен', 'Ошибка запуска сервера'):
                 self.run('server')

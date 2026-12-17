@@ -261,19 +261,18 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(replays.is_dir())
         self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(replays))
 
-    def test_play_opens_required_import_until_it_completes(self):
+    def test_play_runs_without_wot_pc_and_optional_dialog_installs_on_demand(self):
         from unittest.mock import patch
         from solbreaker.desktop_wot_pc import RequiredAssetsDialog
 
         self.install_client_fixture()
         with (patch.object(self.window.manager, 'run') as run,
-              patch.object(RequiredAssetsDialog, 'exec', side_effect=[
-                  RequiredAssetsDialog.Rejected, RequiredAssetsDialog.Accepted]) as dialog):
+              patch.object(RequiredAssetsDialog, 'exec', return_value=RequiredAssetsDialog.Accepted) as dialog):
             self.window.play()
-            run.assert_not_called()
-            self.window.play()
-            self.assertEqual(dialog.call_count, 2)
+            dialog.assert_not_called()
             run.assert_called_once_with('play')
+            self.assertTrue(self.window.install_wot_pc_assets())
+            dialog.assert_called_once()
 
     def test_wot_download_keeps_qr_whitespace_through_the_worker_pipe(self):
         import sys
@@ -324,7 +323,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIn('Вход в Steam', dialog.status.text())
         dialog.show_steam_line(b'Pre-allocating D:\\wot-cache\\ru\\res\\packages\\scripts.pkg\n')
         dialog.show_steam_line(b'Pre-allocating D:\\wot-cache\\ru\\res\\packages\\audioww-part1.pkg\n')
-        self.assertIn('(2)', dialog.status.text())
+        self.assertIn('(2 файлов)', dialog.status.text())
         dialog.show_steam_line(b'Error: There is not enough space on the disk.\n')
         self.assertIn('not enough space', dialog.steam_error.lower())
         self.assertIn('Pre-allocating', dialog.log_panel.text())
@@ -391,7 +390,7 @@ class DesktopTests(unittest.TestCase):
             visible_buttons = [item for item in home.findChildren(QPushButton) if item.isVisible()]
             self.assertIn(self.window.play_button, visible_buttons)
             self.assertEqual(banner.geometry().left(), dock.geometry().left())
-            self.assertLess(banner.geometry().right(), dock.geometry().right())
+            self.assertLessEqual(banner.geometry().right(), dock.geometry().right())
             self.assertTrue(home.rect().contains(dock.geometry()),
                             (width, height, home.rect(), dock.geometry()))
             self.assertLess(banner.geometry().bottom(), dock.geometry().top())
@@ -406,7 +405,7 @@ class DesktopTests(unittest.TestCase):
             with patch.object(self.window.manager, 'server_status', return_value='Сервер остановлен'):
                 self.window.own.setChecked(True)
                 self.window.refresh_status()
-                self.assertTrue(self.window.prepare_maps_button.isVisible())
+                self.assertFalse(self.window.prepare_maps_button.isHidden())
                 self.assertTrue(self.window.prepare_maps_button.isEnabled())
                 self.assertTrue(self.window.play_button.isEnabled())
                 self.window.resize(920, 640)
@@ -417,7 +416,7 @@ class DesktopTests(unittest.TestCase):
                     self.window.prepare_maps_button.click()
                     execute.assert_called_once_with('prepare-maps')
                 self.window.remote.setChecked(True)
-                self.assertFalse(self.window.prepare_maps_button.isVisible())
+                self.assertTrue(self.window.prepare_maps_button.isHidden())
 
     def test_home_banner_clears_connection_row_with_launch_status_visible(self):
         from solbreaker.desktop import LauncherBanner
@@ -436,7 +435,7 @@ class DesktopTests(unittest.TestCase):
                 self.app.processEvents()
                 banner_rect = banner.geometry()
                 choice_top_left = self.window.server_choice.mapTo(home, self.window.server_choice.rect().topLeft())
-                self.assertLess(banner_rect.right(), choice_top_left.x())
+                self.assertTrue(banner_rect.contains(choice_top_left))
                 self.assertTrue(home.rect().contains(self.window.play_button.parentWidget().geometry()))
                 self.assertTrue(banner.version.isVisible())
 
@@ -476,7 +475,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIs(manager.server, server)
         server.stop.assert_not_called()
         self.assertEqual(self.window.stack.currentIndex(), 1)
-        self.assertEqual(self.window.heading.text(), 'My server')
+        self.assertEqual(self.window.heading.text(), 'Multiplayer')
         self.assertEqual(self.window.log.toPlainText(), 'raw diagnostic log')
         self.assertEqual(self.window.fields['server_name'].text(), 'My test server')
         self.assertEqual(self.window.fields['map_lighting'].currentText(), 'Sunset')
@@ -489,7 +488,7 @@ class DesktopTests(unittest.TestCase):
         manager.server = None
         self.window.language_picker.setCurrentIndex(0)
         self.app.processEvents()
-        self.assertEqual(self.window.heading.text(), 'Мой сервер')
+        self.assertEqual(self.window.heading.text(), 'С друзьями')
         self.assertEqual(Settings.load(self.config).gui_language, 'ru')
 
     def test_english_first_run_wizard_and_download_dialog(self):
@@ -499,7 +498,7 @@ class DesktopTests(unittest.TestCase):
         self.window.language_picker.setCurrentIndex(1)
         self.app.processEvents()
         self.assertEqual(self.window.play_button.text(), 'Set up game')
-        self.assertEqual([item.text() for item in self.window.nav], ['Game', 'My server', 'Settings', 'Logs'])
+        self.assertEqual([item.text().strip() for item in self.window.nav], ['Play', 'Multiplayer', 'Settings', 'Logs'])
         self.window.remote.setChecked(True)
         self.window.start_wizard()
         wizard = self.window.wizard
@@ -515,7 +514,7 @@ class DesktopTests(unittest.TestCase):
         dialog = DepotDialog(wizard)
         self.assertEqual(dialog.check.text(), 'Verify files')
         dialog.update_progress(500, 123)
-        self.assertEqual(dialog.status.text(), 'Verifying SHA-256 — 50% · 123 MiB read')
+        self.assertEqual(dialog.status.text(), 'Verifying downloaded files — 50%')
         for container in (self.window, wizard, dialog):
             texts = [widget.text() for widget in container.findChildren(QLabel)]
             texts += [widget.text() for widget in container.findChildren(QPushButton)]

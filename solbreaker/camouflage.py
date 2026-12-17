@@ -67,11 +67,17 @@ def _paint_catalog(game):
         includes = tuple(block for block in restrictions if block.tag == 'include')
         shop_hidden = paint.findtext('notInShop', '').strip()
         if shop_hidden != 'false' and not is_attachment:
-            # Event skins can be owned even when absent from the shop. Only
-            # grant hidden legendary paints with an explicit tank restriction.
-            if (shop_hidden != 'true' or paint.findtext('group', '').strip() != 'legendary'
-                    or not includes or not all(
-                        (block.findtext('vehicle/name') or '').strip() for block in includes)):
+            # Event, battle-pass, clan and rare skins are owned via fullUnlocks
+            # even when notInShop=true. Hidden legendary paints still require an
+            # explicit tank restriction so unattached placeholders stay hidden.
+            group = paint.findtext('group', '').strip()
+            if shop_hidden != 'true':
+                continue
+            if group == 'legendary':
+                if not includes or not all(
+                        (block.findtext('vehicle/name') or '').strip() for block in includes):
+                    continue
+            elif group not in ('improved', 'special', 'standard'):
                 continue
         # ItemCompactDescr: kind 8 (camouflage), common nation 15.
         compact_id = (int(paint.findtext('id')) << 8) | 0xf8

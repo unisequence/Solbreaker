@@ -754,3 +754,15 @@ tools/start-server.cmd
 tools/sync_release_readmes.py
 tools/windows_bundle.py
 tools/windows_python.ps1
+solbreaker/desktop_packs.py
+solbreaker/native/launcher/Cargo.lock
+solbreaker/native/launcher/Cargo.toml
+solbreaker/native/launcher/build.rs
+solbreaker/native/launcher/res/app.manifest
+solbreaker/native/launcher/res/app.rc
+solbreaker/native/launcher/src/main.rs
+solbreaker/packs.py
+tests/test_issues_25_27.py
+tests/test_packs.py
+docs/INSTALL.md
+docs/SERVER.md

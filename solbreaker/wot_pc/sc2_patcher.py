@@ -68,7 +68,7 @@ def break_track_visuals(sc2: bytes, scg: bytes) -> tuple[bytes, bytes]:
     import zlib
     from ..dava_proving_scene import _Table, _TypedReader
 
-    if sc2[:8] not in (b'SFV2\x29\0\0\0', b'SFV2\x2f\0\0\0') or scg[:8] != b'SCPG\x01\0\0\0':
+    if sc2[:8] not in (b'SFV2\x29\0\0\0', b'SFV2\x2f\0\0\0', b'SFV2\x30\0\0\0') or scg[:8] != b'SCPG\x01\0\0\0':
         return sc2, scg
     if struct.unpack_from('<I', sc2, 20)[0] != 20:
         return sc2, scg
@@ -761,9 +761,6 @@ def _build_tank_sc2_from_template(
         ro = comps['RenderComponent']['rc.renderObj'][1]
         if spec.get('hidden'):
             ro['ro.flags'] = _u(0)
-        if cname.startswith('chassis_chassis_'):
-            # Donor BatChat only enables chassis_chassis on LOD1/LOD2; enable batch 0000 on LOD0 too
-            ro['rb0.lodIndex'] = _i(0)
         orig_batches = list(ro['ro.batches'][1].items())
         orig_parent_ids: dict[str, int] = {}
         for bk, bv in orig_batches:
@@ -806,9 +803,10 @@ def _build_tank_sc2_from_template(
             eb_bbox = struct.pack('<6f', *eb_pos.min(axis=0), *eb_pos.max(axis=0))
             eb_tex = eb.get('albedo_tex') or tex
             eb_part_key = eb.get('part_key') or part_key
+            force_lod = eb.get('force_lod_index')
             for bk, bv in orig_batches:
                 orig_idx = int(bk)
-                if 'lod_index' in eb and ro.get(f'rb{orig_idx}.lodIndex') != _i(eb['lod_index']):
+                if force_lod is None and 'lod_index' in eb and ro.get(f'rb{orig_idx}.lodIndex') != _i(eb['lod_index']):
                     continue
                 b = bv[1]
                 orig_pg_id = struct.unpack('<Q', b['rb.datasource'][1])[0]
@@ -857,6 +855,10 @@ def _build_tank_sc2_from_template(
                     new_b['rb.nmatname'] = _q(new_inst_id)
                 new_idx = len(ro['ro.batches'][1])
                 ro['ro.batches'][1][f'{new_idx:04d}'] = (8, new_b)
+                if force_lod is not None:
+                    ro[f'rb{new_idx}.lodIndex'] = _i(force_lod)
+                    ro[f'rb{new_idx}.switchIndex'] = _i(-1)
+                    break
                 if f'rb{orig_idx}.lodIndex' in ro:
                     ro[f'rb{new_idx}.lodIndex'] = ro[f'rb{orig_idx}.lodIndex']
                 if f'rb{orig_idx}.switchIndex' in ro:

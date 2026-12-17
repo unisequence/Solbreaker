@@ -134,6 +134,16 @@ def main(argv=None):
     )
     downloading.add_argument('--dir', type=Path, default=None, help='Target directory for downloaded depot files')
     downloading.add_argument('--full', action='store_true', help='Download the full ~20.8 GB depot instead of server-only ~1 GB')
+    pack_cmd = commands.add_parser('pack', help='Manage .sbpack content/mod packs on a prepared client or lab')
+    pack_sub = pack_cmd.add_subparsers(dest='pack_action', required=True)
+    pack_list = pack_sub.add_parser('list', help='List installed packs')
+    pack_list.add_argument('--lab', type=Path, required=True)
+    pack_inst = pack_sub.add_parser('install', help='Install a .sbpack archive')
+    pack_inst.add_argument('--lab', type=Path, required=True)
+    pack_inst.add_argument('archive', type=Path)
+    pack_rm = pack_sub.add_parser('remove', help='Uninstall a pack by id and restore backups')
+    pack_rm.add_argument('--lab', type=Path, required=True)
+    pack_rm.add_argument('pack_id')
     args = parser.parse_args(argv)
     if args.command == 'camouflage' and args.vehicles and (args.set is not None or args.clear):
         camouflage.error('--vehicles cannot be combined with --set or --clear')
@@ -257,6 +267,14 @@ def main(argv=None):
         elif args.command == 'download-depot':
             from .steam_depot import download_depot_qr
             result = download_depot_qr(args.dir, server_only=not args.full)
+        elif args.command == 'pack':
+            from .packs import install_pack, list_packs, uninstall_pack
+            if args.pack_action == 'list':
+                result = list_packs(args.lab)
+            elif args.pack_action == 'install':
+                result = install_pack(args.lab, args.archive)
+            else:
+                result = uninstall_pack(args.lab, args.pack_id)
         else:
             handlers = [logging.StreamHandler()]
             if args.log_file:

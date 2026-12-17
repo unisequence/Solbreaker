@@ -348,15 +348,40 @@ class CollisionScene:
             self.tank_shapes.append((node['name'], verts))
         # Tracks have no armor collision mesh. Their visible dimensions and
         # lower outline supply the support layout and procedural contact prism.
+        # Multi-track vehicles (e.g. AE Phase I, Projet Murat, Project Louis,
+        # Forest Witch) split each side into chassis_track_L_01/02 and
+        # chassis_track_R_01/02 instead of a single chassis_track_L/R node.
         vs = scene(Path(str(definition.visual_asset)+'.sc2.dvpl'))
         vg = geometry(Path(str(definition.visual_asset)+'.scg.dvpl'))
+        exact_tracks = {}
+        split_tracks = {'chassis_track_L': [], 'chassis_track_R': []}
         for node, comps in active_nodes(vs['#hierarchy']):
-            if node['name'] not in ('chassis_track_L', 'chassis_track_R'):
+            name = node['name']
+            if name in ('chassis_track_L', 'chassis_track_R'):
+                target = name
+                is_exact = True
+            elif (name.startswith('chassis_track_L_') and 'crash' not in name.lower()):
+                target = 'chassis_track_L'
+                is_exact = False
+            elif (name.startswith('chassis_track_R_') and 'crash' not in name.lower()):
+                target = 'chassis_track_R'
+                is_exact = False
+            else:
                 continue
             parts = [world_vertices(vg[b['rb.datasource']].vertices,
                                     comps.get('TransformComponent', {})) for b in batches(comps)]
-            if parts:
-                self.tank_shapes.append((node['name'], np.concatenate(parts)))
+            if not parts:
+                continue
+            verts = np.concatenate(parts)
+            if is_exact:
+                exact_tracks[target] = verts
+            else:
+                split_tracks[target].append(verts)
+        for side in ('chassis_track_L', 'chassis_track_R'):
+            if side in exact_tracks:
+                self.tank_shapes.append((side, exact_tracks[side]))
+            elif split_tracks[side]:
+                self.tank_shapes.append((side, np.concatenate(split_tracks[side])))
         required = {'hull','chassis_track_L','chassis_track_R'}|({self.turret_node} if self.turret_node else set())
         if {name for name,_ in self.tank_shapes} != required:
             raise ValueError('Missing vehicle collision shapes')

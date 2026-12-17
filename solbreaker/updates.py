@@ -32,7 +32,8 @@ RELEASE_DIRS = {'.github', 'docs', 'examples', 'licenses', 'requirements',
 RELEASE_FILES = {'.gitignore', 'CHANGELOG.md', 'CONTRIBUTING.md', 'LICENSE',
                  'README.md', 'README.ru.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md',
                  'pyproject.toml', 'release-files.txt', 'setup.ps1', 'setup.sh',
-                 'start-server.ps1', 'start-server.sh', 'launch-gui.cmd', 'launch-gui.ps1',
+                 'start-server.ps1', 'start-server.sh', 'Solbreaker.exe',
+                 'launch-gui.cmd', 'launch-gui.ps1',
                  'launch-gui.sh', 'launch-gui.vbs', 'launch-tui.cmd', 'launch-tui.sh'}
 
 

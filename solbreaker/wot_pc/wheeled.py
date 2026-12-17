@@ -39,6 +39,7 @@ from .pipeline import (
     write_parameters_yaml,
 )
 from .sc2_patcher import _build_tank_sc2_from_template, select_donor_sc2
+from .tracked import _concat_meshes
 
 
 @dataclass(frozen=True)
@@ -159,20 +160,34 @@ def _build_wheeled_chassis_nodes(
                     'albedo_tex': f'images/{spec.tag}_chassis.tex',
                     'part_key': f'{spec.tag}_chassis',
                 })
+            full_mesh = _concat_meshes([m for _, m in entries])
+            chass_node = {
+                'name': f'chassis_chassis_{side}',
+                'positions': _bw_to_dava_pos(full_mesh.positions),
+                'normals': _bw_to_dava_norm(full_mesh.normals),
+                'tangents': _bw_to_dava_norm(full_mesh.tangents) if full_mesh.tangents is not None else None,
+                'binormals': _bw_to_dava_norm(full_mesh.binormals) if full_mesh.binormals is not None else None,
+                'uvs': full_mesh.uvs,
+                'indices': flip_winding(full_mesh.indices),
+                'mat_name': f'{spec.tag}_susp_{side}_mat',
+                'albedo_tex': f'images/{spec.tag}_chassis.tex',
+                'part_key': f'{spec.tag}_chassis',
+            }
             if susp_entries:
                 smesh = susp_entries[0][1]
-                vis_nodes.append({
-                    'name': f'chassis_chassis_{side}',
+                chass_node['extra_batches'] = [{
+                    'force_lod_index': 0,
                     'positions': _bw_to_dava_pos(smesh.positions),
                     'normals': _bw_to_dava_norm(smesh.normals),
                     'tangents': _bw_to_dava_norm(smesh.tangents) if smesh.tangents is not None else None,
                     'binormals': _bw_to_dava_norm(smesh.binormals) if smesh.binormals is not None else None,
                     'uvs': smesh.uvs,
                     'indices': flip_winding(smesh.indices),
-                    'mat_name': f'{spec.tag}_susp_{side}_mat',
                     'albedo_tex': f'images/{spec.tag}_chassis.tex',
                     'part_key': f'{spec.tag}_chassis',
-                })
+                    'scroll_track': False,
+                }]
+            vis_nodes.append(chass_node)
         else:
             cmesh = entries[0][1]
             tc = cmesh.positions[cmesh.indices].mean(axis=1)
@@ -208,20 +223,33 @@ def _build_wheeled_chassis_nodes(
                     'part_key': f'{spec.tag}_chassis',
                 })
             susp_mask = ~used_mask
+            chass_node = {
+                'name': f'chassis_chassis_{side}',
+                'positions': _bw_to_dava_pos(cmesh.positions),
+                'normals': _bw_to_dava_norm(cmesh.normals),
+                'tangents': _bw_to_dava_norm(cmesh.tangents) if cmesh.tangents is not None else None,
+                'binormals': _bw_to_dava_norm(cmesh.binormals) if cmesh.binormals is not None else None,
+                'uvs': cmesh.uvs,
+                'indices': flip_winding(cmesh.indices),
+                'mat_name': f'{spec.tag}_susp_{side}_mat',
+                'albedo_tex': f'images/{spec.tag}_chassis.tex',
+                'part_key': f'{spec.tag}_chassis',
+            }
             if susp_mask.any():
                 smesh = _extract_submesh(cmesh, susp_mask)
-                vis_nodes.append({
-                    'name': f'chassis_chassis_{side}',
+                chass_node['extra_batches'] = [{
+                    'force_lod_index': 0,
                     'positions': _bw_to_dava_pos(smesh.positions),
                     'normals': _bw_to_dava_norm(smesh.normals),
                     'tangents': _bw_to_dava_norm(smesh.tangents) if smesh.tangents is not None else None,
                     'binormals': _bw_to_dava_norm(smesh.binormals) if smesh.binormals is not None else None,
                     'uvs': smesh.uvs,
                     'indices': flip_winding(smesh.indices),
-                    'mat_name': f'{spec.tag}_susp_{side}_mat',
                     'albedo_tex': f'images/{spec.tag}_chassis.tex',
                     'part_key': f'{spec.tag}_chassis',
-                })
+                    'scroll_track': False,
+                }]
+            vis_nodes.append(chass_node)
 
 
 def _add_wheel_hardpoints(vis_nodes: list[dict], muzzle_map: dict[str, tuple[float, float, float]]) -> None:

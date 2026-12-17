@@ -79,6 +79,9 @@ class ArenaOwnerService:
             boss = getattr(arena, 'big_boss', None)
             multiplier = HEALTH_MULTIPLIER if boss and vehicle.entity_id in boss.bosses else 1
             vehicle.max_health = vehicle.health = scene.armor.health * multiplier
+            if vehicle.sandbox_stats:
+                vehicle.sandbox_base_health = None
+                arena._update_sandbox_health(vehicle)
             settings.append((account_id, {
                 name: getattr(scene, name, None)
                 for name in ('internal_geometry', 'engine_spec', 'ammo_rack_spec',

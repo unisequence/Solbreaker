@@ -1780,7 +1780,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 options.update(collision_scene=self.scene_for_vehicle(definition, spec.map_id),
                                descriptor=definition.descriptor)
             get_setup = getattr(getattr(self.server.accounts, 'store', None), 'battle_setup', None)
-            setup = get_setup(client.account_id) if self.arenas.sandbox_enabled and get_setup else None
+            preset_allowed = self.arenas.sandbox_enabled or spec.key == PROVING_GROUND_KEY
+            setup = get_setup(client.account_id) if preset_allowed and get_setup else None
             if setup and setup.active:
                 account['sandbox_preset'] = setup.preset.values
             bots = training.bots_enabled if training is not None else bot_enabled
@@ -2025,6 +2026,15 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             options['vehicle_scenes'] = scenes
         if sense and len({definition.tier for definition in definitions.values()}) > 1:
             raise ValueError('Choose vehicles of the same tier for sense leakage')
+        room_setups = {}
+        if not sense and not lobby and (self.arenas.sandbox_enabled or practice):
+            get_setup = getattr(getattr(self.server.accounts, 'store', None), 'battle_setup', None)
+            if get_setup is not None:
+                for account in accounts:
+                    setup = get_setup(account['id'])
+                    if setup and setup.active:
+                        account['sandbox_preset'] = setup.preset.values
+                        room_setups[account['id']] = setup
         if any(bot_counts):
             import uuid
             from .bot_roster import custom_room_bot_roster, select_room_bot_roster
@@ -2039,6 +2049,17 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             else:
                 roster = select_room_bot_roster(self.game, definition, teams=fighter_teams, bot_counts=bot_counts,
                                                 seed=roster_seed, human_definitions=human_definitions, capacity=capacity)
+            if room_setups:
+                bot_presets = {}
+                for aid, setup in room_setups.items():
+                    if setup.preset.bots and aid in definitions:
+                        d = definitions[aid]
+                        bot_presets[(d.nation, d.name)] = setup.preset.values
+                if bot_presets:
+                    roster = tuple(
+                        replace(row, sandbox_preset=bot_presets[(row.definition.nation, row.definition.name)])
+                        if (row.definition.nation, row.definition.name) in bot_presets else row
+                        for row in roster)
             if sense_bot_seed is not None:
                 import random
                 from .bot_roster import BOT_NICKNAMES

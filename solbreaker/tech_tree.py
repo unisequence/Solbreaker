@@ -187,7 +187,8 @@ def load_inventory_vehicle(game, research, configuration):
             unsupported_targets.add((_UNLOCK_SLOTS[parts[0]], parts[1]))
     for m in research.modules:
         key = (m.slot, m.tag)
-        if key in unsupported_targets or (m.credits == 0 and key not in xp_targets):
+        if (key in unsupported_targets
+                or (m.credits == 0 and (research.gold is not None or key not in xp_targets))):
             installed.add((m.ident<<8)|(research.nation_id<<4)|kinds[m.slot])
     return InventoryVehicle(research.key, research.type_cd, descriptor, shell_cd, ammo,
                             replace(configuration, shell=shell), tuple(sorted(installed)), ids, portions)

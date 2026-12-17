@@ -142,8 +142,9 @@ def _presets():
         _button('Bots', _key('BotsOff'), 268., 328., 252., 146),
         _button('Reset', _key('Reset'), 0., 373., 252., 147),
         _button('Close', _key('Back'), 268., 373., 252., 102),
+        picker._module_text('SaveHint', _key('SaveHint'), 0., 422., 520., 20.),
     ))
-    return picker._sandbox_panel('SolSetupPresets', 'SetupPresets', 425., controls)
+    return picker._sandbox_panel('SolSetupPresets', 'SetupPresets', 452., controls)
 
 
 def settings_rows():

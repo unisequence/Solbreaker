@@ -44,7 +44,7 @@ from .pipeline import (
     seat_chassis_meshes,
     write_parameters_yaml,
 )
-from .sc2_patcher import _build_tank_sc2_from_template, select_donor_sc2
+from .sc2_patcher import _build_tank_sc2_from_template, break_track_visuals, select_donor_sc2
 
 
 @dataclass(frozen=True)
@@ -450,21 +450,33 @@ def _build_tracked_chassis_nodes(
                 })
             max_wheels = max(max_wheels, len(wheel_clusters))
             rem_mask = ~used_mask
-            if not rem_mask.any():
-                continue
-            rem_mesh = _extract_submesh(smesh, rem_mask)
-            vis_nodes.append({
+            chass_node = {
                 'name': f'chassis_chassis_{side}',
-                'positions': _bw_to_dava_pos(rem_mesh.positions, rot_y_180=rot_ch),
-                'normals': _bw_to_dava_norm(rem_mesh.normals, rot_y_180=rot_ch),
-                'tangents': _bw_to_dava_norm(rem_mesh.tangents, rot_y_180=rot_ch) if rem_mesh.tangents is not None else None,
-                'binormals': _bw_to_dava_norm(rem_mesh.binormals, rot_y_180=rot_ch) if rem_mesh.binormals is not None else None,
-                'uvs': rem_mesh.uvs,
-                'indices': flip_winding(rem_mesh.indices),
+                'positions': _bw_to_dava_pos(smesh.positions, rot_y_180=rot_ch),
+                'normals': _bw_to_dava_norm(smesh.normals, rot_y_180=rot_ch),
+                'tangents': _bw_to_dava_norm(smesh.tangents, rot_y_180=rot_ch) if smesh.tangents is not None else None,
+                'binormals': _bw_to_dava_norm(smesh.binormals, rot_y_180=rot_ch) if smesh.binormals is not None else None,
+                'uvs': smesh.uvs,
+                'indices': flip_winding(smesh.indices),
                 'mat_name': f'{spec.tag}_chass_{side}_mat',
                 'albedo_tex': f'images/{spec.tag}_chassis.tex',
                 'part_key': f'{spec.tag}_chassis',
-            })
+            }
+            if rem_mask.any():
+                rem_mesh = _extract_submesh(smesh, rem_mask)
+                chass_node['extra_batches'] = [{
+                    'force_lod_index': 0,
+                    'positions': _bw_to_dava_pos(rem_mesh.positions, rot_y_180=rot_ch),
+                    'normals': _bw_to_dava_norm(rem_mesh.normals, rot_y_180=rot_ch),
+                    'tangents': _bw_to_dava_norm(rem_mesh.tangents, rot_y_180=rot_ch) if rem_mesh.tangents is not None else None,
+                    'binormals': _bw_to_dava_norm(rem_mesh.binormals, rot_y_180=rot_ch) if rem_mesh.binormals is not None else None,
+                    'uvs': rem_mesh.uvs,
+                    'indices': flip_winding(rem_mesh.indices),
+                    'albedo_tex': f'images/{spec.tag}_chassis.tex',
+                    'part_key': f'{spec.tag}_chassis',
+                    'scroll_track': False,
+                }]
+            vis_nodes.append(chass_node)
     return max_wheels
 
 
@@ -565,6 +577,7 @@ def install_tracked_vehicle(
         )
         vis_dir = client_dir / f'Data/3d/Tanks/{spec.nation_dir}'
         vis_sc2, vis_scg = _build_tank_sc2_from_template(donor_sc2, donor_scg, spec.tag, vis_nodes, muzzle_dava_map=muzzle_map)
+        vis_sc2, vis_scg = break_track_visuals(vis_sc2, vis_scg)
         atomic_write(vis_dir / f'{spec.tag}.sc2.dvpl', dvpl.encode(vis_sc2), replace_symlink=True)
         atomic_write(vis_dir / f'{spec.tag}.scg.dvpl', dvpl.encode(vis_scg), replace_symlink=True)
 

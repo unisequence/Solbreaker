@@ -1729,8 +1729,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle.duplet_pending = False
         vehicle.reload_kind = 'reload'
         vehicle.reload_total = self._reload_duration(vehicle, 'reload', weapon.reload if weapon else 6.)
-        if vehicle.pump_times and weapon:
-            # A ready pump's next cycle is the intershot, never the full reload.
+        if weapon and (vehicle.pump_times or vehicle.clip > 1):
+            # A ready pump or multi-round magazine's next cycle is the intershot,
+            # not the full magazine reload (only the last round triggers full reload).
             vehicle.reload_kind = 'interval'
             vehicle.reload_total = self._reload_duration(vehicle, 'interval', weapon.interval)
         vehicle.pump_at = vehicle.pump_total = 0.
@@ -2508,7 +2509,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                                              for spec in specs))
         restored.sandbox_fast_reload = previous.sandbox_fast_reload
         restored.sandbox_reload_override = previous.sandbox_reload_override
+        if getattr(previous, 'sandbox_boost', False):
+            restored.sandbox_boost = True
         restored.sandbox_boost_strength = previous.sandbox_boost_strength
+        restored.sandbox_preset = previous.sandbox_preset
         restored.sandbox_god_mode = previous.sandbox_god_mode
         restored.sandbox_stats = dict(previous.sandbox_stats)
         previous_abilities = None
@@ -5902,6 +5906,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 switched = finish_magazine_reload(vehicle)
                 if switched:
                     self.emit('shell_selected',vehicle.entity_id,shell=switched)
+                if vehicle.clip_size > 1:
+                    vehicle.reload_kind = 'interval' if vehicle.clip > 1 else 'reload'
+                    vehicle.reload_total = self._magazine_duration(vehicle, vehicle.reload_kind)
                 self.emit('ammo',vehicle.entity_id)
                 self.emit('reload',vehicle.entity_id,delay=0.,total=vehicle.reload_total)
         if self.practice and not self.finished_at:

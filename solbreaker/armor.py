@@ -672,22 +672,38 @@ class ArmorModel:
                 self.parts.append((name,triangles,ids,np.array(thickness),np.array(factors)))
         # Chassis has no separate armor mesh in this build. Use its visible
         # track surfaces as external modules, with armor from the vehicle XML.
+        # Multi-track vehicles (AE Phase I, Projet Murat, Project Louis, Forest
+        # Witch) split each side into chassis_track_L_01/02 and chassis_track_R_01/02.
         sc = scene(Path(str(definition.visual_asset)+'.sc2.dvpl'))
         meshes = geometry(Path(str(definition.visual_asset)+'.scg.dvpl'))
+        exact_track_parts = {'chassis_track_L': [], 'chassis_track_R': []}
+        split_track_parts = {'chassis_track_L': [], 'chassis_track_R': []}
         for node,comps in active_nodes(sc['#hierarchy']):
             name = node['name']
-            if name not in ('chassis_track_L','chassis_track_R'):
+            if name in ('chassis_track_L','chassis_track_R'):
+                target = name
+                is_exact = True
+            elif name.startswith('chassis_track_L_') and 'crash' not in name.lower():
+                target = 'chassis_track_L'
+                is_exact = False
+            elif name.startswith('chassis_track_R_') and 'crash' not in name.lower():
+                target = 'chassis_track_R'
+                is_exact = False
+            else:
                 continue
-            material = definition.chassis.material('leftTrack' if name.endswith('L') else 'rightTrack')
+            material = definition.chassis.material('leftTrack' if target.endswith('L') else 'rightTrack')
             if material is None:
                 raise ValueError('Missing track armor')
             armor = material.thickness
+            bucket = exact_track_parts[target] if is_exact else split_track_parts[target]
             for batch in batches(comps):
                 mesh = meshes[batch['rb.datasource']]
                 vertices = world_vertices(mesh.vertices,comps.get('TransformComponent',{}))
                 triangles = vertices[mesh.triangles[:,(0,2,1)]]
                 n = len(triangles)
-                self.parts.append((name,triangles,np.zeros(n,dtype=int),np.full(n,armor),np.zeros(n)))
+                bucket.append((target,triangles,np.zeros(n,dtype=int),np.full(n,armor),np.zeros(n)))
+        for side in ('chassis_track_L', 'chassis_track_R'):
+            self.parts.extend(exact_track_parts[side] or split_track_parts[side])
         required = set(selected)|{'chassis_track_L','chassis_track_R'}
         if empty_gun:
             required.remove(definition.gun.geometry)

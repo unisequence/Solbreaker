@@ -88,9 +88,13 @@ def finish(options):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--options', required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--options')
+    group.add_argument('--options-file')
+    parsed = parser.parse_args()
     try:
-        finish(json.loads(parser.parse_args().options))
+        raw = Path(parsed.options_file).read_text(encoding='utf-8') if parsed.options_file else parsed.options
+        finish(json.loads(raw))
     except VehicleCatalogError as error:
         report_catalog_error(error)
         parser.exit(1, f'Setup failed: {error}\n')
