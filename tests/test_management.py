@@ -83,23 +83,23 @@ class ManagementTests(unittest.TestCase):
             self.assertEqual(argv[argv.index('--replay')+1], replay)
             self.assertIsNone(manager._pending_play)
 
-    def test_play_blocks_before_starting_the_local_server_if_tanks_are_missing(self):
+    def test_play_starts_local_server_even_when_optional_wot_tanks_are_missing(self):
         with TemporaryDirectory() as temporary:
             lab = Path(temporary)
             (lab/'client').mkdir()
             (lab/'manifest.json').touch()
             (lab/'client/wotblitz.exe').touch()
             manager = Manager(Settings(client=str(lab), play_mode='local'))
-            with patch('solbreaker.management.Job') as server:
-                with self.assertRaisesRegex(ValueError, 'установи танки World of Tanks'):
-                    manager.run('play')
-                server.assert_not_called()
+            with (patch.object(manager, 'server_status', return_value='Сервер остановлен'),
+                  patch('solbreaker.management.Job') as server):
+                manager.run('play')
+                server.assert_called_once()
 
     def test_windows_server_uses_selected_state_and_owned_stdin(self):
         settings = Settings(state='/tmp/custom data')
         args = command('server', settings, windows=True)
-        self.assertEqual(args[args.index('-State')+1], str(Path(settings.state).absolute()))
-        self.assertIn('-Owned', args)
+        self.assertEqual(args[args.index('--state')+1], str(Path(settings.state).absolute()))
+        self.assertIn('--stop-on-stdin', args)
 
     def test_url_profile_is_shared_by_preparation_and_import(self):
         settings = Settings(game='/tmp/game', server_url='https://example.test', proton='/tmp/proton')

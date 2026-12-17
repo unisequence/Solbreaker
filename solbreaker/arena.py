@@ -1729,7 +1729,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle.duplet_pending = False
         vehicle.reload_kind = 'reload'
         vehicle.reload_total = self._reload_duration(vehicle, 'reload', weapon.reload if weapon else 6.)
-        if weapon and (vehicle.pump_times or vehicle.clip > 1):
+        if weapon and (vehicle.pump_times or vehicle.clip > 1) and getattr(weapon, 'interval', 0.) > 0.:
             # A ready pump or multi-round magazine's next cycle is the intershot,
             # not the full magazine reload (only the last round triggers full reload).
             vehicle.reload_kind = 'interval'
