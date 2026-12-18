@@ -3324,7 +3324,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             origin_override=pod_origin,
             dispersion_scale=2.6 if is_rocket else 1.0,
         )
-        if barrel is not None and shell.missile is None and getattr(shell, 'caliber', 0.0) < 75.0:
+        if barrel is not None and shell.missile is None and not is_rocket:
             barrel.fired(now)
         weapon = vehicle.definition.weapon if vehicle.definition else None
         following = (min(weapon.burst_count-1,vehicle.clip,vehicle.ammo)
