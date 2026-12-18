@@ -664,6 +664,8 @@ ENGLISH = {
 }
 
 COPY_PROGRESS = re.compile(r'Копируем ресурсы игры — (\d+) из (\d+) МиБ')
+STAGE_PROGRESS = re.compile(r'Подготавливаем общее хранилище ресурсов — (\d+) из (\d+) МиБ')
+LINK_PROGRESS = re.compile(r'Подключаем общие ресурсы игры — (\d+) из (\d+) МиБ')
 
 # Dynamic diagnostics keep the appended path, field or exit code verbatim.
 PREFIXES = {
@@ -692,6 +694,12 @@ def tr(text):
     copy = COPY_PROGRESS.fullmatch(text)
     if copy:
         return f'Copying game resources — {copy[1]} of {copy[2]} MiB'
+    stage = STAGE_PROGRESS.fullmatch(text)
+    if stage:
+        return f'Preparing shared game resources — {stage[1]} of {stage[2]} MiB'
+    link = LINK_PROGRESS.fullmatch(text)
+    if link:
+        return f'Linking shared game resources — {link[1]} of {link[2]} MiB'
     for prefix, replacement in PREFIXES.items():
         if text.startswith(prefix):
             value = text[len(prefix):]

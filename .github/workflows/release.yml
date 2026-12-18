@@ -215,6 +215,20 @@ jobs:
           fi
           cd "$RUNNER_TEMP/solbreaker-release"
           sha256sum --check SHA256SUMS
+          download_url="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/Solbreaker.exe"
+          if ! grep -qF "$download_url" "$notes"; then
+            exe_kb=$(( ($(stat -c%s Solbreaker.exe) + 512) / 1024 ))
+            combined="$RUNNER_TEMP/release-notes-full.md"
+            {
+              printf '### Скачать для Windows 10/11 (x64)\n'
+              printf '> **[Скачать Solbreaker.exe (%s КБ)](%s)** — запусти, выбери папку, остальное скачается само. *(Если Windows покажет синее окно SmartScreen — нажми **Подробнее → Выполнить в любом случае**.)*\n\n' "$exe_kb" "$download_url"
+              printf '### Download for Windows 10/11 (x64)\n'
+              printf '> **[Download Solbreaker.exe (%s KB)](%s)** — run, pick a folder, and everything else downloads automatically. *(If Windows shows SmartScreen, click **More info → Run anyway**.)*\n\n' "$exe_kb" "$download_url"
+              printf -- '---\n\n'
+              cat "$notes"
+            } > "$combined"
+            mv "$combined" "$notes"
+          fi
           gh release create "$GITHUB_REF_NAME" "${options[@]}" \
             "Solbreaker.exe" \
             "Solbreaker-$version-linux-x86_64.zip" "Solbreaker-$version-source.zip" \

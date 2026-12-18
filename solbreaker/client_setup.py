@@ -10,7 +10,7 @@ from .connection import REGIONS, atomic_write, connect_client
 from .managed_depot import MARKER, is_managed_source
 from .resource_copy import activate_no_replace, copy_resource_tree, resource_tree_facts
 from .resource_source import CLIENT_DEPOT_REQUIRED, inspect_game, lacks_client_resources
-from .setup_progress import report, report_copy
+from .setup_progress import report, report_copy, report_link
 
 
 def prepare(game, destination, profile, *, windows=False, proton=None, steam=None):
@@ -53,7 +53,7 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
             private = {'wotblitz.exe', *(f'Data/{name}' for name in management)}
             report('Подключаем общие ресурсы игры…' if shared else
                    'Копируем ресурсы игры. Это может занять несколько минут…')
-            copy_resource_tree(game, client, progress=None if shared else report_copy,
+            copy_resource_tree(game, client, progress=report_link if shared else report_copy,
                                share=(lambda name: name not in private) if shared else None,
                                ignore=(MARKER,))
         else:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- Fixed fresh client preparation failing with `Unknown private registration resource: UI/Screens3/PreLogin/Entry.yaml.dvpl` by moving the Steam/Facebook login-button hiding into `client_ui.py` (which already owns `Entry.yaml.dvpl`) and bumping `SANDBOX_BINDINGS_VERSION` to `62`.
+- Added determinate progress bars and live percentage/MiB counters to depot staging (`stage-depot`), shared resource linking (`report_link`), and client resource copying in the setup wizard.
+- Updated the GitHub Actions release publisher (`.github/workflows/release.yml`) to prepend bilingual (RU/EN) direct `Solbreaker.exe` download links and SmartScreen instructions to release notes automatically.
+
 ## 0.7.0
 
 - Added a standalone Windows bootstrapper (`Solbreaker.exe`, Rust/Win32 dark UI)

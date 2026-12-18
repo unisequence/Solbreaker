@@ -157,7 +157,7 @@ def _separate(source, *paths):
         raise ValueError('Папка загрузки должна быть отдельно от клиента, сервера и хранилища.')
 
 
-def stage(record, destination):
+def stage(record, destination, *, progress=None):
     source = Path(record['source'])
     _separate(source, destination)
     if destination.resolve() != destination:
@@ -174,7 +174,7 @@ def stage(record, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.depot-', dir=destination.parent) as scratch:
         built = Path(scratch)/'resources'
-        copy_resource_tree(source, built, share=lambda _: True, ignore=(METADATA,))
+        copy_resource_tree(source, built, progress=progress, share=lambda _: True, ignore=(METADATA,))
         if _tree(source) != record['fingerprint']:
             raise ValueError('Депот изменился во время подготовки ресурсов.')
         inspect_game(built)

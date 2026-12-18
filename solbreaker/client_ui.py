@@ -92,7 +92,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 61
+SANDBOX_BINDINGS_VERSION = 62
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -1112,6 +1112,10 @@ action SolbreakerSettingsSaved(int arg1)
                 if binding[0] == 'UITextComponent.text' and binding[1] in expressions:
                     binding[1] = expressions[binding[1]]
                     changed += 1
+                elif relative == LOGIN_ENTRY and binding == ['visible', 'not preLoginData.socialNetworks.Empty()']:
+                    binding[1] = 'false'
+                elif relative == LOGIN_ENTRY and binding == ['visible', 'preLoginData.socialNetworks.Empty()']:
+                    binding[1] = 'true'
         expected = 2 if relative == SERVER_SELECTION else 1
         if changed != expected:
             raise ValueError('Unsupported server display name bindings')

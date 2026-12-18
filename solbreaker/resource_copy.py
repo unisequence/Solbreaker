@@ -137,7 +137,7 @@ def copy_resource_tree(source, destination, *, inventory_path=None, progress=Non
             if progress is not None:
                 completed += Path(copied).stat().st_size
                 now = time.monotonic()
-                if now-last_report >= 1 or completed == before['bytes']:
+                if now-last_report >= 0.5 or completed == before['bytes']:
                     progress(completed, before['bytes'])
                     last_report = now
             return result

@@ -245,7 +245,8 @@ def main(argv=None):
             if record is None:
                 raise ValueError('Результат проверки скачанного депота не найден.')
             if args.phase == 'stage':
-                managed_depot.stage(record, args.resources)
+                from .setup_progress import report_stage
+                managed_depot.stage(record, args.resources, progress=report_stage)
             else:
                 managed_depot.cleanup(record, args.resources, args.client.expanduser().resolve(), args.state)
                 args.receipt.unlink(missing_ok=True)

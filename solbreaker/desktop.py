@@ -910,12 +910,14 @@ class SetupWizard(QDialog):
                     event = None
                 if isinstance(event, dict) and event.get('event') == 'setup_progress':
                     line = tr(str(event.get('message', '')))
-                    self.activity.setText(line)
                     completed, total = event.get('completed'), event.get('total')
                     if type(completed) is int and type(total) is int and 0 <= completed <= total and total > 0:
                         self.progress.setRange(0, 1000)
                         self.progress.setValue(completed*1000//total)
+                        percent = completed*100//total
+                        self.activity.setText(f'{line} ({percent}%)' if '%' not in line else line)
                     else:
+                        self.activity.setText(line)
                         self.progress.setRange(0, 0)
                 visible.append(line)
             self.details.appendPlainText('\n'.join(visible))
