@@ -28,6 +28,7 @@ from .connection import atomic_write
 PACK_SCHEMA = 1
 PACK_SCOPES = ('client', 'shared')
 _PACK_ID_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
+_BANK_NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 _UNSAFE_CHARS_RE = re.compile(r'[\\:\x00-\x1f<>"|?*]')
 
 
@@ -45,14 +46,22 @@ def _resolve_paths(lab_or_client: Path) -> tuple[Path, Path]:
     raise PackError(f'Not a prepared Solbreaker client or lab directory: {root}')
 
 
-def _safe_rel_path(raw: str) -> str:
+def _safe_archive_path(raw: str) -> str:
     if not isinstance(raw, str) or not raw:
-        raise PackError(f'Invalid pack path: {raw!r}')
+        raise PackError(f'Invalid archive path: {raw!r}')
     if raw.startswith('/') or '\\' in raw or _UNSAFE_CHARS_RE.search(raw):
-        raise PackError(f'Unsafe pack path: {raw!r}')
+        raise PackError(f'Unsafe archive path: {raw!r}')
     p = PurePosixPath(raw)
     if p.as_posix() != raw or any(part in ('', '.', '..') for part in p.parts):
-        raise PackError(f'Unsafe pack path: {raw!r}')
+        raise PackError(f'Unsafe archive path: {raw!r}')
+    if raw == 'manifest.json':
+        raise PackError('Archive path cannot overwrite manifest.json')
+    return raw
+
+
+def _safe_rel_path(raw: str) -> str:
+    _safe_archive_path(raw)
+    p = PurePosixPath(raw)
     if p.parts[0] != 'Data' or len(p.parts) < 2:
         raise PackError(f'Pack paths must stay under Data/: {raw!r}')
     return raw
@@ -123,6 +132,26 @@ def _validate_manifest(manifest: object) -> dict:
         _safe_rel_path(rel)
         if not isinstance(mapping, dict):
             raise PackError(f'strings[{rel!r}] must be an object')
+    for entry in manifest.get('wwise_patches', ()):
+        if not isinstance(entry, dict):
+            raise PackError('wwise_patches entries must be objects')
+        bank = entry.get('bank')
+        if not isinstance(bank, str) or not _BANK_NAME_RE.fullmatch(bank):
+            raise PackError(f'Invalid wwise_patches bank name: {bank!r}')
+        for key in ('donor', 'event'):
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                raise PackError(f'wwise_patches entry missing {key!r}')
+        wems = entry.get('wems')
+        if not isinstance(wems, list) or not wems:
+            raise PackError('wwise_patches entry requires a non-empty "wems" list')
+        for wem_path in wems:
+            _safe_archive_path(wem_path)
+        vol = entry.get('volume_db', 0.0)
+        if isinstance(vol, bool) or not isinstance(vol, (int, float)):
+            raise PackError(f'Invalid wwise_patches volume_db: {vol!r}')
+        pid = entry.get('plugin_id')
+        if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int)):
+            raise PackError(f'Invalid wwise_patches plugin_id: {pid!r}')
     return manifest
 
 
@@ -229,7 +258,63 @@ def _validate_archive_files(pack_path: Path, manifest: dict) -> list[tuple[str, 
             if actual_sha != expected_sha:
                 raise PackError(f'Checksum mismatch for {rel}: expected {expected_sha[:12]}, got {actual_sha[:12]}')
             validated_files.append((rel, data))
+        names = set(zf.namelist())
+        for entry in manifest.get('wwise_patches', ()):
+            for wem_path in entry['wems']:
+                if wem_path not in names:
+                    raise PackError(f'Archive missing declared Wwise media: {wem_path}')
     return validated_files
+
+
+def _apply_wwise_patches(
+    client_dir: Path,
+    backups_dir: Path,
+    snapshots: dict[str, bytes | None],
+    modified: list[str],
+    pack_path: Path,
+    wwise_patches: list[dict],
+) -> None:
+    from .wot_pc.wwise_patcher import _register_events_in_soundbanks_info, clone_event_with_wems
+
+    by_bank: dict[str, list[dict]] = {}
+    for entry in wwise_patches:
+        by_bank.setdefault(entry['bank'], []).append(entry)
+
+    info_additions: list[tuple[str, str, str]] = []
+    with ZipFile(pack_path, 'r') as zf:
+        for bank_name, entries in by_bank.items():
+            rel = f'Data/WwiseSound/{bank_name}.bnk.dvpl'
+            bank_path = client_dir / rel
+            if not bank_path.exists() and not bank_path.is_symlink():
+                raise PackError(f'Wwise soundbank not found in client: {rel}')
+            _snapshot_if_needed(client_dir, snapshots, rel)
+            if _backup_if_needed(client_dir, backups_dir, rel) and rel not in modified:
+                modified.append(rel)
+            target = _materialize_parents(client_dir, rel)
+            bank_bytes = dvpl.read(target)
+            for entry in entries:
+                wems = [zf.read(wem_path) for wem_path in entry['wems']]
+                bank_bytes = clone_event_with_wems(
+                    bank_bytes,
+                    entry['donor'],
+                    entry['event'],
+                    wems,
+                    plugin_id=entry.get('plugin_id'),
+                    volume_db=float(entry.get('volume_db', 0.0)),
+                )
+                info_additions.append((bank_name, entry['donor'], entry['event']))
+            atomic_write(target, dvpl.encode(bank_bytes), replace_symlink=True)
+
+    info_rel = 'Data/WwiseSound/SoundbanksInfo.json.dvpl'
+    info_path = client_dir / info_rel
+    if info_additions and (info_path.exists() or info_path.is_symlink()):
+        _snapshot_if_needed(client_dir, snapshots, info_rel)
+        if _backup_if_needed(client_dir, backups_dir, info_rel) and info_rel not in modified:
+            modified.append(info_rel)
+        info_target = _materialize_parents(client_dir, info_rel)
+        if info_target.is_symlink():
+            atomic_write(info_target, info_target.resolve().read_bytes(), replace_symlink=True)
+        _register_events_in_soundbanks_info(info_target, info_additions)
 
 
 def _rollback_snapshots(client_dir: Path, snapshots: dict[str, bytes | None]) -> None:
@@ -307,6 +392,10 @@ def _apply_pack_archive(
             if _backup_if_needed(client_dir, backups_dir, rel) and rel not in modified:
                 modified.append(rel)
             _apply_strings_patch(client_dir, rel, mapping)
+
+        wwise_patches = manifest.get('wwise_patches', ())
+        if wwise_patches:
+            _apply_wwise_patches(client_dir, backups_dir, snapshots, modified, pack_path, list(wwise_patches))
     except Exception:
         _rollback_snapshots(client_dir, snapshots)
         raise
@@ -436,11 +525,14 @@ def build_pack(
     xml_patches: list[dict] | None = None,
     tech_tree: list[dict] | None = None,
     strings: dict[str, dict[str, str]] | None = None,
+    wwise_patches: list[dict] | None = None,
+    extra_entries: dict[str, bytes] | None = None,
 ) -> Path:
     """Build a validated ``.sbpack`` ZIP archive on disk."""
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     file_entries = files or {}
+    extras = extra_entries or {}
     manifest = {
         'schema': PACK_SCHEMA,
         'id': pack_id,
@@ -459,10 +551,14 @@ def build_pack(
         manifest['tech_tree'] = tech_tree
     if strings:
         manifest['strings'] = strings
+    if wwise_patches:
+        manifest['wwise_patches'] = wwise_patches
     _validate_manifest(manifest)
 
     with ZipFile(output_path, 'w', compression=ZIP_DEFLATED, compresslevel=6) as zf:
         zf.writestr('manifest.json', json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')
         for rel, data in sorted(file_entries.items()):
             zf.writestr(rel, data)
+        for rel, data in sorted(extras.items()):
+            zf.writestr(_safe_archive_path(rel), data)
     return output_path

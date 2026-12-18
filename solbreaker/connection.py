@@ -100,7 +100,7 @@ def ensure_lab(lab):
         return not (first==second or first in second.parents or second in first.parents)
     if linked(manifest_path) or not manifest_path.is_file() or manifest_path.stat().st_nlink!=1:
         raise ValueError('Expected a private regular lab manifest')
-    manifest=json.loads(manifest_path.read_text())
+    manifest=json.loads(manifest_path.read_text(encoding='utf-8'))
     client=lab/'client';data=client/'Data'
     recorded_client = Path(manifest['client'])
     if (not recorded_client.is_absolute() or manifest_client_path(recorded_client) != client
@@ -200,12 +200,12 @@ def configure(lab,network,*,key=None,client_only=False,tls_ca_certificate=None,s
 
 def configure_file(lab,path=None):
     lab=Path(lab)
-    manifest=json.loads((lab/'manifest.json').read_text())
+    manifest=json.loads((lab/'manifest.json').read_text(encoding='utf-8'))
     if path is None:network=parse_config(defaults(manifest))
     else:
         path=Path(path)
         if path.stat().st_size>16384:raise ValueError('Network configuration is too large')
-        network=parse_config(tomllib.loads(path.read_text()))
+        network=parse_config(tomllib.loads(path.read_text(encoding='utf-8')))
     return configure(lab,network)
 
 

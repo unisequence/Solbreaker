@@ -44,7 +44,7 @@ def _rasterize_tank_view(
     if silhouette:
         xmin, ymin = float(stacked[:, 0].min()), float(stacked[:, 1].min())
         xmax, ymax = float(stacked[:, 0].max()), float(stacked[:, 1].max())
-        pad = 0.88
+        pad = pad_override if pad_override is not None else 0.64
     elif pad_override is not None:
         xmin, ymin = float(stacked[:, 0].min()), float(stacked[:, 1].min())
         xmax, ymax = float(stacked[:, 0].max()), float(stacked[:, 1].max())
@@ -153,6 +153,7 @@ def render_tank_icons(
     parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     *,
     pad_big: float | None = None,
+    pad_small: float | None = None,
 ) -> dict[str, Path]:
     """Render and install Blitz BigTankIcons (128/256) and SmallTankIcons (64x32 / 128x64) WebP DVPLs."""
     import io
@@ -167,7 +168,7 @@ def render_tank_icons(
     big1x = big2x.resize((128, 128), Image.LANCZOS)
 
     # Battle HUD icon: right-facing dark side silhouette with light rim matching native Blitz
-    small2x = _rasterize_tank_view(parts, 128, 64, yaw_deg=-90.0, pitch_deg=2.0, silhouette=True)
+    small2x = _rasterize_tank_view(parts, 128, 64, yaw_deg=-90.0, pitch_deg=2.0, silhouette=True, pad_override=pad_small)
     small1x = small2x.resize((64, 32), Image.LANCZOS)
 
     written: dict[str, Path] = {}

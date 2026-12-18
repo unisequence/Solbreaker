@@ -1,4 +1,5 @@
 #include "wheel_steer.h"
+#include "flight_hud.h"
 #include "log.h"
 #include "patcher.h"
 #include "symbols.h"
@@ -58,6 +59,28 @@ static SteerSlot *ws_get_slot(void *self) {
     g_slots[idx].self = self;
     g_slots[idx].steer = 0.0f;
     return &g_slots[idx];
+}
+
+static void ws_set_joint_yaw(uint8_t *skel, uint32_t joint_idx, float angle_rad) {
+    uint32_t *dirty_flags = *(uint32_t **)(skel + 0x48);
+    uint8_t *joints = *(uint8_t **)(skel + 0x54);
+    if (!dirty_flags || !joints) return;
+
+    uint8_t *j = joints + (size_t)joint_idx * 0x2Cu;
+    float sz = 0.0f, cz = 1.0f;
+    ws_sincos_small(0.5f * angle_rad, &sz, &cz);
+    float z0 = 0.0f;
+    sb_memcpy(j + 0x00, &z0, 4);
+    sb_memcpy(j + 0x04, &z0, 4);
+    sb_memcpy(j + 0x08, &sz, 4);
+    sb_memcpy(j + 0x0C, &cz, 4);
+    j[0x28] |= 0x02u;
+
+    dirty_flags[joint_idx] |= 0x02000000u;
+    uint32_t min_dirty = *(uint32_t *)(skel + 0x90);
+    if (joint_idx < min_dirty) {
+        *(uint32_t *)(skel + 0x90) = joint_idx;
+    }
 }
 
 static void ws_steer_joint(uint8_t *skel, uint32_t joint_idx, float angle_rad) {
@@ -143,6 +166,29 @@ static void __attribute__((thiscall)) sb_wheels_update_hook(
 
     EntityGetCompFn get_comp = (EntityGetCompFn)(base + (SB_SYM_ENTITY_GET_COMP - SB_LINKED_IMAGE_BASE));
     uint32_t skel_type = *(uint32_t *)(base + (SB_SYM_SKEL_COMP_TYPE_PTR - SB_LINKED_IMAGE_BASE));
+
+    /* Helicopter tail rudder mode: deflect Ka-50 rudder (side 1, slot 1) from mouse yaw rate (+ subtle A/D)! */
+    if (sb_flight_hud_is_active() && max_wheels == 2u) {
+        static float s_rudder = 0.0f;
+        /* Positive yaw_rate = turning right -> rudder trails right (negative Z in DAVA) */
+        float yaw_dps = sb_flight_hud_yaw_rate();
+        float r_target = ws_clamp(-yaw_dps * 0.014f, -0.52f, 0.52f);
+        if (GetAsyncKeyState(0x41) & 0x8000) r_target = ws_clamp(r_target + 0.18f, -0.52f, 0.52f);
+        if (GetAsyncKeyState(0x44) & 0x8000) r_target = ws_clamp(r_target - 0.18f, -0.52f, 0.52f);
+        s_rudder += (r_target - s_rudder) * 0.22f;
+        if (num_sides >= 2u && sides_begin[1]) {
+            uint8_t *side = sides_begin[1];
+            void *entity = *(void **)(side + 0x08);
+            uint8_t *skel = entity ? (uint8_t *)get_comp(entity, skel_type, 0u) : NULL;
+            uint8_t *w_begin = *(uint8_t **)(side + 0x14);
+            uint8_t *w_end   = *(uint8_t **)(side + 0x18);
+            if (skel && w_begin && w_end >= w_begin + 2u * 0x18u) {
+                uint32_t rudder_joint = *(uint32_t *)(w_begin + 1u * 0x18u + 0x04);
+                ws_set_joint_yaw(skel, rudder_joint, s_rudder);
+            }
+        }
+        return;
+    }
 
     for (size_t s = 0; s < num_sides; s++) {
         uint8_t *side = sides_begin[s];

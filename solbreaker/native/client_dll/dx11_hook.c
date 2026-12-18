@@ -2,6 +2,7 @@
 #include "log.h"
 #include "patcher.h"
 #include "shader_pack.h"
+#include "flight_hud.h"
 
 typedef HRESULT (STDCALL *CreateTexture2DFn)(void *, const D3D11_TEXTURE2D_DESC *, const D3D11_SUBRESOURCE_DATA *, void **);
 typedef HRESULT (STDCALL *CreateDSVFn)(void *, void *, const D3D11_DEPTH_STENCIL_VIEW_DESC *, void **);
@@ -37,6 +38,7 @@ static ResizeBuffersFn       g_orig_resize = NULL;
 
 static void *g_context = NULL;
 static void *g_swapchain = NULL;
+static int   g_shaders_enabled = 0;
 static UINT  g_bb_w = 0, g_bb_h = 0;
 
 /* Track main fullscreen 3D render target + depth target pair for pre-HUD injection */
@@ -385,25 +387,30 @@ static HRESULT STDCALL hook_present(void *self, UINT sync, UINT flags) {
         g_in_hook = 1;
         g_swapchain = self;
         refresh_bb_size();
-        if (!g_pre_hud_done) {
-            if (g_depth_tex && g_context) {
-                sb_shader_pack_capture_depth(g_context, g_depth_tex, g_depth_fmt);
+        if (g_shaders_enabled) {
+            if (!g_pre_hud_done) {
+                if (g_depth_tex && g_context) {
+                    sb_shader_pack_capture_depth(g_context, g_depth_tex, g_depth_fmt);
+                }
+                sb_shader_pack_apply(self, NULL, NULL, 0);
             }
-            sb_shader_pack_apply(self, NULL, NULL, 0);
+            sb_shader_pack_end_frame();
         }
-        sb_shader_pack_end_frame();
+        sb_flight_hud_render(g_context, self, g_bb_w, g_bb_h);
         g_frame_count++;
-        if (g_trace_frame) {
-            sb_log_kv_int("[trace] frame end, last_pass_draws=", g_total_draws_pass);
-            sb_log_kv_int("[trace] frame end, 3d_depth_draws=", g_3d_depth_draws);
-            sb_log_kv_int("[trace] frame end, pre_hud_done=", g_pre_hud_done);
-            sb_log_str("[trace] === end frame ===");
-            g_trace_frame = 0;
-            g_trace_passes = 0;
-        }
-        if (sb_shader_pack_consume_trace_request() || g_frame_count == 240u) {
-            g_trace_frame = 1;
-            g_trace_passes = 0;
+        if (g_shaders_enabled) {
+            if (g_trace_frame) {
+                sb_log_kv_int("[trace] frame end, last_pass_draws=", g_total_draws_pass);
+                sb_log_kv_int("[trace] frame end, 3d_depth_draws=", g_3d_depth_draws);
+                sb_log_kv_int("[trace] frame end, pre_hud_done=", g_pre_hud_done);
+                sb_log_str("[trace] === end frame ===");
+                g_trace_frame = 0;
+                g_trace_passes = 0;
+            }
+            if (sb_shader_pack_consume_trace_request() || g_frame_count == 240u) {
+                g_trace_frame = 1;
+                g_trace_passes = 0;
+            }
         }
         g_total_draws_pass = 0;
         clear_tracked_scene();
@@ -414,6 +421,7 @@ static HRESULT STDCALL hook_present(void *self, UINT sync, UINT flags) {
 
 static void prepare_swapchain_change(int unbind_rt) {
     sb_shader_pack_on_resize();
+    sb_flight_hud_on_resize();
     clear_tracked_scene();
     if (unbind_rt && g_context) {
         typedef void (STDCALL *OMSetRTFn)(void *, UINT, void *const *, void *);
@@ -505,32 +513,37 @@ static void hook_factory_from_device(void *device) {
     com_release(dxgi_dev);
 }
 
-void sb_dx11_on_device_created(void *device, void *context, void *swapchain) {
+void sb_dx11_on_device_created(void *device, void *context, void *swapchain, int shaders_enabled) {
     if (!device) return;
     if (!context) {
         typedef void (STDCALL *GetImmFn)(void *, void **);
         ((GetImmFn)com_vtbl(device)[40])(device, &context);
         if (context) com_release(context);
     }
+    g_shaders_enabled = shaders_enabled;
     prepare_swapchain_change(0);
     g_dss_count = 0;
     sb_zero(g_upgraded_depth, sizeof(g_upgraded_depth));
     g_context = context;
-    sb_log_str("[dx11] Attaching hooks to D3D11 device/context");
-    sb_hook_vtable(device, 5, (void *)hook_create_tex2d, (void **)&g_orig_create_tex2d);
-    sb_hook_vtable(device, 10, (void *)hook_create_dsv, (void **)&g_orig_create_dsv);
-    sb_hook_vtable(device, 15, (void *)hook_create_ps, (void **)&g_orig_create_ps);
-    sb_hook_vtable(device, 21, (void *)hook_create_dss, (void **)&g_orig_create_dss);
-    if (context) {
-        sb_hook_vtable(context, 12, (void *)hook_draw_indexed, (void **)&g_orig_draw_indexed);
-        sb_hook_vtable(context, 13, (void *)hook_draw, (void **)&g_orig_draw);
-        sb_hook_vtable(context, 20, (void *)hook_draw_indexed_inst, (void **)&g_orig_draw_indexed_inst);
-        sb_hook_vtable(context, 21, (void *)hook_draw_inst, (void **)&g_orig_draw_inst);
-        sb_hook_vtable(context, 33, (void *)hook_om_set_rt, (void **)&g_orig_om_set_rt);
-        sb_hook_vtable(context, 36, (void *)hook_om_set_dss, (void **)&g_orig_om_set_dss);
-        sb_hook_vtable(context, 53, (void *)hook_clear_dsv, (void **)&g_orig_clear_dsv);
+    if (g_shaders_enabled) {
+        sb_log_str("[dx11] Attaching full shader-pack hooks to D3D11 device/context");
+        sb_hook_vtable(device, 5, (void *)hook_create_tex2d, (void **)&g_orig_create_tex2d);
+        sb_hook_vtable(device, 10, (void *)hook_create_dsv, (void **)&g_orig_create_dsv);
+        sb_hook_vtable(device, 15, (void *)hook_create_ps, (void **)&g_orig_create_ps);
+        sb_hook_vtable(device, 21, (void *)hook_create_dss, (void **)&g_orig_create_dss);
+        if (context) {
+            sb_hook_vtable(context, 12, (void *)hook_draw_indexed, (void **)&g_orig_draw_indexed);
+            sb_hook_vtable(context, 13, (void *)hook_draw, (void **)&g_orig_draw);
+            sb_hook_vtable(context, 20, (void *)hook_draw_indexed_inst, (void **)&g_orig_draw_indexed_inst);
+            sb_hook_vtable(context, 21, (void *)hook_draw_inst, (void **)&g_orig_draw_inst);
+            sb_hook_vtable(context, 33, (void *)hook_om_set_rt, (void **)&g_orig_om_set_rt);
+            sb_hook_vtable(context, 36, (void *)hook_om_set_dss, (void **)&g_orig_om_set_dss);
+            sb_hook_vtable(context, 53, (void *)hook_clear_dsv, (void **)&g_orig_clear_dsv);
+        }
+        sb_shader_pack_attach_device(device, context);
+    } else {
+        sb_log_str("[dx11] Attaching lightweight Present hook for flight HUD");
     }
-    sb_shader_pack_attach_device(device, context);
     if (swapchain) {
         hook_swapchain(swapchain);
     } else {

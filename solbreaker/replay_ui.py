@@ -141,7 +141,7 @@ def install(lab):
     manifest_path = lab/'manifest.json'
     if manifest_path.is_symlink():
         raise ValueError('Replay UI manifest must be a private regular file')
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     game = Path(manifest['game']).resolve(strict=True)
     raw_pinned = Path(manifest.get('source_game', game))
     pinned = raw_pinned.resolve(strict=True) if raw_pinned.is_dir() else game

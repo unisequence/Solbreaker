@@ -391,7 +391,7 @@ class BotDirector:
         self.push_cooldowns = {}
         bot_count = len(arena.training_bots)
         self.decision_ticks = self.DECISION_TICKS * 2 if bot_count > 16 else self.DECISION_TICKS
-        self.nav_budget = 48 if bot_count > 24 else None
+        self.nav_budget = 48 if bot_count > 24 else (64 if bot_count >= 10 else None)
         self.phases = {eid: i % self.decision_ticks for i, eid in enumerate(arena.training_bots)}
         # Spawn areas are public map objectives, captured once. Patrol never
         # reads the current position of an unseen opponent to follow it.
@@ -1692,7 +1692,7 @@ class BotDirector:
             disabled = {*disabled, phased}
         if nav:
             nav.refresh(a.world.destroyed)
-            if self.nav_budget is not None and a.step_count >= 600:
+            if self.nav_budget is not None and a.step_count >= 120:
                 nav.step(self.nav_budget)
             else:
                 nav.step()

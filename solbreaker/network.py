@@ -184,8 +184,8 @@ def parse_config(document):
 
 def load_network(lab,manifest=None):
     lab=Path(lab)
-    if manifest is None:manifest=json.loads((lab/'manifest.json').read_text())
+    if manifest is None:manifest=json.loads((lab/'manifest.json').read_text(encoding='utf-8'))
     path=lab/'network.toml'
     if not path.exists():return parse_config(defaults(manifest))
     if path.stat().st_size>16384:raise ValueError('Network configuration is too large')
-    return parse_config(tomllib.loads(path.read_text()))
+    return parse_config(tomllib.loads(path.read_text(encoding='utf-8')))

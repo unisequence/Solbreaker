@@ -340,7 +340,7 @@ def import_connection(lab, *, profile=None, url=None):
         require_executable_idle(lab/'client/wotblitz.exe')
         result = _apply_connection(lab, profile, url)
         from .client_tls import configure_environment
-        configure_environment({}, lab, json.loads((lab/'manifest.json').read_text()))
+        configure_environment({}, lab, json.loads((lab/'manifest.json').read_text(encoding='utf-8')))
         return result
 
 

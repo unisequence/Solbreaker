@@ -18,7 +18,7 @@ _MANIFEST_PROVENANCE = ("version", "exe_sha256", "snapshot_sha256")
 def implementation_revision(lab: Path) -> str:
     """Return a deterministic revision for code and pinned catalog inputs."""
     lab = Path(lab)
-    manifest = json.loads((lab / "manifest.json").read_text())
+    manifest = json.loads((lab / "manifest.json").read_text(encoding='utf-8'))
     package = Path(__file__).resolve().parent
     digest = hashlib.sha256(b"solbreaker-implementation-v1\0")
     for source in sorted(package.glob("*.py")):

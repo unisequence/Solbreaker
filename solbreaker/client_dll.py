@@ -55,6 +55,7 @@ C_SOURCES = (
     'battle_settings_bridge.c',
     'wheel_steer.c',
     'double_recoil.c',
+    'flight_hud.c',
 )
 C_HEADERS = (
     'win32_min.h',
@@ -68,6 +69,7 @@ C_HEADERS = (
     'battle_settings_bridge.h',
     'wheel_steer.h',
     'double_recoil.h',
+    'flight_hud.h',
     'symbols.h',
 )
 SANDBOX_SOURCE = NATIVE_DIR.parent / 'sandbox_client.c'

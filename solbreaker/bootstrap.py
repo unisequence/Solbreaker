@@ -100,12 +100,12 @@ def prepare(game, root, *, http_port=18080, login_port=20016, vehicle='usa/M2_lt
         (data/'loginapp_wot.pubkey.dvpl').write_bytes(dvpl.encode(key.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)))
         (stage/'regions.yaml').write_bytes(raw)
-        (stage/'network.toml').write_text(network.toml())
-        (stage/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+        (stage/'network.toml').write_text(network.toml(), encoding='utf-8')
+        (stage/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
         (private/'login.pem').write_bytes(key.private_bytes(serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        (private/'account.json').write_text(json.dumps(identity, indent=2)+'\n')
-        (private/'initial-login.txt').write_text(f'Username {username}\nPassword {password}\n')
+        (private/'account.json').write_text(json.dumps(identity, indent=2)+'\n', encoding='utf-8')
+        (private/'initial-login.txt').write_text(f'Username {username}\nPassword {password}\n', encoding='utf-8')
         for path in private.iterdir():
             path.chmod(0o600)
         stage.chmod(0o700)

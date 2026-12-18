@@ -48,7 +48,7 @@ class LocalServer:
         self.lab = lab
         self.sandbox = sandbox
         self.developer_mode = runtime.developer_mode
-        self.manifest = json.loads((lab / "manifest.json").read_text())
+        self.manifest = json.loads((lab / "manifest.json").read_text(encoding='utf-8'))
         from .server_identity import server_name
         self.server_name = server_name(self.manifest)
         from .training_config import effective_training_config, training_config_path
@@ -193,7 +193,7 @@ class LocalServer:
             fixtures, auth_response, market = {}, None, None
             if not connection_path:
                 fixtures_file = self.lab / "http-fixtures.json"
-                fixtures = json.loads(fixtures_file.read_text()) if fixtures_file.exists() else {}
+                fixtures = json.loads(fixtures_file.read_text(encoding='utf-8')) if fixtures_file.exists() else {}
                 auth_response = await self.accounts.handle_async(method, path, fields, headers)
                 market = market_response(self.accounts, method, path, body, headers)
             if connection_path:

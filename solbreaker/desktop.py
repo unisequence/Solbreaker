@@ -287,7 +287,7 @@ def document(path):
         path = Path(path)
         if not path.is_file() or path.stat().st_size > 1 << 20:
             return {}
-        result = json.loads(path.read_text())
+        result = json.loads(path.read_text(encoding='utf-8'))
         return result if isinstance(result, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -1732,7 +1732,7 @@ class Window(QMainWindow):
         manifest = Path(self.manager.settings.state)/'manifest.json'
         if manifest.is_file():
             from .server_identity import server_name
-            name = server_name(json.loads(manifest.read_text()))
+            name = server_name(json.loads(manifest.read_text(encoding='utf-8')))
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
         name_row.addWidget(label(tr('Название сервера'), 'muted'))

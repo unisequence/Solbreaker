@@ -268,8 +268,9 @@ def clone_event_with_wems(
         new_body = bytearray(_remap_ids_in_bytes(body, id_map))
         if old_id in root_target_ids:
             new_body = bytearray(_adjust_container_bus_volume(bytes(new_body), volume_db))
-        if otype == 2 and len(new_body) >= 13:
-            # Sound (v135): <I pluginId, B streamType, I sourceId, I inMemoryMediaSize
+        if otype == 2 and len(new_body) >= 13 and (struct.unpack_from('<I', new_body, 0)[0] & 0xFFFF) == 0x0001:
+            # Sound (v135) with AkPluginTypeCodec (skip Silence/generator plugins 0x0002):
+            # <I pluginId, B streamType, I sourceId, I inMemoryMediaSize
             wem_i = sound_idx % len(wem_samples)
             sound_idx += 1
             if plugin_id is not None:
@@ -287,7 +288,13 @@ def clone_event_with_wems(
     has_didx = b'DIDX' in chunk_map
     has_data = b'DATA' in chunk_map
     for tag, body in chunks:
-        if tag == b'DIDX':
+        if tag == b'BKHD':
+            # Wwise requires DATA payload to begin on a 16-byte boundary relative to bank start.
+            # Strip trailing zero padding above 20 bytes, then pad BKHD to align DATA after DIDX.
+            bkhd_base = body[:20] if len(body) >= 20 else body
+            bkhd_pad = (-(len(bkhd_base) + 24 + len(new_didx))) & 15
+            out_chunks.append((b'BKHD', bkhd_base + b'\x00' * bkhd_pad))
+        elif tag == b'DIDX':
             out_chunks.append((b'DIDX', new_didx))
         elif tag == b'DATA':
             out_chunks.append((b'DATA', bytes(data_buf)))

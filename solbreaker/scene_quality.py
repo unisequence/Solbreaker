@@ -118,7 +118,7 @@ def expected_resource(relative, content):
 
 def install(lab):
     lab=Path(lab).resolve(strict=True)
-    manifest=json.loads((lab/'manifest.json').read_text())
+    manifest=json.loads((lab/'manifest.json').read_text(encoding='utf-8'))
     game=Path(manifest['game']).resolve(strict=True)
     source=Path(manifest.get('source_game',manifest['game'])).resolve(strict=True)
     changed=[]

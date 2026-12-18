@@ -1225,7 +1225,7 @@ def install_chat_filter(lab, manifest, *, use_external_source=True):
 def install_ui_guards(lab):
     lab = lab.resolve(strict=True)
     manifest_path = lab / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     game = Path(manifest["game"]).resolve(strict=True)
     # Prepare every resource before changing the existing overlay.
     patches = {name: patched_resource(game / "Data" / name, name)
@@ -1306,7 +1306,7 @@ def install_ui_guards(lab):
         manifest["shop_ui_disabled"] = True
         manifest["hidden_ui_sections"] = list(HIDDEN_SECTIONS)
         temporary = manifest_path.with_suffix(".new")
-        temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+        temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding='utf-8')
         os.replace(temporary, manifest_path)
     return {"shop_ui_disabled": True, "hidden_sections": list(HIDDEN_SECTIONS),
             "changed": changed, "files": list(patches)}

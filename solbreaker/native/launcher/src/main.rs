@@ -382,6 +382,8 @@ mod win {
             }
             let status = cmd
                 .env("SOLBREAKER_RELEASE_LAUNCHER", "1")
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
                 .current_dir(root)
                 .status()
                 .map_err(|e| format!("Не удалось запустить Solbreaker: {e}"))?;
@@ -395,6 +397,8 @@ mod win {
             let mut upd = Command::new(&update_python);
             upd.arg("-B")
                 .arg(&update_script)
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
                 .current_dir(root)
                 .creation_flags(CREATE_NO_WINDOW);
             if let Ok(log_file) = File::create(&log_path) {

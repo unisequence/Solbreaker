@@ -230,7 +230,7 @@ class Settings:
         if path.exists():
             if path.stat().st_size > 65536:
                 raise ValueError('Файл настроек слишком большой')
-            values = json.loads(path.read_text())
+            values = json.loads(path.read_text(encoding='utf-8'))
             if isinstance(values, dict):
                 values.pop('sunset_intensity', None)
             if not isinstance(values, dict) or set(values)-set(cls.__dataclass_fields__):
@@ -239,7 +239,7 @@ class Settings:
         result = cls()
         manifest = Path(result.state)/'manifest.json'
         if manifest.is_file():
-            data = json.loads(manifest.read_text())
+            data = json.loads(manifest.read_text(encoding='utf-8'))
             result.game = data.get('game', '')
             result.http_port = data.get('http_port', 18080)
             result.login_port = data.get('login_port', 20016)

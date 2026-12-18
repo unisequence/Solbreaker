@@ -209,7 +209,7 @@ def main(argv=None):
             with client_configuration_access(args.lab):
                 require_executable_idle(args.lab.resolve()/'client/wotblitz.exe')
                 result = connect_client(args.lab, args.connection)
-                manifest = json.loads((args.lab/'manifest.json').read_text())
+                manifest = json.loads((args.lab/'manifest.json').read_text(encoding='utf-8'))
                 configure_environment({}, args.lab, manifest)
         elif args.command == 'restore-t49-textures':
             from .client_t49_textures import restore

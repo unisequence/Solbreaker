@@ -31,7 +31,7 @@ def configure_name(state, name):
         profile_path = state/'connection.json'
         profile = connection_profile(state)
         if profile_path.exists():
-            previous = json.loads(profile_path.read_text())
+            previous = json.loads(profile_path.read_text(encoding='utf-8'))
             if previous.get('server_id') != profile['server_id']:
                 raise ValueError('Файл подключения принадлежит другому серверу')
         manifest['server_name'] = name

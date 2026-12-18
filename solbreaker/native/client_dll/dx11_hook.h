@@ -3,6 +3,6 @@
 
 #include "win32_min.h"
 
-void sb_dx11_on_device_created(void *device, void *context, void *swapchain);
+void sb_dx11_on_device_created(void *device, void *context, void *swapchain, int shaders_enabled);
 
 #endif

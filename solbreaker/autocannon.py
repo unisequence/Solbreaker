@@ -16,6 +16,8 @@ HEAT_PER_ROUND = {
     '_57_mm_automaticky_dvojkanon_535S': .051,
     '_57_mm_automaticky_dvojkanon_535T': .053,
     '_50_mm_protiletadlovy_dvojkanon_ZK_500S': .049,
+    '_20mm_Oerlikon_KAD': .032,
+    '_30mm_2A42': .025,
 }
 
 

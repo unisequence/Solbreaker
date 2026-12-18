@@ -1093,7 +1093,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 try:
                     if path.stat().st_size > 131072 or path.is_symlink():
                         raise ValueError("Invalid local outbox file")
-                    item = json.loads(path.read_text())
+                    item = json.loads(path.read_text(encoding='utf-8'))
                     if item.get("action") == "start_shared":
                         self.start_shared(item["accounts"])
                         path.rename(path.with_suffix(".sent"))
@@ -3182,7 +3182,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             return resource_response(request_id,self.progression_catalog)
         path = self.server.lab / "private/command-responses.json"
         if path.exists() and not path.is_symlink() and path.stat().st_size < 131072:
-            responses = json.loads(path.read_text())
+            responses = json.loads(path.read_text(encoding='utf-8'))
             item = responses.get(str(command_id))
             if item is not None:
                 if "stream_pickle" in item:

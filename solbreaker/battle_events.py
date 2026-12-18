@@ -409,7 +409,7 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
 
 
 _WEAPON_DAMAGE_KINDS = frozenset((
-    'shot', 'missile_move', 'ammo', 'shell_selected', 'reload', 'pump_reload',
+    'shot', 'missile_move', 'ammo', 'shell_selected', 'reload', 'pump_reload', 'flight_hud',
     'module_state', 'module_repair', 'state_modifiers', 'armor_states',
     'ram_detonated', 'ammo_bay_exploded', 'ram_shockwave', 'ram_turret_created', 'ram_turret_restored',
     'ram_turret_removed', 'explosion', 'impact', 'hit_marks', 'shot_end', 'splash',
@@ -586,6 +586,21 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
                                 and arena.vehicles[event.target].team == player.team))
         if healed and (own or event.target == player.vehicle_id):
             result += b'\x13' + variable8(96, b'\x03TFS1HEAL' + struct.pack('<I', healed) + b'\0')
+    elif kind == 'flight_hud':
+        if own:
+            packed_ammo = (int(d['cannon_ammo']) & 0xFFFF) | ((int(d['missile_ammo']) & 0xFFFF) << 16)
+            packed_state = (
+                (int(d['hud_flags']) & 0xFF)
+                | ((int(d['coll_pct']) & 0xFF) << 8)
+                | ((int(d['cd_tenths']) & 0xFF) << 16)
+            )
+            payload = struct.pack(
+                '<6fIII',
+                float(d['speed_kmh']), float(d['alt_agl']), float(d['vspeed_ms']),
+                float(d['yaw_deg']), float(d['pitch_deg']), float(d['roll_deg']),
+                packed_ammo, packed_state, int(d.get('rocket_ammo', 0)) & 0xFFFF,
+            )
+            result += b'\x13' + variable8(96, b'\x0bTFS1FLHT' + payload + b'\0')
     elif kind == 'killed':
         victim = arena.vehicles.get(event.target)
         if own and actor is not None and victim is not None and victim.team != actor.team:

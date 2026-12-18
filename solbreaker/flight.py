@@ -109,21 +109,21 @@ JET_PLANE_SPEC = FlightSpec(
 
 HELICOPTER_SPEC = FlightSpec(
     kind=VehicleKind.HELICOPTER,
-    cruise_speed=32.0,
-    max_speed=46.0,
+    cruise_speed=36.0,
+    max_speed=52.0,
     stall_speed=0.0,
-    wep_multiplier=1.18,
-    max_thrust=22.0,
+    wep_multiplier=1.22,
+    max_thrust=24.0,
     lift_factor=0.0,
-    drag_lateral=0.55,
+    drag_lateral=0.22,
     drag_vertical=0.75,
-    pitch_rate=1.45,
-    roll_rate=1.85,
-    yaw_rate=1.35,
-    angular_accel=6.5,
+    pitch_rate=1.60,
+    roll_rate=1.95,
+    yaw_rate=1.45,
+    angular_accel=7.0,
     max_bank=math.radians(42.0),
-    max_pitch=math.radians(34.0),
-    max_altitude=150.0,
+    max_pitch=math.radians(38.0),
+    max_altitude=85.0,
 )
 
 
@@ -555,12 +555,13 @@ class FlightController:
             if state.hover_altitude is None:
                 state.hover_altitude = max(ground + spec.min_clearance, pose.position[1])
             if abs(inp.throttle_delta) > _DEADZONE:
+                rate = 7.5 if inp.throttle_delta > 0.0 else 10.5
                 state.hover_altitude = _clamp(
-                    state.hover_altitude + _clamp(inp.throttle_delta, -1.0, 1.0) * 10.0 * dt,
+                    state.hover_altitude + _clamp(inp.throttle_delta, -1.0, 1.0) * rate * dt,
                     ground + spec.min_clearance,
                     ground + spec.max_altitude,
                 )
-            vy_goal = _clamp(1.6 * (state.hover_altitude - pose.position[1]), -8.0, 8.0)
+            vy_goal = _clamp(2.0 * (state.hover_altitude - pose.position[1]), -10.5, 8.0)
             up_y = max(0.35, float(up[1]))
             rotor_accel = _clamp((gravity + 2.4 * (vy_goal - float(vel[1]))) / up_y, 0.15 * gravity, spec.max_thrust)
         else:
@@ -568,8 +569,9 @@ class FlightController:
             wep_scale = spec.wep_multiplier if inp.wep else 1.0
             rotor_accel = _clamp(gravity + extra_lift * wep_scale, 0.15 * gravity, spec.max_thrust * wep_scale)
 
+        agl = max(0.0, float(pose.position[1]) - float(ground))
         pitch_cmd, roll_cmd, yaw_cmd, inst_used = self._helicopter_commands(
-            inp, right, up, forward, vel, pitch_up, bank_right, cur_p, cur_r,
+            inp, right, up, forward, vel, pitch_up, bank_right, cur_p, cur_r, agl=agl,
         )
         state.instructor_active = inst_used
 
@@ -598,6 +600,9 @@ class FlightController:
         floor_y = ground + spec.min_clearance
         if pose.position[1] < floor_y and next_vel[1] < 0.0 and collective >= 0.45:
             next_vel[1] = _approach(float(next_vel[1]), 0.0, 20.0, dt)
+        elif agl < 3.0 and next_vel[1] < -2.5:
+            # Soft ground-effect cushion so low approaches settle gently on the gear
+            next_vel[1] = _approach(float(next_vel[1]), -2.0, 12.0, dt)
 
         next_vel = _apply_bounds(next_vel, pose.position, ground, spec, bounds, dt)
         return (float(next_vel[0]), float(next_vel[1]), float(next_vel[2])), (
@@ -605,7 +610,7 @@ class FlightController:
         )
 
     def _helicopter_commands(
-        self, inp, right, up, forward, vel, pitch_up, bank_right, cur_p, cur_r,
+        self, inp, right, up, forward, vel, pitch_up, bank_right, cur_p, cur_r, *, agl: float = 100.0,
     ) -> tuple[float, float, float, bool]:
         spec = self.spec
         state = self.state
@@ -666,15 +671,33 @@ class FlightController:
         r = man_r if use_man_r else inst_r
         y = man_y if use_man_y else inst_y
 
-        # Enforce smooth tilt envelope in SIMPLIFIED.
-        if mode is ControlMode.SIMPLIFIED:
-            if p > 0.0 and pitch_up > spec.max_pitch - 0.20:
-                p = min(p, _clamp((spec.max_pitch - pitch_up) * 3.5 - cur_p * 0.45, -0.5, 1.0))
-            elif p < 0.0 and pitch_up < -spec.max_pitch + 0.20:
-                p = max(p, _clamp((-spec.max_pitch - pitch_up) * 3.5 - cur_p * 0.45, -1.0, 0.5))
-            if r > 0.0 and bank_right > spec.max_bank - 0.25:
-                r = min(r, _clamp((spec.max_bank - bank_right) * 3.5 - cur_r * 0.45, -0.5, 1.0))
-            elif r < 0.0 and bank_right < -spec.max_bank + 0.25:
-                r = max(r, _clamp((-spec.max_bank - bank_right) * 3.5 - cur_r * 0.45, -1.0, 0.5))
+        # Enforce smooth tilt envelope + ground-proximity auto-level instructor so low flight never scrapes nose/tail.
+        ground_leveling = False
+        if mode in (ControlMode.MOUSE_AIM, ControlMode.SIMPLIFIED):
+            prox = _clamp((agl - 1.2) / 8.8, 0.0, 1.0)
+            eff_max_pitch = 0.06 + (spec.max_pitch - 0.06) * prox
+            eff_max_bank = 0.08 + (spec.max_bank - 0.08) * prox
+            p_margin = min(0.20, eff_max_pitch * 0.5)
+            r_margin = min(0.25, eff_max_bank * 0.5)
+            if pitch_up > eff_max_pitch:
+                p = min(p, _clamp((eff_max_pitch - pitch_up) * 4.5 - cur_p * 0.55, -1.0, 0.0))
+                ground_leveling = True
+            elif p > 0.0 and pitch_up > eff_max_pitch - p_margin:
+                p = min(p, _clamp((eff_max_pitch - pitch_up) * 3.5 - cur_p * 0.45, -0.5, 1.0))
+            if pitch_up < -eff_max_pitch:
+                p = max(p, _clamp((-eff_max_pitch - pitch_up) * 4.5 - cur_p * 0.55, 0.0, 1.0))
+                ground_leveling = True
+            elif p < 0.0 and pitch_up < -eff_max_pitch + p_margin:
+                p = max(p, _clamp((-eff_max_pitch - pitch_up) * 3.5 - cur_p * 0.45, -1.0, 0.5))
+            if bank_right > eff_max_bank:
+                r = min(r, _clamp((eff_max_bank - bank_right) * 4.5 - cur_r * 0.55, -1.0, 0.0))
+                ground_leveling = True
+            elif r > 0.0 and bank_right > eff_max_bank - r_margin:
+                r = min(r, _clamp((eff_max_bank - bank_right) * 3.5 - cur_r * 0.45, -0.5, 1.0))
+            if bank_right < -eff_max_bank:
+                r = max(r, _clamp((-eff_max_bank - bank_right) * 4.5 - cur_r * 0.55, 0.0, 1.0))
+                ground_leveling = True
+            elif r < 0.0 and bank_right < -eff_max_bank + r_margin:
+                r = max(r, _clamp((-eff_max_bank - bank_right) * 3.5 - cur_r * 0.45, -1.0, 0.5))
 
-        return p, r, y, not (use_man_p and use_man_r and use_man_y)
+        return p, r, y, ground_leveling or not (use_man_p and use_man_r and use_man_y)

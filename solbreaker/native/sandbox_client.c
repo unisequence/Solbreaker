@@ -88,6 +88,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define SBX2_HELD_FAST_RELOAD  (1u << 5)
 #define SBX2_HELD_GOD_MODE     (1u << 6)
 #define SBX2_HELD_SALVO        (1u << 7)
+#define SBX2_HELD_FLARE        (1u << 8)
 
 #define SBX2_OP_STATE              0u
 #define SBX2_OP_SPAWN_TARGET       1u
@@ -1675,6 +1676,15 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
     typedef int (*Original)(uint32_t, const uint32_t *, const uint32_t *,
                             const uint32_t *, const uint32_t *);
 #endif
+#ifdef SOLBREAKER_DLL
+extern void sb_flight_hud_update(const uint32_t *words);
+#endif
+    if (first && end == first+11 && first[0] == 0x31534654u && first[1] == 0x54484c46u) {
+#ifdef SOLBREAKER_DLL
+        sb_flight_hud_update(first + 2);
+#endif
+        return 1;
+    }
     if (first && end == first+6 && first[0] == 0x31534654u && first[1] == 0x47525451u) {
         Sandbox *s = state(delta, 0);
         if (s && s->thread == thread_id() && s->token && first[2] == s->token
@@ -2201,10 +2211,51 @@ static void report_autocannon(uint32_t delta, Sandbox *s, uint32_t now, uint32_t
     }
 }
 
+static int flare_vk_code(uint32_t delta) {
+    static int cached = 0;
+    if (cached) return cached;
+    int vk = 0x46; /* 'F' default; override with SOLBREAKER_FLARE_KEY (e.g. G, V, C, 0x47) */
+    typedef void *(STDCALL *GetMod)(const char *);
+    typedef void *(STDCALL *GetProc)(void *, const char *);
+    typedef uint32_t (STDCALL *GetEnv)(const char *, char *, uint32_t);
+    GetMod get_mod = *(GetMod *)(SB_SYM_IAT_GET_MODULE_HANDLE + delta);
+    GetProc get_proc = *(GetProc *)(SB_SYM_IAT_GET_PROC_ADDRESS + delta);
+    void *k32 = (get_mod && get_proc) ? get_mod("kernel32.dll") : 0;
+    GetEnv fn = k32 ? (GetEnv)get_proc(k32, "GetEnvironmentVariableA") : 0;
+    if (fn) {
+        char buf[16];
+        uint32_t n = fn("SOLBREAKER_FLARE_KEY", buf, (uint32_t)sizeof(buf));
+        if (n == 1 && ((buf[0] >= 'A' && buf[0] <= 'Z') || (buf[0] >= 'a' && buf[0] <= 'z'))) {
+            vk = (buf[0] >= 'a') ? (buf[0] - 32) : buf[0];
+        } else if (n > 2 && buf[0] == '0' && (buf[1] == 'x' || buf[1] == 'X')) {
+            int val = 0;
+            for (uint32_t i = 2; i < n && i < 6; ++i) {
+                char c = buf[i];
+                int d = (c >= '0' && c <= '9') ? (c - '0')
+                      : (c >= 'a' && c <= 'f') ? (c - 'a' + 10)
+                      : (c >= 'A' && c <= 'F') ? (c - 'A' + 10) : -1;
+                if (d < 0) { val = 0; break; }
+                val = (val << 4) | d;
+            }
+            if (val > 0 && val < 255) vk = val;
+        }
+    }
+    cached = vk;
+    return vk;
+}
+
+#ifdef SOLBREAKER_DLL
+extern void sb_flight_hud_set_visible(int visible);
+#endif
 static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     resume_sense_aim(delta, s, now);
     range_ability_hud(delta, s, now);
-    if (s->quick.open || !foreground(delta, s) || !s->key_state || !battle_input_active(delta)) {
+    int in_battle_view = (!s->quick.open && battle_input_active(delta));
+#ifdef SOLBREAKER_DLL
+    /* Hide HUD only when the Solbreaker quick menu is open; keep visible in replays too. */
+    sb_flight_hud_set_visible(!s->quick.open);
+#endif
+    if (!in_battle_view || !foreground(delta, s) || !s->key_state) {
         report_autocannon(delta, s, now, 0);
         s->previous_keys = SANDBOX_KEYS | JUMP_KEY | ABILITY_KEYS;
         s->pending_actions = 0;
@@ -2249,9 +2300,11 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     }
     if (changes & RESTORE_HP_KEY) s->pending_actions |= RESTORE_HP;
     uint32_t flags = s->toggles & (BOOST | FLIGHT | FAST_RELOAD | GOD_MODE);
-    if ((flags & FLIGHT) && key(0x20) < 0) flags |= ASCEND;
-    if ((flags & FLIGHT) && key(0x11) < 0) flags |= DESCEND;
+    if (key(0x20) < 0) flags |= ASCEND;
+    if (key(0x11) < 0 || key(0x51) < 0) flags |= DESCEND; /* Ctrl or Q */
     uint16_t salvo_held = (key(0x58) < 0) ? SBX2_HELD_SALVO : 0; /* 'X': double-barrel salvo prep */
+    uint16_t flare_held = (key(flare_vk_code(delta)) < 0) ? SBX2_HELD_FLARE : 0; /* 'F' or SOLBREAKER_FLARE_KEY */
+    uint16_t extra_held = salvo_held | flare_held;
     Vector direction = {0, 0, 0};
     if ((s->toggles & MISSILE_VIEW) && s->shot && now-s->missile_tick < 350) {
         if (!__atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {
@@ -2272,14 +2325,14 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
         clear_view(s);
     }
     flags |= s->pending_actions;
-    uint32_t interval = ((flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) || salvo_held) ? 55 : 170;
-    if ((flags || salvo_held || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
+    uint32_t interval = ((flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) || extra_held) ? 55 : 170;
+    if ((flags || extra_held || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
         s->last_report = now ? now : 1;
         uint32_t consumed = 0;
         uint8_t op = flag_to_op_v2(flags, &consumed);
-        uint16_t held = pack_held_v2(flags) | salvo_held;
+        uint16_t held = pack_held_v2(flags) | extra_held;
         if (send_control_op(delta, s, op, held, direction, flags & MISSILE_VIEW ? s->shot : 0)) {
-            s->sent_flags = (flags & ~ONE_SHOT_ACTIONS) | (salvo_held ? 0x80000000u : 0u);
+            s->sent_flags = (flags & ~ONE_SHOT_ACTIONS) | (extra_held ? 0x80000000u : 0u);
             s->pending_actions &= ~consumed;
         }
     }
@@ -2646,10 +2699,16 @@ static uint32_t battle_camera(uint32_t delta, uint32_t scene) {
 /* The battle camera keeps the undistorted native angle at +0x32c.
  * Feed the adjusted angle to the native projection setter so world markers,
  * frustum culling and pointer projection all use the same camera. */
+#ifdef SOLBREAKER_DLL
+extern void sb_flight_hud_set_sniper(int sniper);
+#endif
 __attribute__((section(".late_sandbox"), noinline))
 static void set_battle_fov(uint32_t delta, Sandbox *s, uint32_t camera, float stock) {
     typedef void (THISCALL *Set)(void *, float);
     float angle = stock;
+#ifdef SOLBREAKER_DLL
+    sb_flight_hud_set_sniper((camera && (FIELD(camera, 0x320) == 0 || stock < 40.f)) ? 1 : 0);
+#endif
     if (s && FIELD(camera, 0x320) != 0 && stock >= 40.f &&
             !__atomic_load_n(&s->active_view, __ATOMIC_RELAXED))
         angle += (float)s->fov - *(const float *)(camera+0x334);

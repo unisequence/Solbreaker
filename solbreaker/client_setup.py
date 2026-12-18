@@ -78,7 +78,7 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         import yaml
         from .bootstrap import initial_regions
         regions = initial_regions(game, 'http://127.0.0.1:18080')
-        (stage/'regions.yaml').write_text(yaml.safe_dump(regions, sort_keys=False, allow_unicode=True))
+        (stage/'regions.yaml').write_text(yaml.safe_dump(regions, sort_keys=False, allow_unicode=True), encoding='utf-8')
         manifest = dict(facts, client=str(client), documents=str(stage/'documents'),
                         client_exe_sha256=facts['exe_sha256'], client_only=True,
                         resource_policy='copy' if windows else 'links',
@@ -87,11 +87,11 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         atomic_write(manifest_path, (json.dumps(manifest, indent=2)+'\n').encode())
         connect_client(stage, profile)
         client_ui.install_ui_guards(stage)
-        client_ui.install_chat_filter(stage, json.loads(manifest_path.read_text()))
+        client_ui.install_chat_filter(stage, json.loads(manifest_path.read_text(encoding='utf-8')))
         from .client_practice_picker import install as install_target_picker
         install_target_picker(stage)
         from .client_reticle import install as install_reticle
-        manifest = install_reticle(stage, json.loads(manifest_path.read_text()))
+        manifest = install_reticle(stage, json.loads(manifest_path.read_text(encoding='utf-8')))
         from .client_time_stop import install as install_time_stop
         install_time_stop(stage)
         client_ui.install_training_maps(stage, manifest)
@@ -100,8 +100,8 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         install_registration(stage)
         if windows:
             from .management_tasks import refresh_client_resources
-            refresh_client_resources(stage, json.loads(manifest_path.read_text()), 'original')
-        client_tls.configure_environment({}, stage, json.loads(manifest_path.read_text()))
+            refresh_client_resources(stage, json.loads(manifest_path.read_text(encoding='utf-8')), 'original')
+        client_tls.configure_environment({}, stage, json.loads(manifest_path.read_text(encoding='utf-8')))
         if windows and resource_tree_facts(game, **inventory_options) != source_facts:
             raise ValueError('Game resources changed during client preparation')
         atomic_write(client/'steam_appid.txt', b'444200\n')
@@ -118,9 +118,9 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
                       'export WINEDLLOVERRIDES="d3d11=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"\n'
                       'mkdir -p "$STEAM_COMPAT_DATA_PATH"\ncd client\n'
                       f'exec {shlex.quote(str(proton))} run "$PWD/wotblitz.exe" "$@"\n')
-            (stage/'start-client.sh').write_text(script)
+            (stage/'start-client.sh').write_text(script, encoding='utf-8')
             (stage/'start-client.sh').chmod(0o755)
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         manifest.update(client=str(destination/'client'), documents=str(destination/'documents'))
         if proton is not None:
             manifest['proton'] = str(proton)

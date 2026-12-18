@@ -111,8 +111,8 @@ HRESULT STDCALL sb_D3D11CreateDevice(
     Fn fn = (Fn)real_proc("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && dx11_shaders_enabled()) {
-        sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, NULL);
+    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev) {
+        sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, NULL, dx11_shaders_enabled());
     }
     return hr;
 }
@@ -128,8 +128,8 @@ HRESULT STDCALL sb_D3D11CreateDeviceAndSwapChain(
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver,
                     sc_desc, out_sc, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev && dx11_shaders_enabled()) {
-        sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, out_sc ? *out_sc : NULL);
+    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev) {
+        sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, out_sc ? *out_sc : NULL, dx11_shaders_enabled());
     }
     return hr;
 }

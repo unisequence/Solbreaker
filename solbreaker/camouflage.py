@@ -129,7 +129,7 @@ def battle_paint(vehicle, map_id):
 
 
 def configure(state, account_id, inventory_id, *, paint=None, clear=False, vehicles=False):
-    manifest = json.loads((state / 'manifest.json').read_text())
+    manifest = json.loads((state / 'manifest.json').read_text(encoding='utf-8'))
     private = state / 'private'
     with account_access(private):
         store = AccountStore(private)

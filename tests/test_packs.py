@@ -149,6 +149,78 @@ class PackTests(unittest.TestCase):
             with self.assertRaises(PackError):
                 install_pack(lab, corrupt)
 
+    def test_wwise_patches_install_and_uninstall(self):
+        import json
+        import struct
+        from solbreaker.wot_pc.wwise_patcher import _build_hirc, bank_has_event, build_bnk_chunks, fnv1_32
+
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp) / 'lab')
+            ww = lab / 'client/Data/WwiseSound'
+            ww.mkdir(parents=True, exist_ok=True)
+
+            # Minimal valid BKHD v135 bank: Event -> Play Action -> Sound (with embedded WEM)
+            donor_name = 'tanks/pc/engine/eng_donor'
+            new_name = 'tanks/pc/engine/eng_custom'
+            ev_id = fnv1_32(donor_name)
+            act_id = 0x10000001
+            snd_id = 0x20000002
+            media_id = 0x30000003
+            donor_wem = b'RIFF' + struct.pack('<I', 16) + b'WAVEfmt ' + b'\x00' * 8
+            custom_wem = b'RIFF' + struct.pack('<I', 16) + b'WAVEfmt ' + b'\x01' * 8
+
+            ev_body = struct.pack('<BI', 1, act_id)
+            act_body = struct.pack('<HI', 0x0403, snd_id) + b'\x00' * 8
+            # Leaf Sound (type 2): plugin_id(4), stream_type(1), source_id(4), in_mem_size(4), bits(1)
+            snd_body = struct.pack('<IBIIB', 0x00040001, 0, media_id, len(donor_wem), 0) + b'\x00' * 8
+
+            bkhd = struct.pack('<II', 135, 1)
+            didx = struct.pack('<III', media_id, 0, len(donor_wem))
+            hirc = _build_hirc([(4, ev_id, ev_body), (3, act_id, act_body), (2, snd_id, snd_body)])
+            bank_bytes = build_bnk_chunks([(b'BKHD', bkhd), (b'DIDX', didx), (b'DATA', donor_wem), (b'HIRC', hirc)])
+            bank_path = ww / 'engine.bnk.dvpl'
+            bank_path.write_bytes(dvpl.encode(bank_bytes))
+
+            info_doc = {
+                'SoundBanksInfo': {
+                    'SoundBanks': [{
+                        'ShortName': 'engine',
+                        'IncludedEvents': [{
+                            'Id': str(ev_id),
+                            'Name': donor_name.replace('/', '_'),
+                            'ObjectPath': f'\\Events\\{donor_name.replace("/", "_")}',
+                            'DurationType': 'Infinite',
+                        }],
+                    }]
+                }
+            }
+            info_path = ww / 'SoundbanksInfo.json.dvpl'
+            info_path.write_bytes(dvpl.encode(json.dumps(info_doc).encode('utf-8')))
+
+            pack = build_pack(
+                Path(tmp) / 'audio.sbpack',
+                pack_id='custom-audio',
+                name='Custom Audio',
+                wwise_patches=[{
+                    'bank': 'engine',
+                    'donor': donor_name,
+                    'event': new_name,
+                    'wems': ['Wwise/custom.wem'],
+                }],
+                extra_entries={'Wwise/custom.wem': custom_wem},
+            )
+            install_pack(lab, pack)
+            self.assertTrue(bank_has_event(bank_path, new_name))
+            patched_info = json.loads(dvpl.read(info_path).decode('utf-8'))
+            ev_names = {e['Name'] for e in patched_info['SoundBanksInfo']['SoundBanks'][0]['IncludedEvents']}
+            self.assertIn(new_name.replace('/', '_'), ev_names)
+
+            uninstall_pack(lab, 'custom-audio')
+            self.assertFalse(bank_has_event(bank_path, new_name))
+            restored_info = json.loads(dvpl.read(info_path).decode('utf-8'))
+            ev_names_after = {e['Name'] for e in restored_info['SoundBanksInfo']['SoundBanks'][0]['IncludedEvents']}
+            self.assertNotIn(new_name.replace('/', '_'), ev_names_after)
+
 
 if __name__ == '__main__':
     unittest.main()

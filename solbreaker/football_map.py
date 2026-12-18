@@ -1084,7 +1084,7 @@ def install(root):
         lab = root / name
         if not (lab / 'manifest.json').is_file():
             continue
-        manifest = json.loads((lab / 'manifest.json').read_text())
+        manifest = json.loads((lab / 'manifest.json').read_text(encoding='utf-8'))
         install_lab(lab, manifest)
 
 

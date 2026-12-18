@@ -111,14 +111,14 @@ class AccountStore:
     def _migrate(self, private):
         old = private / 'account.json'
         if old.exists():
-            identity = json.loads(old.read_text())
+            identity = json.loads(old.read_text(encoding='utf-8'))
         else:
             salt = secrets.token_bytes(16)
             identity = dict(id=1, username='local@solbreaker.test', nickname='LocalCommander',
                             salt=salt.hex(), password_hash=self.password_hash('localpoc', salt).hex())
         progress = initial_progress()
         if (private / 'progress.json').exists():
-            progress.update(json.loads((private / 'progress.json').read_text()))
+            progress.update(json.loads((private / 'progress.json').read_text(encoding='utf-8')))
         recent = progress.pop('recent_ids', [])
         with self.db:
             self.db.execute('INSERT INTO accounts VALUES (?,?,?,?,?,?,?)',
@@ -130,7 +130,7 @@ class AccountStore:
                                 (result_id, identity['id'], '{}'))
             sessions = private / 'sessions.json'
             if sessions.exists():
-                for kind, tokens in json.loads(sessions.read_text()).items():
+                for kind, tokens in json.loads(sessions.read_text(encoding='utf-8')).items():
                     if kind in ('access', 'game'):
                         for token, session in tokens.items():
                             if session['account_id'] == identity['id'] and session['expires'] > time.time():

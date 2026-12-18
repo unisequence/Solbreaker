@@ -465,6 +465,8 @@ solbreaker/native/client_dll/double_recoil.c
 solbreaker/native/client_dll/double_recoil.h
 solbreaker/native/client_dll/dx11_hook.c
 solbreaker/native/client_dll/dx11_hook.h
+solbreaker/native/client_dll/flight_hud.c
+solbreaker/native/client_dll/flight_hud.h
 solbreaker/native/client_dll/imports_kernel32.def
 solbreaker/native/client_dll/imports_user32.def
 solbreaker/native/client_dll/log.c

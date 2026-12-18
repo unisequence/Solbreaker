@@ -261,3 +261,19 @@ class ManagementTests(unittest.TestCase):
         job.stop()
         job.process.stdin.write.assert_called_once_with('stop\n')
         job.process.stdin.close.assert_called_once()
+
+    def test_settings_save_and_load_handle_cyrillic_under_cp1251_default(self):
+        with TemporaryDirectory() as folder:
+            cfg = Path(folder) / 'manager.json'
+            # Uppercase 'И' encodes to 0xD0 0x98 in UTF-8; 0x98 is undefined in cp1251.
+            original = Settings(game='C:/Игры/Мир Танков', client='C:/Игры/Solbreaker')
+            original.save(cfg)
+            orig_read_text = Path.read_text
+
+            def cp1251_default_read_text(self, encoding=None, errors=None):
+                return orig_read_text(self, encoding=encoding or 'cp1251', errors=errors)
+
+            with patch.object(Path, 'read_text', cp1251_default_read_text):
+                loaded = Settings.load(cfg)
+            self.assertEqual(loaded.game, original.game)
+            self.assertEqual(loaded.client, original.client)

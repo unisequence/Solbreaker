@@ -63,7 +63,7 @@ class InstallManifest:
             'created': sorted(set(self.created)),
             'modified': self.modified,
         }
-        self.manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True))
+        self.manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding='utf-8')
         return self.manifest_path
 
     @classmethod
@@ -75,7 +75,7 @@ class InstallManifest:
         bdir = mdir / f'{name}.backup'
         if not mpath.exists():
             raise FileNotFoundError(f'Manifest not found: {mpath}')
-        data = json.loads(mpath.read_text())
+        data = json.loads(mpath.read_text(encoding='utf-8'))
         removed = 0
         restored = 0
         for rel in data.get('created', []):

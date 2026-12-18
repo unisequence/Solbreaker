@@ -385,6 +385,8 @@ class VehicleDefinition:
     internal_track_backward: float = 0.0
     # Auto-hydropneumatic suspension pitch limits in radians (Swedish TDs: UDES 03, Strv 103-0, Strv 103B).
     hydropneumatic_pitch: tuple[float, float] = (0.0, 0.0)
+    # Optional flight controller kind ('helicopter', 'prop', 'jet') from <flightSpec> in vehicle XML.
+    flight_kind: str = ''
 
     def __post_init__(self):
         if type(self.tier) is not int or not 1 <= self.tier <= 10:
@@ -1037,7 +1039,7 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
     visual_asset = _asset_base(game/'Data/3d', paths, 'blitzModelPath', 'Tanks')
     collision_asset = _asset_base(game/'Data/3d/Tanks', paths, 'collisionMesh', 'CollisionMeshes')
     from .autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
-    heat = HEAT_PER_ROUND.get(gun.tag, 0.) if nation == 'european' else 0.
+    heat = HEAT_PER_ROUND.get(gun.tag, 0.)
     if heat:
         interval = ROUND_INTERVAL
         burst_count, burst_interval = 1, 0.
@@ -1068,7 +1070,8 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         spotting=_spotting_profile(root, vehicle, turret, gun, listing),
         internal_track_forward=internal_fwd,
         internal_track_backward=internal_bwd,
-        hydropneumatic_pitch=hydro_pitch)
+        hydropneumatic_pitch=hydro_pitch,
+        flight_kind=(vehicle.findtext('flightSpec') or '').strip().lower())
     for asset in (definition.collision_asset,definition.visual_asset):
         for suffix in ('.sc2.dvpl','.scg.dvpl'):
             if not Path(str(asset)+suffix).is_file():
