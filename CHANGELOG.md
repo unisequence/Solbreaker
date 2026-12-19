@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.3
+
+- Fixed camouflage display resetting in the hangar after relogin on large garages (#29): `account_profile_parts` now keeps `settings` (`SINGLE_CAMO_MODE`) alongside `camos` and `serialized` in the bootstrap packet and defers `shells` first so large garages do not spill `camos` into `Account40` deltas.
+- Fixed missing camouflages and attachments on the post-battle results screen (#29) by populating `VehiclePublicResults` fields `106` (`camouflage`) and `116` (`customization`) in `solbreaker/results.py`.
+- Automatically stop the running local server after installing or removing `.sbpack` mods or WoT PC vehicle packs in the desktop launcher, and read setup state manifests strictly as UTF-8.
+- Added SPAAG radar HUD (`TFS1RADR` telemetry and DX11 CRT scope) and proximity-fuse SAM airburst support for radar-equipped vehicles, plus RU/EN DX11 HUD localization read live from `DAVA::LocalizationSystem`.
+- Added helicopter ground taxiing, takeoff/landing (`Space`/`DESCEND`), engine toggle on `I` with smooth rotor spool-down/up (`TFS1ROTR` visible to all players/observers) and Wwise RTPC engine sound fade-out.
+- Fixed WoT PC / mod tank icon generation (`icons.py`) to ignore zero-area pivot triangles and write native 11.21 `.packed.webp` sprite metadata.
+
+### Русский
+
+- Исправлен сброс отображения камуфляжа в ангаре при перезаходе на больших гаражах (#29): в первый bootstrap-пакет теперь всегда попадают `settings` (`SINGLE_CAMO_MODE`), `camos` и `serialized`, а `shells` уходит в дельты, чтобы камуфляжи не выпадали из первого пакета.
+- Исправлено отсутствие камуфляжей и обвесов на экране завершения боя (#29) — в `VehiclePublicResults` добавлены поля `106` (`camouflage`) и `116` (`customization`).
+- Лаунчер теперь сам останавливает запущенный локальный сервер после установки или удаления `.sbpack`-модов и пака танков WoT PC; чтение манифестов в `setup_state.py` переведено на UTF-8.
+- Добавлены радар ЗСУ (`TFS1RADR` + зелёный CRT-экран в DX11 HUD), радиовзрыватель для ЗУР и автоматическое переключение языка DX11 HUD (RU/EN) по текущей локали клиента.
+- Для вертолётов добавлены руление по земле, взлёт/посадка, глушение двигателя на `I` с плавной остановкой винтов (видимой и другим игрокам через `TFS1ROTR`) и затуханием звука двигателя через Wwise RTPC.
+- Исправлен рендер иконок модовой техники (`icons.py`): фильтрация вырожденных треугольников и запись нативных метаданных `.packed.webp` 11.21.
+
 ## 0.7.1
 
 - Fixed fresh client preparation failing with `Unknown private registration resource: UI/Screens3/PreLogin/Entry.yaml.dvpl` by moving the Steam/Facebook login-button hiding into `client_ui.py` (which already owns `Entry.yaml.dvpl`) and bumping `SANDBOX_BINDINGS_VERSION` to `62`.

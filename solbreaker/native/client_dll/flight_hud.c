@@ -1,5 +1,7 @@
 #include "flight_hud.h"
 #include "log.h"
+#include "patcher.h"
+#include "symbols.h"
 
 /*
  * War Thunder-style green helicopter HUD (ИЛС Ка-50) + Shkval sniper sight overlay.
@@ -22,16 +24,81 @@ typedef struct {
     uint16_t cannon_ammo;
     uint16_t missile_ammo;
     uint16_t rocket_ammo;
-    uint8_t flags;      /* bit0=hover, bit1=missile, bit2=flare_fire, bit3=flare_cd, bit4=inst, bit5=rocket */
+    uint8_t flags;      /* bit0=hover, bit1=missile, bit2=flare_fire, bit3=flare_cd, bit4=inst, bit5=rocket, bit6=taxi, bit7=engine off */
     uint8_t coll_pct;
     uint8_t cd_tenths;
     DWORD last_tick;
 } FlightTelemetry;
 
+typedef struct {
+    float yaw_deg;
+    float sweep_deg;
+    uint16_t range_m;
+    uint8_t count;
+    uint8_t locked_idx;
+    float lock_dist_m;
+    float lock_vrad_ms;
+    float lock_alt_m;
+    uint32_t contacts[12];
+    DWORD last_tick;
+} RadarTelemetry;
+
+#define FLIGHT_TIMEOUT_MS 650u
 static volatile FlightTelemetry g_telem;
+static volatile RadarTelemetry g_radar;
 static volatile float g_yaw_rate_dps = 0.0f;
+static volatile float g_rotor_rpm = 1.0f;
 static volatile int g_hud_visible = 1;
 static volatile int g_sniper_hud = 0;
+static int g_hud_env_override = -2; /* -2=uninit, -1=auto, 0=RU, 1=EN */
+
+static int hud_is_en(void) {
+    if (g_hud_env_override == -2) {
+        g_hud_env_override = -1;
+        typedef DWORD (STDCALL *GetEnvAFn)(const char *, char *, DWORD);
+        HMODULE k32 = GetModuleHandleA("kernel32.dll");
+        GetEnvAFn get_env = k32 ? (GetEnvAFn)GetProcAddress(k32, "GetEnvironmentVariableA") : NULL;
+        if (get_env) {
+            char env[16];
+            DWORD n = get_env("SOLBREAKER_HUD_LANG", env, (DWORD)sizeof(env));
+            if (n > 0 && n < (DWORD)sizeof(env)) {
+                if (env[0] == 'e' || env[0] == 'E') g_hud_env_override = 1;
+                else if (env[0] == 'r' || env[0] == 'R') g_hud_env_override = 0;
+            }
+        }
+    }
+    if (g_hud_env_override >= 0) return g_hud_env_override;
+
+    /* Read live Blitz in-game language from DAVA::LocalizationSystem::Instance()->currentLocale (+0x04) */
+    uintptr_t base = sb_image_base();
+    uint8_t *loc_sys = *(uint8_t **)(base + (SB_SYM_LOCALIZATION_SYS_PTR - SB_LINKED_IMAGE_BASE));
+    if (loc_sys) {
+        const uint8_t *s = loc_sys + 4u;
+        uint32_t len = *(const uint32_t *)(s + 0x10u);
+        uint32_t cap = *(const uint32_t *)(s + 0x14u);
+        if (len >= 2u && len <= 16u && cap >= 15u && cap < 256u) {
+            const char *cstr = (cap > 15u) ? *(const char *const *)s : (const char *)s;
+            if (cstr) {
+                char c0 = cstr[0] | 0x20;
+                char c1 = cstr[1] | 0x20;
+                if ((c0 == 'r' && c1 == 'u') || (c0 == 'u' && c1 == 'k') || (c0 == 'b' && c1 == 'e')) {
+                    return 0; /* RU */
+                }
+                return 1; /* EN for all other in-game languages */
+            }
+        }
+    }
+
+    /* Fallback to Windows UI language if LocalizationSystem is not ready yet */
+    typedef uint16_t (STDCALL *GetUILangFn)(void);
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    GetUILangFn fn = k32 ? (GetUILangFn)GetProcAddress(k32, "GetUserDefaultUILanguage") : NULL;
+    if (fn) {
+        uint16_t primary = (uint16_t)(fn() & 0x3FFu);
+        return (primary == 0x19u || primary == 0x22u || primary == 0x23u) ? 0 : 1;
+    }
+    return 0;
+}
 
 /* DX11 resources */
 #define HUD_MAX_VERTS 24576u
@@ -112,6 +179,18 @@ void sb_flight_hud_update(const uint32_t *words) {
     } else {
         g_yaw_rate_dps = 0.0f;
     }
+    /* The chassis update can sleep indefinitely on the ground. Advance RPM
+     * once per local flight packet, independently of wheel and sound LOD. */
+    DWORD elapsed = t.last_tick - prev_tick;
+    float rpm = g_rotor_rpm;
+    if (!prev_tick || elapsed > FLIGHT_TIMEOUT_MS) {
+        rpm = (t.flags & 128u) ? 0.0f : 1.0f;
+    } else {
+        float dt = (float)elapsed * 0.001f;
+        rpm = sb_rotor_step_rpm(rpm, t.flags & 128u, dt);
+    }
+    g_rotor_rpm = rpm;
+
     g_telem.speed_kmh    = t.speed_kmh;
     g_telem.alt_agl      = t.alt_agl;
     g_telem.vspeed_ms    = t.vspeed_ms;
@@ -127,6 +206,37 @@ void sb_flight_hud_update(const uint32_t *words) {
     g_telem.last_tick    = t.last_tick;
 }
 
+void sb_radar_hud_update(const uint32_t *words, uint32_t nwords) {
+    if (!words || nwords < 6u) return;
+    static int s_logged_radar = 0;
+    if (!s_logged_radar) {
+        s_logged_radar = 1;
+        sb_log_str("[flight_hud] received first TFS1RADR radar telemetry packet");
+    }
+    float yaw_d, sw_d, ldist, lvrad, lalt;
+    sb_memcpy(&yaw_d, &words[0], 4);
+    sb_memcpy(&sw_d,  &words[1], 4);
+    sb_memcpy(&ldist, &words[3], 4);
+    sb_memcpy(&lvrad, &words[4], 4);
+    sb_memcpy(&lalt,  &words[5], 4);
+    g_radar.yaw_deg      = yaw_d;
+    g_radar.sweep_deg    = sw_d;
+    uint32_t meta        = words[2];
+    g_radar.range_m      = (uint16_t)(meta & 0xFFFFu);
+    uint8_t cnt          = (uint8_t)((meta >> 16) & 0xFFu);
+    if (cnt > 12u) cnt   = 12u;
+    if ((uint32_t)cnt > nwords - 6u) cnt = (uint8_t)(nwords - 6u);
+    g_radar.count        = cnt;
+    g_radar.locked_idx   = (uint8_t)((meta >> 24) & 0xFFu);
+    g_radar.lock_dist_m  = ldist;
+    g_radar.lock_vrad_ms = lvrad;
+    g_radar.lock_alt_m   = lalt;
+    for (uint8_t i = 0; i < cnt; i++) {
+        g_radar.contacts[i] = words[6u + i];
+    }
+    g_radar.last_tick = GetTickCount();
+}
+
 void sb_flight_hud_set_visible(int visible) {
     g_hud_visible = visible ? 1 : 0;
 }
@@ -137,11 +247,19 @@ void sb_flight_hud_set_sniper(int sniper) {
 
 int sb_flight_hud_is_active(void) {
     DWORD last = g_telem.last_tick;
-    return (last && (GetTickCount() - last) <= 650u) ? 1 : 0;
+    return (last && (GetTickCount() - last) <= FLIGHT_TIMEOUT_MS) ? 1 : 0;
 }
 
 float sb_flight_hud_yaw_rate(void) {
     return sb_flight_hud_is_active() ? g_yaw_rate_dps : 0.0f;
+}
+
+float sb_flight_hud_rotor_rpm(void) {
+    return g_rotor_rpm;
+}
+
+int sb_flight_hud_engine_off(void) {
+    return (sb_flight_hud_is_active() && (g_telem.flags & 128u)) ? 1 : 0;
 }
 
 void sb_flight_hud_on_resize(void) {
@@ -167,6 +285,9 @@ static float hud_sin(float x) {
     const float TWO_PI = 6.28318530f;
     while (x > PI)  x -= TWO_PI;
     while (x < -PI) x += TWO_PI;
+    /* Keep the polynomial near zero on both sides of the wrap. */
+    if (x > PI * 0.5f) x = PI - x;
+    if (x < -PI * 0.5f) x = -PI - x;
     float x2 = x * x;
     return x * (1.0f - x2 * (0.16666667f - x2 * (0.00833333f - x2 * 0.00019841f)));
 }
@@ -244,11 +365,31 @@ static const Glyph5x7 k_font[] = {
     {'8', {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}},
     {'9', {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}},
     {'A', {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}},
+    {'B', {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}},
+    {'C', {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}},
+    {'D', {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}},
     {'E', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}},
     {'F', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}},
+    {'G', {0x0E,0x11,0x10,0x17,0x11,0x11,0x0E}},
+    {'H', {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}},
+    {'I', {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}},
+    {'J', {0x07,0x02,0x02,0x02,0x12,0x12,0x0C}},
+    {'K', {0x11,0x12,0x14,0x18,0x14,0x12,0x11}},
+    {'L', {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}},
+    {'M', {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}},
     {'N', {0x11,0x19,0x15,0x13,0x11,0x11,0x11}},
+    {'O', {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}},
+    {'P', {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}},
+    {'Q', {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}},
+    {'R', {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}},
     {'S', {0x0E,0x11,0x10,0x0E,0x01,0x11,0x0E}},
+    {'T', {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}},
+    {'U', {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}},
+    {'V', {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}},
     {'W', {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}},
+    {'X', {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}},
+    {'Y', {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}},
+    {'Z', {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}},
     {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
     {'+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
     {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
@@ -554,25 +695,31 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
         int flare_cd = (t->flags & 8) != 0;
         int inst_on = (t->flags & 16) != 0;
         int rocket_sel = (t->flags & 32) != 0;
+        int taxi_mode = (t->flags & 64) != 0;
+        int engine_off = (t->flags & 128) != 0;
         int cannon_sel = (!missile_sel && !rocket_sel);
 
+        int en = hud_is_en();
+
         /* Collective / mode */
-        p = append_str(buf, "РШГ   ");
+        p = append_str(buf, en ? "COL   " : "РШГ   ");
         p = append_int(p, (int)t->coll_pct);
-        p = append_str(p, hover ? "%  ВИС" : "%  СВОБ");
-        hud_text(lx, ly, sc, buf, R, G, B, A);
+        p = append_str(p, engine_off ? (en ? "%  OFF" : "%  СТОП")
+                       : (taxi_mode ? (en ? "%  GEAR" : "%  ШАССИ")
+                       : (hover ? (en ? "%  HVR" : "%  ВИС") : (en ? "%  FREE" : "%  СВОБ"))));
+        hud_text(lx, ly, sc, buf, engine_off ? YR : R, engine_off ? YG : G, engine_off ? YB : B, A);
         ly += lh;
 
         /* Speed */
-        p = append_str(buf, "СКОР  ");
+        p = append_str(buf, en ? "SPD   " : "СКОР  ");
         p = append_int(p, (int)(t->speed_kmh + 0.5f));
-        append_str(p, " КМ/Ч");
+        append_str(p, en ? " KM/H" : " КМ/Ч");
         hud_text(lx, ly, sc, buf, R, G, B, A);
         ly += lh * 1.15f;
 
         /* Autocannon / main gun */
         if (t->cannon_ammo > 0 || cannon_sel) {
-            p = append_str(buf, cannon_sel ? "> ПШК  " : "  ПШК  ");
+            p = append_str(buf, cannon_sel ? (en ? "> GUN  " : "> ПШК  ") : (en ? "  GUN  " : "  ПШК  "));
             p = append_int(p, (int)t->cannon_ammo);
             hud_text(lx, ly, sc, buf, cannon_sel ? YR : R, cannon_sel ? YG : G, cannon_sel ? YB : B,
                      cannon_sel ? 0.98f : A * 0.75f);
@@ -581,7 +728,7 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
 
         /* Guided missiles (ATGM) */
         if (t->missile_ammo > 0 || missile_sel) {
-            p = append_str(buf, missile_sel ? "> ПТУР " : "  ПТУР ");
+            p = append_str(buf, missile_sel ? (en ? "> ATGM " : "> ПТУР ") : (en ? "  ATGM " : "  ПТУР "));
             p = append_int(p, (int)t->missile_ammo);
             hud_text(lx, ly, sc, buf, missile_sel ? YR : R, missile_sel ? YG : G, missile_sel ? YB : B,
                      missile_sel ? 0.98f : A * 0.75f);
@@ -590,9 +737,9 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
 
         /* Unguided rockets (paired L+R pods) */
         if (t->rocket_ammo > 0 || rocket_sel) {
-            p = append_str(buf, rocket_sel ? "> РКТ  " : "  РКТ  ");
+            p = append_str(buf, rocket_sel ? (en ? "> RKT  " : "> РКТ  ") : (en ? "  RKT  " : "  РКТ  "));
             p = append_int(p, (int)t->rocket_ammo);
-            append_str(p, " (Л+П)");
+            append_str(p, en ? " (L+R)" : " (Л+П)");
             hud_text(lx, ly, sc, buf, rocket_sel ? YR : R, rocket_sel ? YG : G, rocket_sel ? YB : B,
                      rocket_sel ? 0.98f : A * 0.75f);
             ly += lh;
@@ -601,21 +748,25 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
 
         /* Flares (ЛТЦ БКО) */
         if (flare_fire) {
-            hud_text(lx, ly, sc, "ЛТЦ БКО  ОТСТРЕЛ", YR, YG, YB, 1.0f);
+            hud_text(lx, ly, sc, en ? "FLARES  FIRING" : "ЛТЦ БКО  ОТСТРЕЛ", YR, YG, YB, 1.0f);
         } else if (flare_cd) {
-            p = append_str(buf, "ЛТЦ БКО  КД ");
+            p = append_str(buf, en ? "FLARES  CD " : "ЛТЦ БКО  КД ");
             p = append_int(p, (int)(t->cd_tenths / 10));
             *p++ = '.';
             *p++ = (char)('0' + (t->cd_tenths % 10));
-            append_str(p, "С");
+            append_str(p, en ? "S" : "С");
             hud_text(lx, ly, sc, buf, R, G, B, A * 0.65f);
         } else {
-            hud_text(lx, ly, sc, "ЛТЦ БКО  ГОТОВ [F]", R, G, B, A);
+            hud_text(lx, ly, sc, en ? "FLARES  READY [F]" : "ЛТЦ БКО  ГОТОВ [F]", R, G, B, A);
         }
         ly += lh;
 
-        if (inst_on && t->alt_agl < 10.0f) {
-            hud_text(lx, ly, sc * 0.9f, "ИНСТР  ВЫРАВН", YR, YG, YB, 0.90f);
+        if (engine_off) {
+            hud_text(lx, ly, sc * 0.95f, en ? "ENG   OFF [I]" : "ДВИГ  ВЫКЛ [I]", YR, YG, YB, 0.95f);
+            ly += lh;
+        }
+        if (inst_on && !engine_off && t->alt_agl < 10.0f) {
+            hud_text(lx, ly, sc * 0.9f, en ? "INSTR  LEVEL" : "ИНСТР  ВЫРАВН", YR, YG, YB, 0.90f);
         }
     }
 
@@ -636,9 +787,10 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
             hud_line_shadow(rx - tw, ty, rx, ty, 1.5f, R, G, B, A * 0.85f);
         }
 
+        int en = hud_is_en();
         /* AGL altitude readout on the left of the tape */
         char abuf[24], *ap = append_int(abuf, (int)(t->alt_agl + 0.5f));
-        append_str(ap, " М");
+        append_str(ap, en ? " M" : " М");
         hud_text(rx - 68.0f * (sc * 0.55f), ry_mid - 4.0f * sc, sc, abuf, R, G, B, A);
 
         /* Variometer pointer + readout on the right */
@@ -653,7 +805,7 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
         hud_line_shadow(rx + 13.0f, vy - 5.0f, rx + 13.0f, vy + 5.0f, 1.6f, vr, vg, vb, A);
 
         char vbuf[24], *vp = append_signed_1dec(vbuf, t->vspeed_ms);
-        append_str(vp, " М/С");
+        append_str(vp, en ? " M/S" : " М/С");
         hud_text(rx + 19.0f, vy - 3.5f * sc, sc * 0.9f, vbuf, vr, vg, vb, A);
     }
 
@@ -708,12 +860,192 @@ static void build_hud_geometry(const FlightTelemetry *t, float W, float H) {
     }
 }
 
+static void hud_tri(float x0, float y0, float x1, float y1, float x2, float y2,
+                    float r, float g, float b, float a) {
+    if (g_vcount + 3u > HUD_MAX_VERTS) return;
+    HudVertex *v = &g_verts[g_vcount];
+    v[0].x = x0; v[0].y = y0; v[0].r = r; v[0].g = g; v[0].b = b; v[0].a = a;
+    v[1].x = x1; v[1].y = y1; v[1].r = r; v[1].g = g; v[1].b = b; v[1].a = a;
+    v[2].x = x2; v[2].y = y2; v[2].r = r; v[2].g = g; v[2].b = b; v[2].a = a;
+    g_vcount += 3u;
+}
+
+static void hud_filled_circle(float cx, float cy, float rad, int segs,
+                              float r, float g, float b, float a) {
+    const float TWO_PI = 6.28318530f;
+    float px = cx + rad, py = cy;
+    for (int i = 1; i <= segs; i++) {
+        float ang = TWO_PI * (float)i / (float)segs;
+        float nx = cx + hud_cos(ang) * rad;
+        float ny = cy + hud_sin(ang) * rad;
+        hud_tri(cx, cy, px, py, nx, ny, r, g, b, a);
+        px = nx; py = ny;
+    }
+}
+
+static void build_radar_geometry(const RadarTelemetry *rt, float W, float H, int draw_compass) {
+    const float R = 0.22f, G = 1.00f, B = 0.36f, A = 0.92f;
+    const float YR = 1.00f, YG = 0.92f, YB = 0.25f;
+    float min_dim = (W < H) ? W : H;
+    float sc = min_dim / 540.0f;
+    if (sc < 1.35f) sc = 1.35f;
+    if (sc > 2.4f)  sc = 2.4f;
+    int en = hud_is_en();
+
+    if (draw_compass) {
+        float cx = W * 0.5f;
+        float comp_w = min_dim * 0.42f;
+        if (comp_w > W * 0.65f) comp_w = W * 0.65f;
+        float comp_y = H * 0.038f;
+        float px_per_deg = comp_w / 56.0f;
+        int center_deg = (int)(rt->yaw_deg + 0.5f) % 360;
+        if (center_deg < 0) center_deg += 360;
+        for (int d = center_deg - 32; d <= center_deg + 32; d++) {
+            int norm = ((d % 360) + 360) % 360;
+            if ((norm % 5) != 0) continue;
+            float diff = (float)d - rt->yaw_deg;
+            while (diff > 180.0f) diff -= 360.0f;
+            while (diff < -180.0f) diff += 360.0f;
+            float tx = cx + diff * px_per_deg;
+            if (tx < cx - comp_w * 0.5f || tx > cx + comp_w * 0.5f) continue;
+            int major = ((norm % 15) == 0);
+            float tick_h = major ? 9.0f : 5.0f;
+            hud_line_shadow(tx, comp_y + 13.0f, tx, comp_y + 13.0f + tick_h, major ? 1.6f : 1.1f, R, G, B, A);
+            if (major) {
+                char cbuf[8];
+                if (norm == 0)        { cbuf[0] = 'N'; cbuf[1] = 0; }
+                else if (norm == 90)  { cbuf[0] = 'E'; cbuf[1] = 0; }
+                else if (norm == 180) { cbuf[0] = 'S'; cbuf[1] = 0; }
+                else if (norm == 270) { cbuf[0] = 'W'; cbuf[1] = 0; }
+                else                  { append_int(cbuf, norm); }
+                float tw = (float)sb_strlen(cbuf) * 6.0f * (sc * 0.85f);
+                hud_text(tx - tw * 0.5f, comp_y, sc * 0.85f, cbuf, R, G, B, A);
+            }
+        }
+        hud_line_shadow(cx, comp_y + 24.0f, cx - 5.0f, comp_y + 31.0f, 1.6f, R, G, B, A);
+        hud_line_shadow(cx, comp_y + 24.0f, cx + 5.0f, comp_y + 31.0f, 1.6f, R, G, B, A);
+    }
+
+    /* Circular WT-style SPAAG search/track radar screen (top-left, clear of menu button) */
+    float rad = min_dim * 0.115f;
+    if (rad < 58.0f) rad = 58.0f;
+    if (rad > 125.0f) rad = 125.0f;
+    /* Reserve the team column including a tier label and a long gun. */
+    float gutter = W * 0.085f;
+    if (gutter < 116.0f) gutter = 116.0f;
+    if (gutter > 164.0f) gutter = 164.0f;
+    float rcx = rad + gutter;
+    float rcy = rad + H * 0.105f;
+
+    hud_filled_circle(rcx, rcy, rad, 32, 0.04f, 0.25f, 0.08f, 0.58f);
+
+    /* Forward turret FOV wedge (+-22 deg around 0 deg up) */
+    {
+        float fov_rad = 22.0f * 0.01745329f;
+        float lx = rcx - hud_sin(fov_rad) * rad;
+        float ly = rcy - hud_cos(fov_rad) * rad;
+        float rx = rcx + hud_sin(fov_rad) * rad;
+        float ry = rcy - hud_cos(fov_rad) * rad;
+        hud_tri(rcx, rcy, lx, ly, rx, ry, 0.22f, 0.95f, 0.36f, 0.14f);
+        hud_line(rcx, rcy, lx, ly, 1.1f, R, G, B, 0.45f);
+        hud_line(rcx, rcy, rx, ry, 1.1f, R, G, B, 0.45f);
+    }
+
+    hud_circle(rcx, rcy, rad, 1.8f, 36, R, G, B, 0.85f);
+    hud_circle(rcx, rcy, rad * 0.66f, 1.0f, 28, R, G, B, 0.35f);
+    hud_circle(rcx, rcy, rad * 0.33f, 1.0f, 20, R, G, B, 0.35f);
+    for (int i = 0; i < 8; i++) {
+        float ang = (float)i * 0.78539816f;
+        hud_line(rcx, rcy, rcx + hud_sin(ang) * rad, rcy - hud_cos(ang) * rad, 1.0f, R, G, B, 0.28f);
+    }
+
+    /* Rotating search beam + phosphor sweep trail */
+    {
+        float sw = rt->sweep_deg * 0.01745329f;
+        float sw_prev = (rt->sweep_deg - 24.0f) * 0.01745329f;
+        hud_tri(rcx, rcy,
+                rcx + hud_sin(sw_prev) * rad, rcy - hud_cos(sw_prev) * rad,
+                rcx + hud_sin(sw) * rad,      rcy - hud_cos(sw) * rad,
+                0.22f, 1.00f, 0.36f, 0.20f);
+        hud_line(rcx, rcy, rcx + hud_sin(sw) * rad, rcy - hud_cos(sw) * rad, 1.8f, R, G, B, 0.92f);
+    }
+
+    float lsc = sc * 0.90f;
+    if (lsc < 1.45f) lsc = 1.45f;
+    hud_text(rcx - 3.0f * lsc, rcy - rad - 10.0f * lsc, lsc, "0", R, G, B, 0.85f);
+    hud_text(rcx + rad + 4.0f, rcy - 3.5f * lsc, lsc, "90", R, G, B, 0.85f);
+    hud_text(rcx - 9.0f * lsc, rcy + rad + 3.0f, lsc, "180", R, G, B, 0.85f);
+    hud_text(rcx - rad - 20.0f * lsc, rcy - 3.5f * lsc, lsc, "270", R, G, B, 0.85f);
+
+    int has_lock = (rt->locked_idx < rt->count);
+    if (has_lock) {
+        hud_text(rcx + rad * 0.18f, rcy - rad - 10.0f * lsc, lsc * 1.05f, en ? "TRK" : "СПР", YR, YG, YB, 0.95f);
+    }
+    for (uint8_t i = 0; i < rt->count; i++) {
+        uint32_t w = rt->contacts[i];
+        float az_rad = ((float)(w & 0xFFFu) * 0.1f) * 0.01745329f;
+        float d_frac = (float)((w >> 12) & 0xFFFu) / 4095.0f;
+        int is_air = (w & (1u << 24)) != 0u;
+        int is_locked = (w & (1u << 25)) != 0u;
+        float rp = d_frac * rad * 0.93f;
+        float tx = rcx + hud_sin(az_rad) * rp;
+        float ty = rcy - hud_cos(az_rad) * rp;
+        if (is_locked) {
+            hud_line(rcx, rcy, tx, ty, 1.3f, YR, YG, YB, 0.75f);
+            hud_rect(tx - 5.0f, ty - 5.0f, 10.0f, 1.5f, YR, YG, YB, 0.98f);
+            hud_rect(tx - 5.0f, ty + 3.5f, 10.0f, 1.5f, YR, YG, YB, 0.98f);
+            hud_rect(tx - 5.0f, ty - 5.0f, 1.5f, 10.0f, YR, YG, YB, 0.98f);
+            hud_rect(tx + 3.5f, ty - 5.0f, 1.5f, 10.0f, YR, YG, YB, 0.98f);
+        }
+        if (is_air) {
+            hud_tri(tx, ty - 4.5f, tx - 4.0f, ty + 3.5f, tx + 4.0f, ty + 3.5f,
+                    is_locked ? YR : R, is_locked ? YG : G, is_locked ? YB : B, 1.0f);
+        } else {
+            hud_rect(tx - 2.0f, ty - 2.0f, 4.0f, 4.0f,
+                     is_locked ? YR : R, is_locked ? YG : G, is_locked ? YB : B, 0.85f);
+        }
+    }
+
+    float tx0 = rcx - rad;
+    float ty0 = rcy + rad + 13.0f * lsc;
+    float lh = 10.5f * lsc;
+    float panel_w = 2.0f * rad;
+    if (panel_w < 126.0f * lsc) panel_w = 126.0f * lsc;
+    hud_rect(tx0, ty0, panel_w, (has_lock ? 3.0f : 1.0f) * lh + 3.0f * lsc,
+             0.015f, 0.065f, 0.05f, 0.74f);
+    tx0 += 3.0f * lsc;
+    ty0 += 3.0f * lsc;
+    char buf[64], *p;
+    p = append_str(buf, en ? "SRC  " : "ПСК  ");
+    p = append_int(p, (int)rt->range_m);
+    append_str(p, en ? " M" : " М");
+    hud_text(tx0, ty0, lsc, buf, R, G, B, A);
+    if (has_lock) {
+        ty0 += lh;
+        p = append_str(buf, en ? "TRK  " : "СПР  ");
+        p = append_int(p, (int)(rt->lock_dist_m + 0.5f));
+        append_str(p, en ? " M" : " М");
+        hud_text(tx0, ty0, lsc, buf, YR, YG, YB, 0.99f);
+        ty0 += lh;
+        p = append_signed_1dec(buf, rt->lock_vrad_ms);
+        append_str(p, en ? " M/S" : " М/С");
+        hud_text(tx0, ty0, lsc, buf, YR, YG, YB, 0.99f);
+        p = append_str(buf, en ? "ALT " : "ВЫС ");
+        p = append_int(p, (int)(rt->lock_alt_m + 0.5f));
+        append_str(p, en ? " M" : " М");
+        hud_text(tx0 + panel_w * 0.52f, ty0 - lh, lsc * 0.86f, buf, YR, YG, YB, 0.99f);
+    }
+}
+
 void sb_flight_hud_render(void *context, void *swapchain, UINT width, UINT height) {
     if (!context || !swapchain || width < 320 || height < 240) return;
 
     DWORD now = GetTickCount();
-    DWORD last = g_telem.last_tick;
-    if (!last || (now - last) > 1200u) {
+    DWORD last_f = g_telem.last_tick;
+    DWORD last_r = g_radar.last_tick;
+    int has_flight = (last_f && (now - last_f) <= 1200u);
+    int has_radar  = (last_r && (now - last_r) <= 1200u);
+    if (!has_flight && !has_radar) {
         g_sniper_hud = 0;
         return;
     }
@@ -726,22 +1058,42 @@ void sb_flight_hud_render(void *context, void *swapchain, UINT width, UINT heigh
 
     if (!ensure_dx11_resources(device)) { com_release(device); return; }
 
-    FlightTelemetry snap;
-    snap.speed_kmh    = g_telem.speed_kmh;
-    snap.alt_agl      = g_telem.alt_agl;
-    snap.vspeed_ms    = g_telem.vspeed_ms;
-    snap.yaw_deg      = g_telem.yaw_deg;
-    snap.pitch_deg    = g_telem.pitch_deg;
-    snap.roll_deg     = g_telem.roll_deg;
-    snap.cannon_ammo  = g_telem.cannon_ammo;
-    snap.missile_ammo = g_telem.missile_ammo;
-    snap.rocket_ammo  = g_telem.rocket_ammo;
-    snap.flags        = g_telem.flags;
-    snap.coll_pct     = g_telem.coll_pct;
-    snap.cd_tenths    = g_telem.cd_tenths;
-    snap.last_tick    = last;
-
-    build_hud_geometry(&snap, (float)width, (float)height);
+    g_vcount = 0;
+    if (has_flight) {
+        FlightTelemetry snap;
+        snap.speed_kmh    = g_telem.speed_kmh;
+        snap.alt_agl      = g_telem.alt_agl;
+        snap.vspeed_ms    = g_telem.vspeed_ms;
+        snap.yaw_deg      = g_telem.yaw_deg;
+        snap.pitch_deg    = g_telem.pitch_deg;
+        snap.roll_deg     = g_telem.roll_deg;
+        snap.cannon_ammo  = g_telem.cannon_ammo;
+        snap.missile_ammo = g_telem.missile_ammo;
+        snap.rocket_ammo  = g_telem.rocket_ammo;
+        snap.flags        = g_telem.flags;
+        snap.coll_pct     = g_telem.coll_pct;
+        snap.cd_tenths    = g_telem.cd_tenths;
+        snap.last_tick    = last_f;
+        build_hud_geometry(&snap, (float)width, (float)height);
+    }
+    if (has_radar) {
+        RadarTelemetry rsnap;
+        rsnap.yaw_deg      = g_radar.yaw_deg;
+        /* Interpolate the 10 Hz sweep at presentation rate, cap late packets. */
+        DWORD age = now - last_r;
+        rsnap.sweep_deg    = g_radar.sweep_deg + (float)(age > 150u ? 150u : age) * 0.18f;
+        rsnap.range_m      = g_radar.range_m;
+        rsnap.count        = g_radar.count;
+        rsnap.locked_idx   = g_radar.locked_idx;
+        rsnap.lock_dist_m  = g_radar.lock_dist_m;
+        rsnap.lock_vrad_ms = g_radar.lock_vrad_ms;
+        rsnap.lock_alt_m   = g_radar.lock_alt_m;
+        for (uint8_t i = 0; i < rsnap.count && i < 12u; i++) {
+            rsnap.contacts[i] = g_radar.contacts[i];
+        }
+        rsnap.last_tick = last_r;
+        build_radar_geometry(&rsnap, (float)width, (float)height, !has_flight);
+    }
     if (g_vcount == 0) { com_release(device); return; }
 
     /* Lazily cache backbuffer RTV across frames (released in sb_flight_hud_on_resize!) */

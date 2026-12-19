@@ -2786,6 +2786,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self._sandbox_flights.pop(entity, None)
                 self._aircraft_flights.pop(entity, None)
                 continue
+            radar_range = float(getattr(vehicle.definition, 'radar_range', 0.0) or 0.0)
+            if radar_range > 0.0:
+                self._emit_radar_hud(vehicle, radar_range, now)
             state = self.world.motion[entity]
             if control is None:
                 # Focus loss pauses input reports. Keep the flight switch,
@@ -2795,27 +2798,70 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     flags |= last[1].held & sandbox.FLIGHT
             flight_spec = _FLIGHT_SPECS.get(getattr(vehicle.definition, 'flight_kind', ''))
             if flight_spec is not None:
+                eng_key = bool(flags & sandbox.ENGINE_TOGGLE)
+                if eng_key and not getattr(vehicle, '_engine_key_prev', False):
+                    vehicle._engine_off = not getattr(vehicle, '_engine_off', False)
+                vehicle._engine_key_prev = eng_key
+                engine_off = bool(getattr(vehicle, '_engine_off', False))
+
+                x, y, z = vehicle.pose.position
+                ground_y = self.terrain.height(x, z)
+                alt_agl = max(0.0, float(y) - float(ground_y))
                 controller = self._aircraft_flights.get(entity)
                 if controller is None:
+                    if flight_spec.kind.value == 'helicopter' and (engine_off or not (flags & sandbox.ASCEND)):
+                        # Ground taxi mode on landing gear until pilot starts engine and pulls collective (Space/ASCEND).
+                        vehicle._touchdown_hold = 0.0
+                        if engine_off:
+                            vehicle.engine_mode = (0, 0)
+                        self._step_flares(vehicle, state.velocity, flags, now)
+                        self._emit_flight_hud(vehicle, None, state.velocity, ground_y, now)
+                        continue
                     controller = self._aircraft_flights[entity] = FlightController(flight_spec)
+                    vehicle._touchdown_hold = 0.0
+                want_land = (
+                    flight_spec.kind.value == 'helicopter'
+                    and (state.grounded or alt_agl <= flight_spec.min_clearance + 0.55)
+                    and (
+                        engine_off
+                        or ((flags & sandbox.DESCEND) and not (flags & sandbox.ASCEND) and state.velocity[1] <= 0.8)
+                    )
+                )
+                if want_land:
+                    vehicle._touchdown_hold = getattr(vehicle, '_touchdown_hold', 0.0) + dt
+                    if engine_off or vehicle._touchdown_hold >= 0.25:
+                        self._aircraft_flights.pop(entity, None)
+                        vehicle._touchdown_hold = 0.0
+                        vx, _, vz = state.velocity
+                        self.world.set_flight_velocity(
+                            entity, (vx * 0.5, -1.5, vz * 0.5), (0., 0., 0.), sandbox_landing=True
+                        )
+                        if engine_off:
+                            vehicle.engine_mode = (0, 0)
+                        self._step_flares(vehicle, state.velocity, flags, now)
+                        self._emit_flight_hud(vehicle, None, state.velocity, ground_y, now)
+                        continue
+                else:
+                    vehicle._touchdown_hold = 0.0
                 piloted.add(entity)
-                x, _, z = vehicle.pose.position
-                drive = self._active_control_flags(vehicle, now)
+                drive = 0 if engine_off else self._active_control_flags(vehicle, now)
+                eff_flags = (flags & ~(sandbox.ASCEND | sandbox.BOOST)) | sandbox.DESCEND if engine_off else flags
                 _, aim_dir = self.shot_ray(vehicle)
                 finp = FlightInput.from_sandbox(
-                    drive, flags, aim_dir=aim_dir, kind=flight_spec.kind,
-                    hover=(not bool(flags & sandbox.FLIGHT)) if flight_spec.kind.value == 'helicopter' else None,
+                    drive, eff_flags, aim_dir=aim_dir, kind=flight_spec.kind,
+                    hover=(False if engine_off else (not bool(flags & sandbox.FLIGHT)))
+                    if flight_spec.kind.value == 'helicopter' else None,
                 )
                 velocity, spin = controller.step(
                     vehicle.pose, state.velocity, self.world.flight_spin(entity),
-                    self.terrain.height(x, z), finp, self.world.GRAVITY, dt,
+                    ground_y, finp, self.world.GRAVITY, dt,
                     bounds=self.world.movement_bounds(entity),
                 )
                 if self.world.set_flight_velocity(entity, velocity, spin, sandbox_landing=False):
                     flying.add(entity)
-                    vehicle.engine_mode = (3, drive & 15) if drive else (1, 0)
+                    vehicle.engine_mode = (0, 0) if engine_off else ((3, drive & 15) if drive else (1, 0))
                 self._step_flares(vehicle, velocity, flags, now)
-                self._emit_flight_hud(vehicle, controller, velocity, self.terrain.height(x, z), now)
+                self._emit_flight_hud(vehicle, controller, velocity, ground_y, now)
                 continue
             flight = self._sandbox_flights.get(entity)
             if flags & sandbox.FLIGHT:
@@ -2874,6 +2920,23 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                       effect_index=flare_fx, ammo_after=vehicle.ammo,
                       shooting_count=0)
 
+    def _emit_rotor_state(self, vehicle, now):
+        """Publish engine changes for visible helicopters, including unpiloted bots."""
+        entity = vehicle.entity_id
+        if entity in self.observer_entities or (
+                entity in self.practice_slots and entity not in self.practice_spawned):
+            return
+        engine = self.engines.get(entity)
+        stopped = bool(not vehicle.alive or getattr(vehicle, '_engine_off', False)
+                       or (engine is not None and engine.destroyed))
+        # Refresh after a visibility change, rejoin or lost packet. No need
+        # to replicate individual angles or the pilot's private flight HUD.
+        prev = getattr(vehicle, '_last_rotor_state', None)
+        if prev is None or prev[0] != stopped or now - prev[1] >= 1.:
+            vehicle._last_rotor_state = (stopped, now)
+            self.emit('rotor_state', entity, stopped=stopped,
+                      visible_teams=mad_games.visible_teams(vehicle))
+
     def _emit_flight_hud(self, vehicle, controller, velocity, ground_y, now):
         """Emit compact ~12.5 Hz flight telemetry for the WT-style helicopter HUD overlay."""
         if now < getattr(vehicle, '_hud_next', 0.0):
@@ -2907,16 +2970,29 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         )
         flare_burst = getattr(vehicle, '_flare_burst', 0) > 0
         flare_rem = max(0.0, getattr(vehicle, '_flare_cd', 0.0) - now)
-        state = controller.state
-        hud_flags = (
-            (1 if state.hover else 0)
-            | (2 if missile_selected else 0)
-            | (4 if flare_burst else 0)
-            | (8 if flare_rem > 0.0 else 0)
-            | (16 if state.instructor_active else 0)
-            | (32 if rocket_selected else 0)
-        )
-        coll_pct = max(0, min(100, int(round(state.throttle * 100.0))))
+        engine_off = bool(getattr(vehicle, '_engine_off', False))
+        if controller is None:
+            hud_flags = (
+                (2 if missile_selected else 0)
+                | (4 if flare_burst else 0)
+                | (8 if flare_rem > 0.0 else 0)
+                | (32 if rocket_selected else 0)
+                | 64  # grounded / taxi mode
+                | (128 if engine_off else 0)
+            )
+            coll_pct = 0
+        else:
+            state = controller.state
+            hud_flags = (
+                (1 if state.hover else 0)
+                | (2 if missile_selected else 0)
+                | (4 if flare_burst else 0)
+                | (8 if flare_rem > 0.0 else 0)
+                | (16 if state.instructor_active else 0)
+                | (32 if rocket_selected else 0)
+                | (128 if engine_off else 0)
+            )
+            coll_pct = 0 if engine_off else max(0, min(100, int(round(state.throttle * 100.0))))
         cd_tenths = max(0, min(255, int(round(flare_rem * 10.0))))
         self.emit(
             'flight_hud', vehicle.entity_id,
@@ -2924,6 +3000,80 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             yaw_deg=yaw_deg, pitch_deg=pitch_deg, roll_deg=roll_deg,
             cannon_ammo=cannon_ammo, missile_ammo=missile_ammo, rocket_ammo=rocket_ammo,
             hud_flags=hud_flags, coll_pct=coll_pct, cd_tenths=cd_tenths,
+        )
+
+    def _emit_radar_hud(self, vehicle, radar_range: float, now: float):
+        """Emit ~10 Hz search/track radar telemetry (TFS1RADR) for SPAAG/SAM vehicles (Pantsir-S1)."""
+        if now < getattr(vehicle, '_radar_next', 0.0):
+            return
+        vehicle._radar_next = now + 0.10
+        px, py, pz = vehicle.pose.position
+        # Gun yaw is relative to the chassis. Project the turret's forward
+        # vector into the map plane even when the vehicle is on a slope.
+        pose, yaw = vehicle.pose, vehicle.gun.yaw
+        forward = matrix(pose.yaw, pose.pitch, pose.roll) @ (math.sin(yaw), 0., math.cos(yaw))
+        turret_yaw = math.atan2(forward[0], forward[2])
+        yaw_deg = math.degrees(turret_yaw) % 360.0
+        sweep_deg = (now * 180.0) % 360.0  # 1 rev per 2.0 s matching 1RS1-1E radar dish anim
+
+        raw_contacts = []
+        suspended = self._suspended_entities()
+        for other in self.vehicles.values():
+            if not other.alive or other.team == vehicle.team or other.entity_id in suspended:
+                continue
+            ox, oy, oz = other.pose.position
+            dx, dy, dz = ox - px, oy - py, oz - pz
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist > radar_range or dist < 1.0:
+                continue
+            is_air = bool(getattr(other.definition, 'flight_kind', ''))
+            # World azimuth of target (0 = +Z North, 90 = +X East), then relative to turret yaw
+            abs_az = math.atan2(dx, dz)
+            rel_deg = (math.degrees(abs_az - turret_yaw)) % 360.0
+            raw_contacts.append((0 if is_air else 1, dist, other, rel_deg, is_air, dx, dy, dz))
+
+        # Reserve a slot for a manual lock in 15 vs 15, then prefer aircraft.
+        autoaim_eid = vehicle.autoaim_target
+        raw_contacts.sort(key=lambda item: (item[2].entity_id != autoaim_eid, item[0], item[1]))
+        raw_contacts = raw_contacts[:12]
+
+        locked_idx = 0xFF
+        lock_dist_m = 0.0
+        lock_vrad_ms = 0.0
+        lock_alt_m = 0.0
+        for idx, (_, dist, other, _, is_air, _, _, _) in enumerate(raw_contacts):
+            if autoaim_eid and other.entity_id == autoaim_eid:
+                locked_idx = idx
+                break
+        if locked_idx == 0xFF:
+            for idx, (_, dist, other, _, is_air, _, _, _) in enumerate(raw_contacts):
+                if is_air:
+                    locked_idx = idx
+                    break
+
+        packed_contacts = []
+        for idx, (_, dist, other, rel_deg, is_air, dx, dy, dz) in enumerate(raw_contacts):
+            is_locked = (idx == locked_idx)
+            az_t = max(0, min(3599, int(round(rel_deg * 10.0)) % 3600))
+            d_norm = max(0, min(4095, int(round((dist / radar_range) * 4095.0))))
+            word = az_t | (d_norm << 12) | ((1 if is_air else 0) << 24) | ((1 if is_locked else 0) << 25)
+            packed_contacts.append(word)
+            if is_locked:
+                lock_dist_m = dist
+                ground_h = self.terrain.height(other.pose.position[0], other.pose.position[2]) if self.terrain else 0.0
+                lock_alt_m = max(0.0, float(other.pose.position[1]) - float(ground_h))
+                if self.world is not None:
+                    own = self.world.motion.get(vehicle.entity_id)
+                    target = self.world.motion.get(other.entity_id)
+                    v0 = own.velocity if own else (0., 0., 0.)
+                    v1 = target.velocity if target else (0., 0., 0.)
+                    lock_vrad_ms = sum((b-a)*d for a,b,d in zip(v0,v1,(dx,dy,dz))) / dist
+
+        self.emit(
+            'radar_hud', vehicle.entity_id,
+            yaw_deg=yaw_deg, sweep_deg=sweep_deg, range_m=int(radar_range),
+            contacts=packed_contacts, locked_idx=locked_idx,
+            lock_dist_m=lock_dist_m, lock_vrad_ms=lock_vrad_ms, lock_alt_m=lock_alt_m,
         )
 
     def autoaim(self, account_id, target_id, point=None):
@@ -3665,6 +3815,33 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                   ammo_after=vehicle.ammo,
                   **({'shooting_count':shooting_count} if shooting_count != 1 else {}),
                   **({'guided':True} if shell.missile is not None else {}))
+
+    def _airburst(self, projectile, start, start_time, before, after):
+        """Resolve the Pantsir game shell against the same frame as the armor check."""
+        shell = projectile.shell
+        if shell.tag != '_30mm_2A38M_ATGM' or not shell.explosion_radius:
+            return None
+        team = self.vehicles[projectile.shooter].team
+        nearest = None
+        for eid, state in before.items():
+            other = self.vehicles[eid]
+            if other.team == team or not other.alive or not other.definition.flight_kind:
+                continue
+            # A server tick may cross the whole trigger volume. Use relative
+            # positions at both frame boundaries so moving bots are included.
+            a = tuple(x-y for x,y in zip(start, state.pose.position))
+            b = tuple(x-y for x,y in zip(projectile.position, after[eid].pose.position))
+            delta = tuple(y-x for x,y in zip(a,b))
+            length2 = sum(v*v for v in delta)
+            t = max(0., min(1., -sum(x*v for x,v in zip(a,delta))/length2)) if length2 else 0.
+            if sum((x+t*v)**2 for x,v in zip(a,delta)) <= shell.explosion_radius**2:
+                nearest = t if nearest is None else min(nearest,t)
+        if nearest is None:
+            return None
+        point = tuple(x+nearest*(y-x) for x,y in zip(start,projectile.position))
+        speed = math.hypot(*projectile.velocity) or 1.
+        return projectile.impact(point, tuple(v/speed for v in projectile.velocity),
+                                 at=start_time+nearest*(projectile.time-start_time), collision=True)
 
     def _missile_target(self, projectile):
         shooter = self.vehicles[projectile.shooter]
@@ -5497,8 +5674,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             else:
                 forward = 0
         engine = self.engines.get(vehicle.entity_id)
-        if engine is not None and engine.destroyed:
-            # A destroyed engine is immobilized on the ground. In flight,
+        engine_off = bool(getattr(vehicle, '_engine_off', False))
+        if (engine is not None and engine.destroyed) or engine_off:
+            # A destroyed or shut-down engine is immobilized on the ground. In flight,
             # retain Bullet's existing momentum/gravity path without a snap.
             forward = turn = 0
             emergency_drive = False
@@ -5506,7 +5684,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 vehicle.speed = 0.
         # Held track input still drives engine audio during flight.
         drive_mask = flags & 15 if forward or turn else 0
-        vehicle.engine_mode = ((0,0) if not vehicle.alive or engine is not None and engine.destroyed
+        vehicle.engine_mode = ((0,0) if not vehicle.alive or (engine is not None and engine.destroyed) or engine_off
                                else (3,drive_mask) if drive_mask else (1,0))
         track_yaw_delta = yaw_delta = drive_acceleration = 0.
         planar_displacement = planar_velocity = None
@@ -6136,6 +6314,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         vehicle.last_input = now
             driving = []
             for vehicle in self.vehicles.values():
+                if has_aircraft and getattr(vehicle.definition, 'flight_kind', '') == 'helicopter':
+                    self._emit_rotor_state(vehicle, now)
                 if (vehicle.entity_id in flying or vehicle.entity_id == loop_entity
                         or vehicle.entity_id in self.observer_entities):
                     continue
@@ -6350,10 +6530,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         segment_after = {eid: segment_after[eid] for eid in allowed}
                     if share_sweeps and key not in armor_sweeps:
                         armor_sweeps[key] = SweepCache(segment_before,segment_after)
+                    start, start_time = projectile.position, projectile.time
                     impact = advance(projectile,self.world,segment_before,segment_after,
                                      segment_end-segment_start,self.rng,sweep_cache=armor_sweeps.get(key),
                                      missile_target=target,
                                      segment_limit=self.proving_ground.shot_limit if self.proving_ground else None)
+                    if impact is None and guided:
+                        impact = self._airburst(projectile, start, start_time, segment_before, segment_after)
                     if impact:
                         break
                 contacts.extend((event.at,event.shot,0,event) for event in projectile.drain_track_contacts())

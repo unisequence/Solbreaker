@@ -181,12 +181,13 @@ def account_vehicle_delta(previous_revision, game, progress, garage, *,
 def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
     """Separate a bootstrap from complete per-vehicle inventory deltas.
 
-    Prefer deferring just ammunition preferences: the established bootstrap
+    Prefer deferring just ammunition layouts: the established bootstrap
     still creates the entire garage before its observers receive the deltas.
     When large garages with full camouflage unlocks exceed one message,
-    ``defer_extras=True`` keeps every serialized vehicle in the bootstrap
-    (so the client restores its saved hangar tank instead of falling back to
-    the first carousel entry) while deferring unlocks, camos and loadouts.
+    ``defer_extras=True`` keeps every serialized vehicle, its camos and its
+    vehicle settings (including ``SINGLE_CAMO_MODE``) in the bootstrap so the
+    client restores the saved hangar tank and its paint immediately while
+    deferring shells, loadouts and stats tables.
     The final fallback defers all inventory records. A vehicle's shellsLayout
     map (including every installed turret/gun key and its flat list) is
     indivisible. This copies the map layers it changes and never mutates the
@@ -207,7 +208,7 @@ def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
         return baseline, tuple(deltas)
     inventory = dict(source)
     baseline['inventory'] = inventory
-    extra_fields = ('settings', 'shellsLayout', 'eqs', 'prov')
+    extra_fields = ('shells', 'shellsLayout', 'eqs', 'prov')
     for kind, fields in source.items():
         if not isinstance(fields, dict):
             continue
@@ -217,7 +218,7 @@ def account_profile_parts(snapshot, *, ammo_only=True, defer_extras=False):
         for field, records in fields.items():
             if defer_extras and field not in extra_fields:
                 continue
-            if not defer_extras and ammo_only and field not in ('settings', 'shellsLayout'):
+            if not defer_extras and ammo_only and field != 'shellsLayout':
                 continue
             if not isinstance(records, dict) or not records:
                 continue

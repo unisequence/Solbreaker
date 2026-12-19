@@ -274,7 +274,9 @@ def _apply_wwise_patches(
     pack_path: Path,
     wwise_patches: list[dict],
 ) -> None:
-    from .wot_pc.wwise_patcher import _register_events_in_soundbanks_info, clone_event_with_wems
+    from .wot_pc.wwise_patcher import (
+        KA50_PLAYER_ENGINE, _register_events_in_soundbanks_info, clone_event_with_wems, ka50_engine_bank,
+    )
 
     by_bank: dict[str, list[dict]] = {}
     for entry in wwise_patches:
@@ -303,6 +305,8 @@ def _apply_wwise_patches(
                     volume_db=float(entry.get('volume_db', 0.0)),
                 )
                 info_additions.append((bank_name, entry['donor'], entry['event']))
+            if bank_name == 'engine' and any(e['event'] == KA50_PLAYER_ENGINE for e in entries):
+                bank_bytes = ka50_engine_bank(bank_bytes)
             atomic_write(target, dvpl.encode(bank_bytes), replace_symlink=True)
 
     info_rel = 'Data/WwiseSound/SoundbanksInfo.json.dvpl'

@@ -7,13 +7,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from solbreaker.account import command_response
+from solbreaker.account import account_sync_response, command_response
 from solbreaker.arena import Arena
 from solbreaker.base import BaseEndpoint
 from solbreaker.battle import pb_int, spawn_message_parts
 from solbreaker.camouflage import ATTACHMENT_SLOT, _paint_catalog, compatible_paints, unlocked_paints
-from solbreaker.garage import GarageStore
-from solbreaker.profile import account_snapshot
+from solbreaker.garage import GarageStore, SINGLE_CAMO_MODE
+from solbreaker.profile import account_profile_parts, account_snapshot
+from solbreaker import results
 from solbreaker.storage import AccountStore
 
 
@@ -183,3 +184,63 @@ class CamouflageTests(unittest.TestCase):
                     self.assertEqual(slots, [168440] * 3 + [266232, 168440 if enabled else 0, 0])
             finally:
                 store.close()
+
+    def test_large_garage_bootstrap_keeps_camos_and_single_camo_settings(self):
+        paint = (60 << 8) | 0xf8
+        attachment = (12 << 8) | 0xf8
+        vehicles = [
+            dict(
+                id=i,
+                type_cd=100 + i,
+                descriptor=('01' * 17),
+                shells=[10001, 20, 10002, 10, 10003, 5],
+                ammo_settings=4 | (SINGLE_CAMO_MODE if i <= 200 else 0),
+                camouflage_slots=[paint, paint, paint] if i <= 200 else [0, 0, 0],
+                camouflage=paint if i <= 200 else 0,
+                attachment=attachment if i <= 50 else 0,
+                xp=0,
+            )
+            for i in range(1, 791)
+        ]
+        garage = dict(selected_id=1, free_xp=0, researched=[v['type_cd'] for v in vehicles], vehicles=vehicles)
+        with patch('solbreaker.loadouts.native_inventory', return_value=({}, {})):
+            snap = account_snapshot(None, Path('/game'), {'revision': 1, 'credits': 0, 'gold': 0}, garage=garage)
+        snap['unlocks'] = {'fullUnlocks': [(i << 8) | 0xf8 for i in range(1, 1114)], 'vehUnlocks': {}}
+
+        baseline, deltas = account_profile_parts(snap, ammo_only=True, defer_extras=True)
+        inv = baseline['inventory'][1]
+        self.assertIn('serialized', inv)
+        self.assertIn('camos', inv)
+        self.assertIn('settings', inv)
+        self.assertNotIn('shells', inv)
+        self.assertEqual(inv['settings'][1] & SINGLE_CAMO_MODE, SINGLE_CAMO_MODE)
+        self.assertEqual(inv['camos'][1], [paint, paint, paint, attachment, paint, 0])
+        self.assertTrue(deltas)
+        # Full wire encoding must succeed without dropping camos/settings from the first message.
+        wire = account_sync_response(1, snap)
+        self.assertTrue(wire)
+
+    def test_battle_results_include_camouflage_and_attachment(self):
+        paint = (60 << 8) | 0xf8
+        attachment = (12 << 8) | 0xf8
+        accounts = [
+            dict(id=1, nickname='Painted', camouflage=paint, custom_set=attachment),
+            dict(id=2, nickname='Enemy', camouflage=paint + 256),
+        ]
+        arena = Arena(accounts, b'\x01\x01' + bytes(13), SimpleNamespace(height=lambda x, z: 0.), now=1., solo=False)
+        self.addCleanup(arena.close)
+        arena.started = 1.
+        arena.finished_at = 61.
+        arena.winner = 1
+        arena.finish_reason = 'annihilation'
+        report = results.snapshot(arena, 1)
+        own = next(v for v in report['vehicles'] if v['account_id'] == 1)
+        enemy = next(v for v in report['vehicles'] if v['account_id'] == 2)
+        self.assertEqual(own['camouflage'], paint)
+        self.assertEqual(own['custom_set'], attachment)
+        self.assertEqual(enemy['camouflage'], paint + 256)
+        self.assertEqual(enemy['custom_set'], 0)
+        blob = results.protobuf(report)
+        self.assertIn(pb_int(106, paint), blob)
+        self.assertIn(pb_int(116, attachment), blob)
+        self.assertIn(pb_int(106, paint + 256), blob)

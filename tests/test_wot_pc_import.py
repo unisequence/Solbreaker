@@ -15,6 +15,66 @@ from solbreaker import dava_scene, dvpl
 from solbreaker.wot_pc_import import _build_sc2_scg, _bw_to_dava_pos, _bw_to_dava_norm
 
 
+class TankIconTests(unittest.TestCase):
+    @staticmethod
+    def _part(length, height):
+        positions = np.array([(0, 0, 0), (0, length, 0), (0, length, height), (0, 0, height)],
+                             dtype=np.float32)
+        normals = np.tile([0., 0., 1.], (4, 1))
+        return (positions, normals, np.zeros((4, 2)), np.array([[0, 1, 2], [0, 2, 3]]),
+                np.full((2, 2, 4), 255, dtype=np.uint8))
+
+    def test_packed_icons_use_native_frames_and_bound_the_entire_hud_rim(self):
+        from io import BytesIO
+        from PIL import Image
+        from solbreaker.wot_pc.icons import render_tank_icons
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for length, height in ((12, 1), (4, 3), (2, 6)):
+                paths = render_tank_icons(Path(tmp), 'test', [self._part(length, height)],
+                                          pad_big=1.5, pad_small=1.5)
+                for key, path in paths.items():
+                    data = dvpl.read(path)
+                    self.assertEqual(struct.unpack_from('<I', data, 4)[0], len(data) - 8)
+                    img = Image.open(BytesIO(data)).convert('RGBA')
+                    size = (128, 32) if key.startswith('small') else (160, 100)
+                    factor = 2 if key.endswith('2x') else 1
+                    self.assertEqual(img.size, tuple(v * factor for v in size))
+                    x, y, right, bottom = img.getchannel('A').getbbox()
+                    header = data[data.rindex(b'extr') + 8:].decode('ascii').splitlines()
+                    logical = (76 * factor, 24 * factor) if key.startswith('small') else img.size
+                    self.assertEqual(header[2], f'{logical[0]} {logical[1]}')
+                    frame = list(map(int, header[4].split()[:7]))
+                    self.assertEqual(frame[:4], [x, y, right - x, bottom - y])
+                    if key.startswith('small'):
+                        self.assertEqual(data[12:16], b'VP8X')
+                        self.assertEqual(data[30:34], b'ALPH')
+                        self.assertEqual((x, y), (0, 0))
+                        self.assertLessEqual(right - x, img.width * .65)
+                        self.assertLessEqual(bottom - y, img.height * .60)
+                        self.assertEqual(frame[4:6], [0, logical[1] - (bottom - y)])
+                        self.assertLessEqual(right - x, 68 * factor)
+                        if length == 4:
+                            self.assertEqual(bottom - y, 19 * factor)
+                        self.assertEqual(frame[5] + frame[3], 24 * factor)
+                    else:
+                        self.assertTrue(x > 0 and y > 0 and right < img.width and bottom < img.height)
+                        pixels = np.asarray(img)
+                        self.assertLess(pixels[pixels[..., 3] >= 128, :3].max(), 250)
+
+    def test_invisible_rotor_pivots_do_not_change_framing(self):
+        from solbreaker.wot_pc.icons import _rasterize_tank_view
+
+        part = self._part(8, 2)
+        marker = self._part(1, 1)
+        marker[0][:] = (100., -100., 2.)
+        empty = tuple(field[:0] for field in part)
+        for hud in (False, True):
+            def render(parts):
+                return _rasterize_tank_view(parts, 152, 48, 34, 41, silhouette=hud).tobytes()
+            self.assertEqual(render([part]), render([empty, marker, part]))
+
+
 class TestWotPcImporter(unittest.TestCase):
     def _sample_tri(self):
         pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype='<f4')

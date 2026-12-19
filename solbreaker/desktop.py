@@ -2488,7 +2488,12 @@ class Window(QMainWindow):
             return
         from .desktop_packs import PacksDialog
         lab = Path(settings.client).expanduser().resolve()
-        PacksDialog(self, lab).exec()
+        dialog = PacksDialog(self, lab)
+        dialog.exec()
+        if dialog.changed and self.manager.server is not None and self.manager.server.running:
+            self.manager.stop_server()
+            self.manager.notice = tr('Сервер остановлен для подхвата изменений модов.')
+            self.poll()
 
     def clear_wot_cache(self):
         from .wot_pc.required import clear_package_cache, package_cache_size
@@ -2621,6 +2626,8 @@ class Window(QMainWindow):
             return False
         from .desktop_wot_pc import RequiredAssetsDialog
         if RequiredAssetsDialog(self, lab).exec() == QDialog.Accepted:
+            if self.manager.server is not None and self.manager.server.running:
+                self.manager.stop_server()
             self.manager.notice = tr('Дополнительные танки World of Tanks установлены.')
             self.poll()
             return True

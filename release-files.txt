@@ -689,6 +689,7 @@ tests/test_navigation_cache.py
 tests/test_observer.py
 tests/test_owner_input_batch.py
 tests/test_packaging.py
+tests/test_pantsir.py
 tests/test_procedural_internals.py
 tests/test_profile_redirects.py
 tests/test_proving_ground_foliage.py
@@ -696,6 +697,7 @@ tests/test_proving_ground_hangar.py
 tests/test_proving_ground_map.py
 tests/test_proving_ground_rules.py
 tests/test_registration.py
+tests/test_rotors.py
 tests/test_runtime_flags.py
 tests/test_sandbox.py
 tests/test_sense_abilities.py

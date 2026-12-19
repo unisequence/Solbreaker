@@ -6,6 +6,9 @@
 /* Called from sandbox_client.c when TFS1FLHT arrives (9 uint32 words after header). */
 void sb_flight_hud_update(const uint32_t *words);
 
+/* Called from sandbox_client.c when TFS1RADR arrives (6 header words + up to 12 contacts). */
+void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
+
 /* Called from sandbox_client.c to hide HUD while pause/settings/quick menus are open. */
 void sb_flight_hud_set_visible(int visible);
 
@@ -23,5 +26,17 @@ int sb_flight_hud_is_active(void);
 
 /* Returns smoothed helicopter yaw rate in deg/s (positive = turning right). */
 float sb_flight_hud_yaw_rate(void);
+
+/* The pilot and remote observers use the same normalized spool curve. */
+static inline float sb_rotor_step_rpm(float rpm, int stopped, float dt) {
+    rpm += stopped ? -dt * (0.12f + 0.30f * rpm) : dt * 0.32f;
+    return rpm < 0.0f ? 0.0f : (rpm > 1.0f ? 1.0f : rpm);
+}
+
+/* Shared normalized rotor speed for the chassis and the player engine event. */
+float sb_flight_hud_rotor_rpm(void);
+
+/* Returns 1 when helicopter/aircraft engine is shut down via 'I'. */
+int sb_flight_hud_engine_off(void);
 
 #endif

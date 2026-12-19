@@ -2,6 +2,7 @@ import struct
 import unittest
 
 from solbreaker.wot_pc.wwise_patcher import (
+    KA50_PLAYER_ENGINE,
     _CZECH_TRACK_EVENT,
     _LIGHT_TRACK_EVENT,
     _build_hirc,
@@ -10,6 +11,7 @@ from solbreaker.wot_pc.wwise_patcher import (
     build_bnk_chunks,
     clone_event_with_wems,
     fnv1_32,
+    ka50_engine_bank,
     parse_bnk_chunks,
 )
 
@@ -71,6 +73,37 @@ class WwisePatcherTest(unittest.TestCase):
             clone_event_with_wems(patched, 'tanks/pc/treads/lt', 'tanks/pc/treads/wheeled', [fake_wem]),
             patched,
         )
+
+    def test_ka50_spool_only_modulates_player_media_and_is_idempotent(self):
+        donor = 'tanks/pc/engine/ussr_lt'
+        source = _make_minimal_bank(donor)
+        self.assertEqual(ka50_engine_bank(source), source)
+        with_npc = clone_event_with_wems(source, donor, 'tanks/npc/engine/ussr_ka50', [b'npc'])
+        bank = clone_event_with_wems(with_npc, donor, KA50_PLAYER_ENGINE, [b'rotor'])
+        patched = ka50_engine_bank(bank)
+        self.assertEqual(ka50_engine_bank(patched), patched)
+        before, after = (dict(parse_bnk_chunks(raw)) for raw in (bank, patched))
+        old = _parse_hirc(before.pop(b'HIRC'))
+        new = _parse_hirc(after.pop(b'HIRC'))
+        self.assertEqual(before, after)
+        changed = [(a, b) for a, b in zip(old, new, strict=True) if a != b]
+        self.assertEqual(len(changed), 1)
+        (_, _, body), (kind, _, output) = changed[0]
+        self.assertEqual(kind, 2)
+        self.assertEqual(struct.unpack_from('<I', body, 5)[0], fnv1_32(KA50_PLAYER_ENGINE + '_wem_0'))
+        self.assertEqual(output[:len(body)-2], body[:-2])
+        self.assertEqual(struct.unpack_from('<H', output, len(body)-2), (2,))
+        offset = len(body)
+        for prop, end in ((0, -96.), (2, -1500.)):
+            control, typ, mode, parameter, _, _, count = struct.unpack_from('<IBBBIBH', output, offset)
+            self.assertEqual((control, typ, mode, parameter), (fnv1_32('sol_ka50_spool_down'), 0, 2, prop))
+            offset += struct.calcsize('<IBBBIBH')
+            points = [struct.unpack_from('<ffI', output, offset + i*12) for i in range(count)]
+            self.assertEqual(points[0], (0., 0., 4))
+            self.assertEqual(points[-1], (1., end, 4))
+            self.assertTrue(all(a[0] < b[0] and a[1] > b[1] for a, b in zip(points, points[1:])))
+            offset += count * 12
+        self.assertEqual(offset, len(output))
 
     def test_czech_track_event_only_gates_the_two_roughness_loops(self):
         source = dict(parse_bnk_chunks(_make_minimal_bank(_LIGHT_TRACK_EVENT)))

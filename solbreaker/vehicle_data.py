@@ -387,6 +387,8 @@ class VehicleDefinition:
     hydropneumatic_pitch: tuple[float, float] = (0.0, 0.0)
     # Optional flight controller kind ('helicopter', 'prop', 'jet') from <flightSpec> in vehicle XML.
     flight_kind: str = ''
+    # Optional SPAAG / SAM search radar range in meters from <radarRange> in vehicle XML.
+    radar_range: float = 0.0
 
     def __post_init__(self):
         if type(self.tier) is not int or not 1 <= self.tier <= 10:
@@ -1071,7 +1073,8 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         internal_track_forward=internal_fwd,
         internal_track_backward=internal_bwd,
         hydropneumatic_pitch=hydro_pitch,
-        flight_kind=(vehicle.findtext('flightSpec') or '').strip().lower())
+        flight_kind=(vehicle.findtext('flightSpec') or '').strip().lower(),
+        radar_range=float(vehicle.findtext('radarRange') or 0.0))
     for asset in (definition.collision_asset,definition.visual_asset):
         for suffix in ('.sc2.dvpl','.scg.dvpl'):
             if not Path(str(asset)+suffix).is_file():

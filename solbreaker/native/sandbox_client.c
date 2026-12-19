@@ -89,6 +89,7 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define SBX2_HELD_GOD_MODE     (1u << 6)
 #define SBX2_HELD_SALVO        (1u << 7)
 #define SBX2_HELD_FLARE        (1u << 8)
+#define SBX2_HELD_ENGINE_TOGGLE (1u << 9)
 
 #define SBX2_OP_STATE              0u
 #define SBX2_OP_SPAWN_TARGET       1u
@@ -1678,10 +1679,25 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
 #endif
 #ifdef SOLBREAKER_DLL
 extern void sb_flight_hud_update(const uint32_t *words);
+extern void sb_rotor_state(uint32_t entity, uint32_t flags);
+extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
 #endif
+    if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x52544f52u
+            && second == second_end) {
+#ifdef SOLBREAKER_DLL
+        sb_rotor_state(first[2], first[3]);
+#endif
+        return 1;
+    }
     if (first && end == first+11 && first[0] == 0x31534654u && first[1] == 0x54484c46u) {
 #ifdef SOLBREAKER_DLL
         sb_flight_hud_update(first + 2);
+#endif
+        return 1;
+    }
+    if (first && end >= first+8 && end <= first+20 && first[0] == 0x31534654u && first[1] == 0x52444152u) {
+#ifdef SOLBREAKER_DLL
+        sb_radar_hud_update(first + 2, (uint32_t)(end - (first + 2)));
 #endif
         return 1;
     }
@@ -2304,7 +2320,8 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     if (key(0x11) < 0 || key(0x51) < 0) flags |= DESCEND; /* Ctrl or Q */
     uint16_t salvo_held = (key(0x58) < 0) ? SBX2_HELD_SALVO : 0; /* 'X': double-barrel salvo prep */
     uint16_t flare_held = (key(flare_vk_code(delta)) < 0) ? SBX2_HELD_FLARE : 0; /* 'F' or SOLBREAKER_FLARE_KEY */
-    uint16_t extra_held = salvo_held | flare_held;
+    uint16_t engine_held = (key(0x49) < 0) ? SBX2_HELD_ENGINE_TOGGLE : 0; /* 'I': engine on/off toggle */
+    uint16_t extra_held = salvo_held | flare_held | engine_held;
     Vector direction = {0, 0, 0};
     if ((s->toggles & MISSILE_VIEW) && s->shot && now-s->missile_tick < 350) {
         if (!__atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {

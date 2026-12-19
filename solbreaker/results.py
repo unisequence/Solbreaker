@@ -39,6 +39,8 @@ def snapshot(arena, account_id, credits=None):
             killer=v.killer, mileage=int(v.distance),
             capture_points=getattr(v, 'capture_points', 0),
             defense_points=math.floor(getattr(v, 'defense_points', 0.) + 1e-8),
+            camouflage=getattr(v, 'camouflage', 0),
+            custom_set=getattr(v, 'custom_set', 0),
             life_time=max(0,int((v.death_at or arena.finished_at)-arena.started))))
         participant = arena.players.get(v.account_id)
         if (participant is not None and participant.inventory_id is not None
@@ -83,6 +85,10 @@ def _public(v, credits=0, *, participant_id):
         fields[21] = v['capture_points']
     if v.get('defense_points'):
         fields[22] = v['defense_points']
+    if v.get('camouflage'):
+        fields[106] = v['camouflage']
+    if v.get('custom_set'):
+        fields[116] = v['custom_set']
     if 'xp' in v:
         fields.update({3:v['xp'], 124:v['xp']})
         economy = v.get('economy')

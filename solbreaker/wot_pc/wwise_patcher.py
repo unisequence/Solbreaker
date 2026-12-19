@@ -486,6 +486,52 @@ _CZECH_TRACK_EVENT = 'tanks/pc/treads/sol_czech_lt'
 _LIGHT_TRACK_ROUGHNESS_MEDIA = {61091693, 574814248}
 
 
+KA50_PLAYER_ENGINE = 'tanks/pc/engine/ussr_ka50'
+
+
+def ka50_engine_bank(raw: bytes) -> bytes:
+    """Bind the player rotor loop to the DLL's per-object spool-down control."""
+    chunks = parse_bnk_chunks(raw)
+    bank = dict(chunks)
+    if bank.get(b'BKHD', b'')[:4] != struct.pack('<I', 135) or b'HIRC' not in bank:
+        return raw
+    objects = _parse_hirc(bank[b'HIRC'])
+    by_id = {ident: (kind, body) for kind, ident, body in objects}
+    player = fnv1_32(KA50_PLAYER_ENGINE)
+    if by_id.get(player, (None,))[0] != 4:
+        return raw
+
+    # v135: additive Volume (dB) and Pitch (cents). Zero is the unchanged
+    # running sound, including in clients that never send this parameter.
+    def curve(prop, points):
+        header = struct.pack('<IBBBIBH', fnv1_32('sol_ka50_spool_down'), 0, 2, prop,
+                             fnv1_32(f'sol_ka50_fade_{prop}'), 0, len(points))
+        return header + b''.join(struct.pack('<ffI', x, y, 4) for x, y in points)
+
+    curves = (curve(0, [(0., 0.), (.5, -7.), (.85, -18.), (1., -96.)])
+              + curve(2, [(0., 0.), (.5, -450.), (1., -1500.)]))
+    # Only the cloned embedded WEM belongs to us. Leave the donor, NPC
+    # event, silence generators and any unrelated, shared nodes alone.
+    media = fnv1_32(KA50_PLAYER_ENGINE + '_wem_0')
+    reachable = set(_collect_reachable_hirc(by_id, player))
+    changed = False
+    for index, (kind, ident, body) in enumerate(objects):
+        if (kind != 2 or ident not in reachable or len(body) < 15 or body[4] != 0
+                or struct.unpack_from('<I', body, 5)[0] != media):
+            continue
+        if body.endswith(curves):
+            continue
+        # The pinned donor has no per-sound RTPCs. Never replace a live list.
+        if body[-2:] != b'\0\0':
+            return raw
+        objects[index] = (kind, ident, body[:-2] + struct.pack('<H', 2) + curves)
+        changed = True
+    if not changed:
+        return raw
+    hirc = _build_hirc(objects)
+    return build_bnk_chunks([(tag, hirc if tag == b'HIRC' else body) for tag, body in chunks])
+
+
 def _czech_track_bank(raw: bytes) -> bytes:
     """Clone the light track event and fade its roughness loops at a standstill."""
     chunks = parse_bnk_chunks(raw)

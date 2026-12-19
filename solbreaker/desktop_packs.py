@@ -26,6 +26,7 @@ class PacksDialog(QDialog):
     def __init__(self, parent, lab: Path):
         super().__init__(parent)
         self.lab = Path(lab)
+        self.changed = False
         self.setWindowTitle(tr('Паки расширений (.sbpack)'))
         self.setMinimumSize(520, 360)
 
@@ -101,6 +102,7 @@ class PacksDialog(QDialog):
                 detail = tr('Выбранный файл не является паком Solbreaker (.sbpack): внутри нет manifest.json.')
             QMessageBox.critical(self, tr('Не удалось установить пак'), detail)
             return
+        self.changed = True
         self._refresh()
         QMessageBox.information(
             self,
@@ -127,4 +129,5 @@ class PacksDialog(QDialog):
         except (PackError, OSError, ValueError) as exc:
             QMessageBox.critical(self, tr('Не удалось удалить пак'), str(exc))
             return
+        self.changed = True
         self._refresh()

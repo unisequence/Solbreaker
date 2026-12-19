@@ -39,7 +39,7 @@ def finish(options):
     report('Проверяем нативные библиотеки…')
     verify_native()
     if state.exists():
-        manifest = json.loads((state/'manifest.json').read_text())
+        manifest = json.loads((state/'manifest.json').read_text(encoding='utf-8'))
         if (not options['resume'] or (facts is not None and
                 (manifest.get('game'), manifest.get('exe_sha256')) != (facts['game'], facts['exe_sha256']))):
             raise ValueError('Existing state belongs to another game installation')
@@ -53,7 +53,7 @@ def finish(options):
         prepare(game, state, http_port=options['http_port'], login_port=options['login_port'],
                 resource_client=resource_client)
         with account_access(state/'private'):
-            manifest = json.loads((state/'manifest.json').read_text())
+            manifest = json.loads((state/'manifest.json').read_text(encoding='utf-8'))
             document = defaults(manifest)
             document['listen'] = dict(http=f"{host}:{options['http_port']}",
                                      login=f"{host}:{options['login_port']}",
@@ -73,7 +73,7 @@ def finish(options):
                                 windows=options['windows_client'], proton=options['proton'], steam=options['steam'])
         print(json.dumps(result), flush=True)
     installation = state/'installation.json'
-    metadata = json.loads(installation.read_text()) if installation.exists() else {}
+    metadata = json.loads(installation.read_text(encoding='utf-8')) if installation.exists() else {}
     if options['client']:
         metadata['client'] = str(Path(options['client']).absolute())
     atomic_write(installation, (json.dumps(metadata, indent=2)+'\n').encode())
