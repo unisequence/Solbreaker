@@ -661,6 +661,7 @@ ENGLISH = {
     'Num — цифры справа на клавиатуре (включи Num Lock). Если их нет — выбери «Ноутбук».\nРедактор характеристик танков и пресеты — внутри «Боя с ботами» → Настройки боя.': 'Num keys are the number pad on the right (turn Num Lock on). If you do not have one, choose “Laptop”.\nTank stat editor and presets are inside “Bot Battle” → Battle settings.',
     'Проверить скачанную сборку': 'Verify downloaded build',
     'Не удалось удалить пак': 'Failed to remove pack',
+    'Сервер остановлен для подхвата изменений модов.': 'Server stopped to apply mod changes.',
 }
 
 COPY_PROGRESS = re.compile(r'Копируем ресурсы игры — (\d+) из (\d+) МиБ')
