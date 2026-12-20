@@ -3,7 +3,7 @@
 ![Solbreaker](solbreaker/assets/launcher-cover.png)
 
 <!-- release-download:start -->
-[Скачать 0.7.3](https://github.com/unisequence/Solbreaker/releases/tag/v0.7.3)
+[Скачать 0.7.4](https://github.com/unisequence/Solbreaker/releases/tag/v0.7.4)
 <!-- release-download:end -->
 
 [Все релизы](https://github.com/unisequence/Solbreaker/releases) ·
