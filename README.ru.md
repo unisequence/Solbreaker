@@ -74,7 +74,7 @@ Solbreaker ставит рядом со стоковым `wotblitz.exe` прок
 - **Игра вдвоём / по сети** — открой раздел **С друзьями** (LAN, Tailscale/VPN или прямое подключение; подробнее в [docs/SERVER.ru.md](docs/SERVER.ru.md)).
 - **Linux, WSL2 и ручная установка из `.zip`** — инструкция в [docs/INSTALL.ru.md](docs/INSTALL.ru.md).
 - **Обновление** — закрой игру и нажми на кнопку версии внизу бокового меню лаунчера (или **Настройки → Установить из файла…** для офлайн-архива).
-- **Технические доки** — [Физика арены (Rust/Rapier3D)](docs/NATIVE_PHYSICS.ru.md), [Патчи клиента (`d3d11.dll`)](docs/CLIENT_PATCHES.ru.md), [История изменений](CHANGELOG.md).
+- **Технические доки** — [Как устроен Blitz под капотом](docs/BLITZ_ENGINE_NOTES.ru.md), [Физика арены (Rust/Rapier3D)](docs/NATIVE_PHYSICS.ru.md), [Патчи клиента (`d3d11.dll`)](docs/CLIENT_PATCHES.ru.md), [Гайд по моддингу и `.sbpack` для ИИ-агентов](docs/modding/SKILL.md), [История изменений](CHANGELOG.md).
 
 ## Лицензия
 

@@ -74,7 +74,7 @@ Solbreaker places a [`d3d11.dll`](docs/CLIENT_PATCHES.md) proxy next to the stoc
 - **Play with friends / LAN / VPN** — open **Multiplayer** in the sidebar (LAN, Tailscale/VPN, or direct hosting; see [docs/SERVER.md](docs/SERVER.md)).
 - **Linux, WSL2 & portable `.zip` install** — see [docs/INSTALL.md](docs/INSTALL.md).
 - **Updating** — close the game and click the version button at the bottom of the sidebar (or **Settings → Install from file…** for offline `.zip` archives).
-- **Technical docs** — [Arena physics (Rust/Rapier3D)](docs/NATIVE_PHYSICS.md), [Client patches (`d3d11.dll`)](docs/CLIENT_PATCHES.md), [Changelog](CHANGELOG.md).
+- **Technical docs** — [Arena physics (Rust/Rapier3D)](docs/NATIVE_PHYSICS.md), [Client patches (`d3d11.dll`)](docs/CLIENT_PATCHES.md), [Modding & `.sbpack` guide for AI agents](docs/modding/SKILL.md), [Changelog](CHANGELOG.md).
 
 ## License
 

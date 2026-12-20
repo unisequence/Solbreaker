@@ -14,6 +14,7 @@ README.ru.md
 SECURITY.md
 THIRD_PARTY_NOTICES.md
 docs/AGENTS.md
+docs/BLITZ_ENGINE_NOTES.ru.md
 docs/CLIENT_PATCHES.md
 docs/CLIENT_PATCHES.ru.md
 docs/DEVELOPMENT.ru.md
@@ -23,6 +24,12 @@ docs/NATIVE_PHYSICS.ru.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
+docs/modding/ENGINE_AND_FORMATS.md
+docs/modding/EXAMPLES.md
+docs/modding/SBPACK_SPEC.md
+docs/modding/SKILL.md
+docs/modding/SPECIAL_MECHANICS_AND_VALIDATION.md
+docs/modding/VEHICLE_AND_PBR.md
 docs/sense-leakage-abilities.md
 docs/sense-leakage-media.md
 examples/network-public.toml
