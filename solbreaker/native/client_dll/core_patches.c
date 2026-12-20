@@ -19,7 +19,7 @@ static int patch_checked(uint32_t rva, const void *before, const void *after, si
  * -------------------------------------------------------------------------- */
 static int __cdecl sb_curl_setopt_cainfo(void *handle, int option, void *value) {
     typedef int (__cdecl *SetOptFn)(void *, int, ...);
-    SetOptFn setopt = (SetOptFn)(uintptr_t)(0x0235D550u + g_sb_game_delta);
+    SetOptFn setopt = (SetOptFn)(uintptr_t)(0x02398BD0u + g_sb_game_delta);
     int rc = setopt(handle, option, value);
     if (rc == 0) {
         static const char k_ca_bundle[] = "Data/tfs-ca.pem";
@@ -72,12 +72,12 @@ static void *__cdecl sb_get_user_documents_path(void *out_fp) {
     fp[5] = 0x0Fu;
     fp[6] = 0xFFFFFFFFu;
     typedef void (THISCALL *InitFilePathFn)(void *, const char *, uint32_t);
-    ((InitFilePathFn)(uintptr_t)(0x009C15C0u + g_sb_game_delta))(out_fp, utf8, (uint32_t)(n - 1));
+    ((InitFilePathFn)(uintptr_t)(0x009C9AB0u + g_sb_game_delta))(out_fp, utf8, (uint32_t)(n - 1));
     return out_fp;
 }
 
 /* --------------------------------------------------------------------------
- * 3. Marker ray bypass at RayTestBW (VA 0x0770652)
+ * 3. Marker ray bypass at RayTestBW (VA 0x07733b2)
  *    Replaces 7 bytes: 72 30 f3 0f 10 55 e8 (jb 0x770684; movss xmm2,[ebp-18h])
  * -------------------------------------------------------------------------- */
 extern void sb_marker_ray_stub(void);
@@ -88,14 +88,14 @@ __asm__(
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
-    "addl $0x01e11426, %eax\n"
+    "addl $0x01e20836, %eax\n"
     "cmpl %eax, 4(%ebx)\n"
     "popl %eax\n"
     "je 1f\n"
     "popfl\n"
     "jb 2f\n"
     "movss -0x18(%ebp), %xmm2\n"
-    "pushl $0x00770659\n"
+    "pushl $0x007733b9\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -106,7 +106,7 @@ __asm__(
     "1:\n"
     "popfl\n"
     "2:\n"
-    "pushl $0x00770684\n"
+    "pushl $0x007733e4\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -117,7 +117,7 @@ __asm__(
 );
 
 /* --------------------------------------------------------------------------
- * 4. Hold-fire at KeyboardMouseInputBattleController::Update (VA 0x1DF9E70)
+ * 4. Hold-fire at KeyboardMouseInputBattleController::Update (VA 0x1659AD0)
  * -------------------------------------------------------------------------- */
 __attribute__((used))
 static void __cdecl sb_hold_fire_tick(uint8_t *ctrl) {
@@ -132,14 +132,14 @@ static void __cdecl sb_hold_fire_tick(uint8_t *ctrl) {
     typedef uint32_t *(THISCALL *GetClipFn)(void *);
     typedef void (THISCALL *PublishFireFn)(void *);
 
-    void *win = ((GetWindowFn)(uintptr_t)(0x00AB0560u + d))();
+    void *win = ((GetWindowFn)(uintptr_t)(0x00AB4DB0u + d))();
     if (!win || FIELD(win, 0xB0) != 2u || *(const uint8_t *)((uintptr_t)win + 0xA7) == 0) {
         goto inactive;
     }
-    void *eng = ((GetEngineFn)(uintptr_t)(0x00AB01F0u + d))();
+    void *eng = ((GetEngineFn)(uintptr_t)(0x00AB4A40u + d))();
     if (!eng) goto inactive;
     void *ui_mgr = (void *)FIELD(eng, 0x3C);
-    void *ui_in = ui_mgr ? ((GetUiInputFn)(uintptr_t)(0x00B5A6D0u + d))(ui_mgr) : NULL;
+    void *ui_in = ui_mgr ? ((GetUiInputFn)(uintptr_t)(0x00BB69D0u + d))(ui_mgr) : NULL;
     if (!ui_in) goto inactive;
     void *kb_handler = (void *)FIELD(ui_in, 0x90);
     if (!kb_handler || FIELD(kb_handler, 0x08) != 0) {
@@ -147,28 +147,28 @@ static void __cdecl sb_hold_fire_tick(uint8_t *ctrl) {
     }
 
     uint32_t action = 0;
-    uint32_t *binding = ((GetBindingFn)(uintptr_t)(0x01DDDD50u + d))(ctrl + 0x30, &action);
+    uint32_t *binding = ((GetBindingFn)(uintptr_t)(0x01639920u + d))(ctrl + 0x30, &action);
     uint32_t dev = binding[0];
     uint32_t code = binding[1];
     if (dev == 0x100u || dev == 0x200u) {
         if (code >= 0x10u || ctrl[0x38 + code] == 0) return;
     } else if (dev == 0x400u) {
-        void *eng2 = ((GetEngineFn)(uintptr_t)(0x00AB01F0u + d))();
+        void *eng2 = ((GetEngineFn)(uintptr_t)(0x00AB4A40u + d))();
         void *input_dev_mgr = (void *)FIELD(eng2, 0x70);
         typedef void *(THISCALL *GetKbFn)(void *);
         void *kb = ((GetKbFn)FIELD(FIELD(input_dev_mgr, 0), 0x20))(input_dev_mgr);
         if (!kb) return;
         uint8_t state_buf[8] = {0};
-        uint8_t *st = ((GetKeyStateFn)(uintptr_t)(0x00921D50u + d))(kb, state_buf, code);
+        uint8_t *st = ((GetKeyStateFn)(uintptr_t)(0x009244C0u + d))(kb, state_buf, code);
         if (!st || st[0] == 0) return;
     } else {
         return;
     }
 
-    /* Check Avatar gun-ready state (mirrors 0x182c1b9..0x182c23c) */
+    /* Check Avatar gun-ready state (mirrors 0x171cbdd..0x171cc60) */
     void *ctx = (void *)FIELD(ctrl, 0x08);
     if (!ctx) return;
-    void *ent = ((GetEntityFn)(uintptr_t)(0x007334D0u + d))(ctx);
+    void *ent = ((GetEntityFn)(uintptr_t)(0x007355C0u + d))(ctx);
     if (!ent) return;
     typedef void *(THISCALL *GetAvatarFn)(void *);
     void *avatar = ((GetAvatarFn)FIELD(FIELD(ent, 0), 0xA0))(ent);
@@ -178,13 +178,13 @@ static void __cdecl sb_hold_fire_tick(uint8_t *ctrl) {
     if (reload_state != 0) {
         if (reload_state == 2u || reload_state == 5u || reload_state == 8u) return;
         void *gun_cfg = (void *)FIELD(avatar, 0x204);
-        if (!gun_cfg || !((IsPumpFn)(uintptr_t)(0x01BACF50u + d))(gun_cfg)) return;
-        uint32_t *clip = ((GetClipFn)(uintptr_t)(0x01D52DE0u + d))((uint8_t *)avatar + 0x4B4);
+        if (!gun_cfg || !((IsPumpFn)(uintptr_t)(0x009CA300u + d))(gun_cfg)) return;
+        uint32_t *clip = ((GetClipFn)(uintptr_t)(0x016111E0u + d))((uint8_t *)avatar + 0x4B4);
         if (!clip || (int32_t)clip[3] <= 0) return;
     }
     void *publisher = (void *)FIELD(ctrl, 0x6C);
     if (publisher) {
-        ((PublishFireFn)(uintptr_t)(0x01DEE700u + d))(publisher);
+        ((PublishFireFn)(uintptr_t)(0x0164DA50u + d))(publisher);
     }
     return;
 
@@ -210,7 +210,7 @@ __asm__(
     "pushl %ebp\n"
     "movl %esp, %ebp\n"
     "subl $0x18, %esp\n"
-    "pushl $0x01df9e76\n"
+    "pushl $0x01659ad6\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -230,16 +230,16 @@ static void THISCALL sb_replay_rewind(void *screen) {
     void *player = (void *)FIELD(ctrl, 0x1B0);
     if (!player) return;
     typedef void (THISCALL *SeekFn)(void *, float);
-    ((SeekFn)(uintptr_t)(0x013E5EA0u + g_sb_game_delta))(player, -10.0f);
+    ((SeekFn)(uintptr_t)(0x013E8C60u + g_sb_game_delta))(player, -10.0f);
 }
 
 static void THISCALL sb_replay_speed(void *screen, const void *any_arg) {
     if (!screen || !any_arg) return;
     uint32_t d = g_sb_game_delta;
-    uint32_t float_type = FIELD(0x04673C20u + d, 0);
+    uint32_t float_type = FIELD(0x04728718u + d, 0);
     if (FIELD(any_arg, 0) != float_type) return;
     typedef const uint32_t *(THISCALL *GetFloatFn)(const void *);
-    const uint32_t *ptr = ((GetFloatFn)(uintptr_t)(0x0078B6A0u + d))(any_arg);
+    const uint32_t *ptr = ((GetFloatFn)(uintptr_t)(0x0078DFB0u + d))(any_arg);
     if (!ptr) return;
     uint32_t bits = *ptr;
     if (bits < 0x3D800000u /* 1/16 */ || bits > 0x41000000u /* 8.0 */) return;
@@ -252,7 +252,7 @@ static void THISCALL sb_replay_speed(void *screen, const void *any_arg) {
     } else {
         *(uint32_t *)(player + 0x14) = bits;
         typedef void (THISCALL *ApplyScaleFn)(void *);
-        ((ApplyScaleFn)(uintptr_t)(0x0140EC00u + d))(player);
+        ((ApplyScaleFn)(uintptr_t)(0x01413D20u + d))(player);
     }
 }
 
@@ -269,7 +269,7 @@ __asm__(
     "1:\n"
     "movl %eax, 0x30(%ebx)\n"
     "popfl\n"
-    "pushl $0x013e5f65\n"
+    "pushl $0x013e8d25\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -288,55 +288,55 @@ void sb_core_patches_install(void) {
     /* Region picker */
     static const uint8_t picker_b[6] = {0x0f, 0x84, 0x7b, 0x01, 0x00, 0x00};
     static const uint8_t picker_a[6] = {0xe9, 0x7c, 0x01, 0x00, 0x00, 0x90};
-    ok += patch_checked(0x10C9418u, picker_b, picker_a, 6);
+    ok += patch_checked(0x10BC998u, picker_b, picker_a, 6);
 
     /* VehicleUIObjectDamageView timings */
     static const uint8_t t_zero_b[4] = {0xb8, 0x1e, 0x05, 0x3e};
     static const uint8_t t_zero_a[4] = {0x00, 0x00, 0x00, 0x00};
     static const uint8_t t_hold_b[4] = {0x00, 0x00, 0xc0, 0x3f};
     static const uint8_t t_hold_a[4] = {0x00, 0x00, 0x60, 0x40};
-    ok += patch_checked(0x17C564Bu, t_zero_b, t_zero_a, 4);
-    ok += patch_checked(0x17C5689u, t_zero_b, t_zero_a, 4);
-    ok += patch_checked(0x17C56E0u, t_zero_b, t_zero_a, 4);
-    ok += patch_checked(0x17C5854u, t_hold_b, t_hold_a, 4);
-    ok += patch_checked(0x17C5866u, t_hold_b, t_hold_a, 4);
+    ok += patch_checked(0x18B68BBu, t_zero_b, t_zero_a, 4);
+    ok += patch_checked(0x18B68F9u, t_zero_b, t_zero_a, 4);
+    ok += patch_checked(0x18B6950u, t_zero_b, t_zero_a, 4);
+    ok += patch_checked(0x18B6AC4u, t_hold_b, t_hold_a, 4);
+    ok += patch_checked(0x18B6AD6u, t_hold_b, t_hold_a, 4);
 
     /* Battle statistics HUD */
     static const uint8_t stats_b[2] = {0x72, 0x1a};
     static const uint8_t stats_a[2] = {0x90, 0x90};
-    ok += patch_checked(0x19B6652u, stats_b, stats_a, 2);
+    ok += patch_checked(0x19F2202u, stats_b, stats_a, 2);
 
     /* ATGM autoaim */
     static const uint8_t atgm1_b[6] = {0x0f, 0x85, 0xe1, 0x00, 0x00, 0x00};
     static const uint8_t nop6[6]    = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
-    static const uint8_t atgm2_b[6] = {0x0f, 0x84, 0x08, 0x01, 0x00, 0x00};
-    static const uint8_t atgm2_a[6] = {0xe9, 0x09, 0x01, 0x00, 0x00, 0x90};
-    ok += patch_checked(0x19F93ABu, atgm1_b, nop6, 6);
-    ok += patch_checked(0x14473D4u, atgm2_b, atgm2_a, 6);
+    static const uint8_t atgm2_b[6] = {0x0f, 0x84, 0x02, 0x01, 0x00, 0x00};
+    static const uint8_t atgm2_a[6] = {0xe9, 0x03, 0x01, 0x00, 0x00, 0x90};
+    ok += patch_checked(0x1258E5Bu, atgm1_b, nop6, 6);
+    ok += patch_checked(0x133CFEAu, atgm2_b, atgm2_a, 6);
 
     /* Replay timeline */
     static const uint8_t rtl_b[6] = {0x0f, 0x82, 0xfa, 0x00, 0x00, 0x00};
-    ok += patch_checked(0x1A175F1u, rtl_b, nop6, 6);
+    ok += patch_checked(0x1A262C1u, rtl_b, nop6, 6);
 
     /* TLS VERIFYPEER=1 + CAINFO hooks */
     static const uint8_t tls_b[4] = {0x6a, 0x00, 0x6a, 0x40};
     static const uint8_t tls_a[4] = {0x6a, 0x01, 0x6a, 0x40};
-    ok += patch_checked(0x0FB1580u, tls_b, tls_a, 4);
-    ok += patch_checked(0x04F1A3Eu, tls_b, tls_a, 4);
-    ok += sb_hook_call(0x0FB1599u, (const void *)&sb_curl_setopt_cainfo);
-    ok += sb_hook_call(0x04F1A43u, (const void *)&sb_curl_setopt_cainfo);
+    ok += patch_checked(0x0FBA8F0u, tls_b, tls_a, 4);
+    ok += patch_checked(0x04F41BEu, tls_b, tls_a, 4);
+    ok += sb_hook_call(0x0FBA909u, (const void *)&sb_curl_setopt_cainfo);
+    ok += sb_hook_call(0x04F41C3u, (const void *)&sb_curl_setopt_cainfo);
 
     /* Private Windows documents path */
-    ok += sb_hook_jmp(0x05B96C0u, (const void *)&sb_get_user_documents_path, 5);
+    ok += sb_hook_jmp(0x05C1BB0u, (const void *)&sb_get_user_documents_path, 5);
 
     /* Marker ray + Hold-fire */
-    ok += sb_hook_jmp(0x0370652u, (const void *)&sb_marker_ray_stub, 7);
-    ok += sb_hook_jmp(0x19F9E70u, (const void *)&sb_hold_fire_stub, 6);
+    ok += sb_hook_jmp(0x03733B2u, (const void *)&sb_marker_ray_stub, 7);
+    ok += sb_hook_jmp(0x1259AD0u, (const void *)&sb_hold_fire_stub, 6);
 
     /* Replay rewind/speed/seek-reset */
-    ok += sb_patch_u32(0x1A08F3Bu, (uint32_t)(uintptr_t)&sb_replay_rewind);
-    ok += sb_patch_u32(0x1A08E29u, (uint32_t)(uintptr_t)&sb_replay_speed);
-    ok += sb_hook_jmp(0x0FE5F5Fu, (const void *)&sb_replay_seek_reset_stub, 6);
+    ok += sb_patch_u32(0x1A18E7Bu, (uint32_t)(uintptr_t)&sb_replay_rewind);
+    ok += sb_patch_u32(0x1A18D69u, (uint32_t)(uintptr_t)&sb_replay_speed);
+    ok += sb_hook_jmp(0x0FE8D1Fu, (const void *)&sb_replay_seek_reset_stub, 6);
 
     sb_log_kv_int("[core_patches] Applied core runtime patches=", ok);
 }

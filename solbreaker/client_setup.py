@@ -128,3 +128,25 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         activate_no_replace(stage, destination)
     return dict(client=str(destination), runtime=manifest['runtime'],
                 executable_sha256=manifest['client_exe_sha256'])
+
+
+def prepare_replacement(lab, manifest, game, folder, settings):
+    """Use the ordinary installer, without generating a new account or Proton prefix."""
+    from .build_info import BUILD_SHA256, VERSION
+    from .connection import ensure_lab, profile_from_installation
+    from .management_tasks import refresh_client_resources
+
+    profile = profile_from_installation(lab, manifest)
+    if profile['server_id'] != manifest.get('server_id'):
+        raise ValueError('Профиль клиента не соответствует сохранённому подключению.')
+    profile.update(game_version=VERSION, exe_sha256=BUILD_SHA256)
+    connection = folder/'profile.json'
+    atomic_write(connection, json.dumps(profile).encode())
+    windows = manifest['resource_policy'] == 'copy'
+    incoming = folder/'incoming'
+    options = {} if windows else dict(proton=manifest.get('proton') or settings.proton,
+                                      steam=settings.steam)
+    prepare(game, incoming, connection, windows=windows, **options)
+    if not windows or settings.map_lighting != 'original':
+        refresh_client_resources(incoming, ensure_lab(incoming)[1], settings.map_lighting)
+    return incoming

@@ -1,21 +1,12 @@
-/* TFS recon client bridge for the pinned 11.21.0.1235_7376187 ia32 client.
- *
- * Freestanding code linked at TFS_RECON_CODE_VA and appended to the owned RX
- * .mkray section by solbreaker/client_recon.py. All game addresses below are
- * link-time VAs for ImageBase 0x400000; the hook stubs pass the ASLR delta.
- * The state lives in the zero-initialised tail of .data (RW, NX). It is never
- * executed. Marker pointers are identities only. The lamp pointer has explicit
- * native initialization/destruction hooks, both on the owning UI thread.
+/* TFS recon bridge for Blitz 11.22.0.1379_7407169 ia32.
+ * The DLL owns the zero-initialised state. Marker pointers are identities
+ * only. The lamp has explicit native initialization and destruction hooks.
  */
 #ifndef TFS_RECON_CLIENT_H
 #define TFS_RECON_CLIENT_H
 
 #include <stdint.h>
 #include "recon_wire.h"
-
-#define TFS_RECON_CODE_VA      0x04b1c400u  /* .mkray + 0x400 */
-#define TFS_RECON_STATE_VA     0x0471fc80u  /* .data tail, below _RDATA */
-#define TFS_RECON_STATE_LIMIT  0x04720000u
 
 /* Wire contract shared with solbreaker/recon_transport.py. */
 #define TFS_RECON_MAGIC0       0x31534654u
@@ -46,7 +37,7 @@ struct tfs_recon_hidden {
     uint32_t control;
 };
 
-/* Fixed layout: client_recon.py and runtime probes read these offsets. */
+/* Fixed layout for runtime probes. */
 struct tfs_recon_state {
     uint32_t owner_thread;          /* 0x00 first hook thread; others refused */
     uint32_t phase;                 /* 0x04 enum tfs_recon_phase */

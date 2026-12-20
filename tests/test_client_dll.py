@@ -162,7 +162,7 @@ class ClientDllTests(TestCase):
         from unittest import mock
         from solbreaker import client_patch, steam_depot
 
-        stock_bytes = b'STOCK-WOTBLITZ-11.21-EXE'
+        stock_bytes = b'STOCK-WOTBLITZ-11.22-EXE'
         stock_sha = hashlib.sha256(stock_bytes).hexdigest()
 
         with tempfile.TemporaryDirectory() as tmp:

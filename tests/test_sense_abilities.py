@@ -96,6 +96,13 @@ class AbilityLoadoutTests(TestCase):
             bag.think(arena, actor, actor, 1.)
         clock.activate_vehicle.assert_not_called()
         clock.ready, clock.pending, clock.entity = True, None, None
+        from solbreaker.consumables import ConsumableSpec
+        active = ConsumableState(ConsumableSpec('ordinary', 1, 1, 1., 10.))
+        active.activate(1.)
+        actor.consumables = (active, *actor.consumables[1:])
+        for tick in range(60):
+            bag.think(arena, actor, actor, 1. + tick / 60.)
+        clock.activate_vehicle.assert_not_called()
         bag.think(arena, actor, actor, 2.)
         clock.activate_vehicle.assert_called_once_with(actor)
 

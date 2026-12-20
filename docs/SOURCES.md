@@ -2,7 +2,7 @@
 
 ## Game compatibility research
 
-The implementation targets a privately installed, pinned World of Tanks Blitz 11.21 client. Local resource inspection and client-interface research informed resource codecs, entity and message identifiers, UI adapters, vehicle definitions and client patch locations. The source files pin the supported executable hash and validate relevant instruction windows before patching.
+The implementation targets a privately installed, pinned World of Tanks Blitz 11.22 client. Local resource inspection and client-interface research informed resource codecs, entity and message identifiers, UI adapters, vehicle definitions and client patch locations. The source files pin the supported executable hash and validate relevant instruction windows before patching.
 
 The release includes our readers, adapters and an integrity catalog of file names, sizes and hashes. The game executable, textures, maps, sounds and vehicle meshes are obtained separately. Game authorship and applicable terms are recorded in [Blitz and Steam terms](../licenses/BLITZ.md).
 

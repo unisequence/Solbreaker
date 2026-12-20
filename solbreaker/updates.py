@@ -15,7 +15,6 @@ import time
 import tomllib
 from urllib.error import URLError
 from urllib.request import Request, urlopen
-from zipfile import ZipFile
 
 REPOSITORY = 'unisequence/Solbreaker'
 STAGING = '.solbreaker-update'
@@ -26,6 +25,7 @@ PORTABLE = 'runtime/python'
 CHECKOUT_RELEASE = 'runtime/release'
 MAX_DOWNLOAD = 512 << 20
 MAX_UNPACKED = 2 << 30
+MAX_ENTRIES = 65536
 RELEASE_DIRS = {'.github', 'docs', 'examples', 'licenses', 'requirements',
                 'solbreaker', 'tests', 'tools', 'wheels'}
 RELEASE_FILES = {'.gitignore', 'CHANGELOG.md', 'CONTRIBUTING.md', 'LICENSE',
@@ -146,10 +146,11 @@ def check_release(current, kind, *, channel=None):
 def managed_path(name):
     path = PurePosixPath(name)
     if (not path.parts or path.as_posix() != name or path.is_absolute()
-            or any(part == '..' or part[-1] in '. ' or
+            or len(path.parts) > 64 or len(name) > 1024
+            or any(part == '..' or len(part) > 255 or part[-1] in '. ' or
                    re.search(r'[\\:\x00-\x1f<>"|?*]', part) or
-                   re.fullmatch(r'(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])',
-                                part.split('.')[0], re.IGNORECASE) for part in path.parts)):
+                   re.fullmatch(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])',
+                                part.split('.')[0].rstrip(' '), re.IGNORECASE) for part in path.parts)):
         raise ValueError(f'Invalid update path: {name!r}')
     if (name in RELEASE_FILES or name in (CHECKSUMS, 'runtime/manager.json')
             or (len(path.parts) > 1 and path.parts[0] in RELEASE_DIRS)
@@ -194,19 +195,21 @@ def download(release, destination, *, progress=None):
 
 
 def unpack(archive, payload, kind, *, progress=None):
-    with ZipFile(archive) as bundle:
+    from .archives import checked_zip
+    from .platform_io import directory_identity
+
+    payload = payload.absolute()
+    directory_identity(payload.parent)
+    if not 0 < archive.stat().st_size <= MAX_DOWNLOAD:
+        raise ValueError('Invalid update archive size')
+    with checked_zip(archive, max_total=MAX_UNPACKED, max_file=MAX_DOWNLOAD,
+                     max_entries=MAX_ENTRIES, strict_types=True) as (bundle, total):
         members = {}
-        folded = set()
-        total = 0
         for member in bundle.infolist():
             name = member.filename.removeprefix('Solbreaker/')
             if name == member.filename or not stat.S_ISREG(member.external_attr >> 16):
                 raise ValueError('Unexpected ZIP entry in the Solbreaker package')
             managed_path(name)
-            total += member.file_size
-            if total > MAX_UNPACKED or name.casefold() in folded:
-                raise ValueError('Invalid ZIP size or duplicate update path')
-            folded.add(name.casefold())
             members[name] = member
         checksums = members.get(CHECKSUMS)
         if checksums is None or checksums.file_size > 4 << 20:
@@ -243,11 +246,13 @@ def unpack(archive, payload, kind, *, progress=None):
         if progress:
             progress('Распаковываем и проверяем файлы…', completed, total)
         for name, expected in files.items():
-            target = payload/name
+            target = safe_destination(payload, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             with bundle.open(members[name]) as source, target.open('xb') as stream:
                 digest = hashlib.sha256()
                 while chunk := source.read(1 << 20):
+                    if completed + len(chunk) > total:
+                        raise ValueError('Update extraction exceeds declared size')
                     digest.update(chunk)
                     stream.write(chunk)
                     completed += len(chunk)
@@ -418,9 +423,11 @@ def build_native(root, payload, after, *, progress=None):
     environment = dict(os.environ, CARGO_TARGET_DIR=str(payload.parent/'cargo'))
     if progress:
         progress('Собираем серверные библиотеки…')
-    log = root/'runtime/launcher-update.log'
+    log = safe_destination(root, 'runtime/launcher-update.log')
     log.parent.mkdir(exist_ok=True)
-    with log.open('wb') as output:
+    from .connection import atomic_write
+    atomic_write(log, b'')
+    with log.open('ab') as output:
         try:
             subprocess.run([sys.executable, str(payload/'tools/build_native.py')], cwd=payload,
                            env=environment, stdout=output, stderr=subprocess.STDOUT, check=True)
@@ -435,10 +442,43 @@ def safe_destination(root, name):
     return path
 
 
+def _verified_payload(root, stage):
+    """Recheck the staged tree after the launcher exits, before moving files.
+
+    This code also runs as a standalone apply.py, without package imports.
+    """
+    payload = stage/'payload'
+    if (stage != root/STAGING or payload.resolve(strict=True) != payload
+            or os.path.lexists(stage/'previous') or os.path.lexists(stage/'python')):
+        raise ValueError('Unsafe or already applied update stage')
+    pending, actual = [payload], set()
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            if getattr(info, 'st_file_attributes', 0) & 0x400 or stat.S_ISLNK(info.st_mode):
+                raise ValueError('Unexpected link in the update stage')
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError('Unexpected shared or special update file')
+            else:
+                actual.add(path.relative_to(payload).as_posix())
+    if CHECKSUMS not in actual or (payload/CHECKSUMS).stat().st_size > 4 << 20:
+        raise ValueError('Missing or oversized release checksum manifest')
+    files = manifest((payload/CHECKSUMS).read_text(encoding='utf-8'))
+    if actual != set(files) | {CHECKSUMS} | linux_artifacts(payload):
+        raise ValueError('Unexpected files in the staged release')
+    for name, digest in files.items():
+        with (payload/name).open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                raise ValueError(f'Update file changed after extraction: {name}')
+    return files
+
+
 def replace_release(root, stage, *, portable):
     payload = stage/'payload'
     before = manifest((root/CHECKSUMS).read_text(encoding='utf-8'))
-    after = manifest((payload/CHECKSUMS).read_text(encoding='utf-8'))
+    after = _verified_payload(root, stage)
     names = sorted(set(before) | set(after) | {CHECKSUMS})
     names = [name for name in names if name != 'runtime/manager.json' and not name.startswith(PORTABLE+'/')]
     incoming = {name: payload/name for name in names if name in after or name == CHECKSUMS}
@@ -503,6 +543,7 @@ def replace_release(root, stage, *, portable):
 
 
 def install_from_checkout(root, stage):
+    _verified_payload(root, stage)
     destination = safe_destination(root, CHECKOUT_RELEASE)
     if destination.exists():
         raise FileExistsError(f'Release installation already exists: {destination}')
@@ -533,6 +574,7 @@ def apply():
     portable = sys.platform == 'win32'
     if portable:
         payload = stage/'payload'
+        _verified_payload(root, stage)
         subprocess.run([sys.executable, '-B', str(payload/'tools/install_dependencies.py'),
                         '--profile', 'gui', '--check'], cwd=payload, check=True)
     if not portable and (root/'.git').exists():

@@ -1,4 +1,4 @@
-"""Audit 11.21 item localization in stock, generated and optional installed clients."""
+"""Audit item localization in stock, generated and optional installed clients."""
 import argparse
 from collections import defaultdict
 import json
@@ -49,6 +49,13 @@ def sense_references():
     return keys
 
 
+def result_references():
+    reasons = ['timeout', 'technical', 'failure', 'base_Win', 'base_Lose']
+    reasons.extend(f'{kind}_{outcome}' for kind in ('extermination', 'MaxScore', 'BiggerScore')
+                   for outcome in ('Win', 'Lose', 'Tie'))
+    return {'#battle_results:Reason_' + reason for reason in reasons}
+
+
 def missing(document, keys):
     return sorted(key for key in keys if not isinstance(document.get(key), str)
                   or document[key].strip() in ('', key, key.removeprefix('#')))
@@ -57,7 +64,7 @@ def missing(document, keys):
 def audit(game, client=None):
     """Paths point to game roots containing Data/. Only read original resources."""
     refs = item_references(game)
-    keys = set(refs) | sense_references()
+    keys = set(refs) | sense_references() | result_references()
     # A pack may add a new item and its translation only to the client.
     # Such labels do not belong in the simulated stock patch.
     installed_keys = keys.union(item_references(client)) if client else keys
@@ -73,7 +80,9 @@ def audit(game, client=None):
         original = yaml.load(dvpl.read(source), Loader=client_ui._StringsLoader)
         patched = yaml.load(dvpl.decode(client_ui.patched_strings(source, relative)),
                             Loader=client_ui._StringsLoader)
-        row = dict(stock_missing=missing(original, refs), patched_missing=missing(patched, keys))
+        row = dict(stock_missing=missing(original, refs),
+                   stock_results_missing=missing(original, result_references()),
+                   patched_missing=missing(patched, keys))
         if client:
             installed = yaml.load(dvpl.read(Path(client)/'Data'/relative), Loader=client_ui._StringsLoader)
             row['installed_missing'] = missing(installed, installed_keys)

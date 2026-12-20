@@ -20,6 +20,38 @@ def digest(data):
 
 
 class ClientRepairs(unittest.TestCase):
+    def test_zero_rank_results_use_an_existing_icon_without_changing_earned_marks(self):
+        from solbreaker import client_ui
+
+        source = self.root/'GunMarkLobby.yaml.dvpl'
+        large = ('when gunMarkSize == eGunMarkSize.Large -> '
+                 '"~res:/Gfx/UI/BattleResultsScreen/GunMarks/gunMarker_" + str(index), ""')
+        small = '"~res:/Gfx/UI/CommonUIElements/icon_mark_S_" + str(index), '
+        binding = ['string', 'iconPath', 'when gunMarkSize == eGunMarkSize.Small -> ' + small + large]
+        components = {'UIDataLocalBindingsComponent': {'data': [binding]},
+                      'UIIdentifierComponent': {'id': 'gun_mark_icon'}}
+        document = {'Prototypes': [{'name': 'GunMark', 'components': components}]}
+        source.write_bytes(dvpl.encode(yaml.safe_dump(document).encode()))
+        patched = client_ui.patched_resource(source, client_ui.GUN_MARK)
+        binding[2] = 'when gunMarkSize == eGunMarkSize.Small or index == 0 -> ' + small + large
+        self.assertEqual(yaml.safe_load(dvpl.decode(patched)), document)
+        source.write_bytes(patched)
+        self.assertEqual(client_ui.patched_resource(source, client_ui.GUN_MARK), patched)
+
+    def test_branding_patches_v48_and_v49_scene_tables_only(self):
+        from solbreaker.client_branding import scene_patch
+
+        source = self.root/'scene.sc2.dvpl'
+        for version in (48, 49):
+            header = b'SFV2' + struct.pack('<I', version)
+            source.write_bytes(dvpl.encode(header + b'\x03\0abc'))
+            self.assertEqual(dvpl.decode(scene_patch(source, {'abc': 'abcde'})),
+                             header + b'\x05\0abcde')
+        for header in (b'SFV2', b'SFV2' + struct.pack('<I', 50)):
+            source.write_bytes(dvpl.encode(header))
+            with self.assertRaisesRegex(ValueError, 'Unsupported SC2 scene version'):
+                scene_patch(source, {'abc': 'abcde'})
+
     def test_standalone_battle_settings_header_routes_back_to_the_lobby(self):
         from solbreaker import client_battle_settings
 

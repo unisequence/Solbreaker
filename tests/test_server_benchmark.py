@@ -62,7 +62,7 @@ class ServerBenchmarkTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'result.json'
             record = {
-                'schema': 1, 'version': '0.3.0rc2', 'game_build': '11.21.0.1235_7376187',
+                'schema': 1, 'version': '0.3.0rc2', 'game_build': '11.22.0.1379_7407169',
                 'mode': 'owner_udp_loopback_scripted_clients', 'dynamic_backend': 'rapier',
                 'complete': True, 'requested_seconds': 5, 'warmup_seconds': 0, 'input_pattern': 'burst',
                 'host': {'cpu': 'Example CPU', 'os': 'Linux', 'logical_cpus': 8,

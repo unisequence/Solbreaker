@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from solbreaker.staging import temporary_build
+from solbreaker.build_info import STEAM_DEPOT, STEAM_MANIFEST
 
 
 class InterruptedBuildTests(unittest.TestCase):
@@ -33,7 +34,8 @@ with temporary_build(sys.argv[1], sys.argv[2]) as stage:
 
     def test_only_abandoned_build_for_this_destination_is_removed(self):
         for kind, file in (('installation', 'client/wotblitz.exe'),
-                           ('resources', 'wotblitz.exe'), ('update', 'download.zip')):
+                           ('resources', 'wotblitz.exe'), ('update', 'download.zip'),
+                           ('delta', 'download/wotblitz.exe')):
             with self.subTest(kind=kind):
                 old = self.interrupt(kind, file)
                 with temporary_build(self.root/'other', kind):
@@ -47,6 +49,19 @@ with temporary_build(sys.argv[1], sys.argv[2]) as stage:
                     active.rename(self.target)
                 self.assertTrue((self.target/file).is_file())
                 self.target.rename(self.root/kind)
+
+    def test_interrupted_delta_recognizes_downloader_metadata_and_partial_chunks(self):
+        prefix = 'download/.DepotDownloader/'
+        filename = f'{prefix}{STEAM_DEPOT}_{STEAM_MANIFEST}.manifest'
+        old = self.interrupt('delta', filename)
+        (old/(filename+'.sha')).write_bytes(b'checksum')
+        (old/prefix/'depot.config').write_bytes(b'metadata')
+        (old/prefix/'staging').mkdir()
+        (old/prefix/'staging/wotblitz.exe').write_bytes(b'partial')
+        foreign = self.interrupt('delta', prefix+'staging/player.json')
+        with temporary_build(self.target, 'delta'):
+            self.assertFalse(old.exists())
+            self.assertTrue((foreign/prefix/'staging/player.json').exists())
 
     def test_unmarked_moved_and_contaminated_stages_survive(self):
         unknown = self.root/'.solbreaker-client-00000000'

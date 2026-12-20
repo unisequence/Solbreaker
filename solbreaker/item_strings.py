@@ -1,4 +1,4 @@
-"""Missing item labels in the pinned 11.21 English and Russian catalogs."""
+"""Missing item and battle labels in the pinned English and Russian catalogs."""
 
 # Use the XML spelling verbatim. In particular tungstenTip is lower case in
 # both localization keys, and the European rations have non-artefact keys.
@@ -72,11 +72,18 @@ ITEM_STRINGS = {
 }
 
 
+RESULT_STRINGS = {
+    '#battle_results:Reason_BiggerScore_Tie': (
+        'Both teams earned the same number of victory points.',
+        'Обе команды набрали одинаковое количество очков победы.'),
+}
+
+
 def fill_item_strings(document, locale):
     """Repair missing and literal keys, preserving real translations from packs."""
     index = ('en', 'ru').index(locale)
     changed = False
-    for key, translations in ITEM_STRINGS.items():
+    for key, translations in (ITEM_STRINGS | RESULT_STRINGS).items():
         value = document.get(key)
         if not isinstance(value, str) or value.strip() in ('', key, key.removeprefix('#')):
             document[key] = translations[index]

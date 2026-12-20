@@ -49,6 +49,11 @@ class Level:
                 or self.radius is not None and (not math.isfinite(self.radius) or self.radius <= 0.)):
             raise ValueError('Invalid Time Stop level')
 
+    def cooldown_rate(self, spec):
+        # Accelerating the clock that opened the branch would let the same
+        # owner start another 15-second branch immediately at levels 3–5.
+        return 1. if spec == TIME_STOP else self.cooldown_multiplier
+
 
 LEVELS = (Level(50, 1.), Level(65, 1.5), Level(80, 2.),
           Level(100, 3.), Level(125, 4.))
@@ -792,7 +797,7 @@ class TimelineSimulation:
         self.initial_supply_rate = self.supply_rate = self._supply_reload(0.) if snapshot.supply_next_pulse is not None else 1.
         self.supply_next = snapshot.supply_next_pulse or 0.
         for slot in self.consumables.values():
-            slot.ready_at = max(0., slot.ready_at)/level.cooldown_multiplier
+            slot.ready_at = max(0., slot.ready_at)/level.cooldown_rate(slot.spec)
         self.heal_wave = (0, *snapshot.heal_wave) if snapshot.heal_wave is not None else None
         if self.heal_wave is not None:
             self.ledger.reserve_free_action()
@@ -929,7 +934,8 @@ class TimelineSimulation:
             distance + math.dist(origin, self.pose.position) if camera_ray is not None else distance)
         body, point, _ = self.world.shot_path(
             origin, direction, reach,
-            ignore_entity=self.entity, ignore_entities=self.hidden_targets)
+            ignore_entity=self.entity, ignore_entities=self.hidden_targets,
+            movable_armor_states=self.frozen_armor)
         entity = next((i for i, candidate in self.world.bodies.items() if body == candidate), None)
         target = self.tanks.get(entity)
         if self._enemy(target) and target.attached:

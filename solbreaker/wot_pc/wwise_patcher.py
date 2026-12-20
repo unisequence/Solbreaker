@@ -476,9 +476,9 @@ def _register_events_in_soundbanks_info(
         events.append(entry)
         changed = True
     if changed:
-        tmp = info_path.with_suffix(info_path.suffix + '.tmp')
-        tmp.write_bytes(dvpl.encode(json.dumps(doc, separators=(',', ':')).encode('utf-8')))
-        tmp.replace(info_path)
+        from ..connection import atomic_write
+        atomic_write(info_path, dvpl.encode(json.dumps(doc, separators=(',', ':')).encode('utf-8')),
+                     replace_symlink=True)
 
 
 _LIGHT_TRACK_EVENT = 'tanks/pc/treads/lt'

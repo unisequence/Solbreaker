@@ -7,6 +7,7 @@ fields; callers decide who may mutate and when.
 from dataclasses import asdict, replace
 from functools import lru_cache
 import asyncio
+import json
 from pathlib import Path
 import struct
 import time
@@ -52,6 +53,30 @@ def _nations(game):
 @lru_cache(maxsize=16)
 def _shells(game, nation):
     return ET.fromstring(read(_root(game) / nation / 'components/shells.xml.dvpl'))
+
+
+@lru_cache(maxsize=1)
+def _engine_changes():
+    # 11.22 split shared engines into vehicle-specific variants. IDs are local
+    # to the nation and one old ID can have several different successors.
+    path = Path(__file__).with_name('assets') / 'engine-ids-11.22.json'
+    table = json.loads(path.read_text(encoding='utf-8'))
+    changes = {(int(cd), int(old)): new for cd, items in table.items()
+               for old, new in items.items()}
+    unlocks = tuple((item_cd('engine', old, (cd >> 4) & 15),
+                     item_cd('engine', new, (cd >> 4) & 15))
+                    for (cd, old), new in changes.items())
+    return changes, unlocks
+
+
+@lru_cache(maxsize=1)
+def _shell_changes():
+    # A shared 11.21 shell can become a different variant in each gun.
+    # Keys and values include the nation and item kind, including import IDs.
+    path = Path(__file__).with_name('assets') / 'shell-ids-11.22.json'
+    table = json.loads(path.read_text(encoding='utf-8'))
+    return {int(gun): {int(old): new for old, new in pairs.items()}
+            for gun, pairs in table.items()}
 
 
 def _installed_cds(definition):
@@ -307,9 +332,27 @@ class ProgressionService:
     def needs_reconciliation(self, account_id):
         return account_id not in self._reconciled_accounts
 
+    def _upgrade_descriptor(self, descriptor):
+        raw = bytes.fromhex(descriptor)
+        if len(raw) != _DESCRIPTOR.size:
+            raise ValueError('Invalid vehicle descriptor')
+        fields = list(_DESCRIPTOR.unpack(raw))
+        new = _engine_changes()[0].get((fields[0] | fields[1] << 8, fields[3]))
+        gun = item_cd('gun', fields[7], fields[0] >> 4)
+        if new is None:
+            return descriptor, None, gun
+        fields[3] = new
+        updated = _DESCRIPTOR.pack(*fields).hex()
+        _, configuration, _ = descriptor_configuration(self.game, updated)
+        return updated, configuration.engine, gun
+
     def _prepare_steps(self, account_id):
-        inventory = self.store.inventory(account_id, self.game, self.default_definition)
+        self.store.inventory(account_id, self.game, self.default_definition)
+        if self.needs_reconciliation(account_id):
+            self.garage.migrate_catalog(account_id, self._upgrade_descriptor, _engine_changes()[1],
+                                        _shell_changes())
         if not self.garage._initialized(account_id):
+            inventory = self.store.get(account_id).inventory
             definition = self._decode(inventory['descriptor'], inventory['shells'])
             self.garage.ensure(account_id, researched=_installed_cds(definition))
         if self.grant_all and account_id not in self._provisioned_accounts:
@@ -388,6 +431,12 @@ class ProgressionService:
         saved_tag = (vehicle.get('configuration') or {}).get('shell')
         tag_set = set(valid_tags) if valid_tags else {default_tag}
         bad_config = bool(default_tag and saved_tag not in tag_set)
+        if bad_config and isinstance(saved_tag, str):
+            # Preserve a selected HE/premium round when the stock tag split.
+            variants = [tag for tag in tag_set if tag.rpartition('_v')[0] == saved_tag
+                        and tag.rpartition('_v')[2].isdigit()]
+            if len(variants) == 1:
+                default_tag = variants[0]
         bad_layout = False
         for entry in vehicle.get('ammo_layouts') or ():
             if (entry.get('turret_cd'), entry.get('gun_cd')) == key:

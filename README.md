@@ -10,13 +10,15 @@
 [Руководство на русском](README.ru.md) ·
 [Report a bug](https://github.com/unisequence/Solbreaker/issues/new/choose)
 
-Self-hosted WoT Blitz server (build **11.21.0.1235_7376187**): all tanks and 1,113 camouflages unlocked, 7×7 bot battles, training rooms, Tank Football, custom tank stat presets, and **Proving Ground**. Sandbox mode (flight, target spawner, teleport, time stop) is enabled out of the box.
+**0.8.0-alpha.1** targets WoT Blitz **11.22.0.1379_7407169**. The stable 0.7.4 release uses Blitz 11.21. If you already play on 0.7.4, [upgrade your existing installation](docs/INSTALL.md#upgrading-from-blitz-1121) to reuse your game files and keep your profile and mods.
 
-On the release page, expand **Assets** and download **`Solbreaker.exe`**. The green **Code → Download ZIP** button downloads source code, not the launcher.
+Host your own WoT Blitz server with all tanks, 1,078 camouflages and 56 attachments unlocked. Play 7×7 bot battles, training rooms, Tank Football and **Proving Ground**. Custom tank presets and sandbox controls for flight, target spawning, teleportation and time stop are available from the start.
+
+For a fresh 11.22 install, open the **0.8.0-alpha.1** pre-release under [All releases](https://github.com/unisequence/Solbreaker/releases) and download **`Solbreaker.exe`** from **Assets**.
 
 ## Getting started on Windows 10 & 11
 
-You need any Steam account (WoT Blitz is free-to-play) and **25 GB free on one drive**. The launcher downloads the compatible Blitz 11.21 build (~21 GB) directly from Valve servers — your regular Blitz install stays untouched.
+You need any Steam account (WoT Blitz is free-to-play) and **25 GB free on one drive**. The launcher downloads the compatible Blitz 11.22 build (~21 GB) directly from Valve servers — your regular Blitz install stays untouched.
 
 1. Run **`Solbreaker.exe`**, pick a folder on a drive with ~25 GB free, and click **Install Solbreaker**.
    *(If Windows shows a blue SmartScreen prompt, that is standard for open-source executables without a paid Microsoft signature. Click **More info → Run anyway**.)*
@@ -54,7 +56,7 @@ If you already verified the build and clicked **Use this build**, then closed se
 <details>
 <summary>Do I need the extra 22 GB World of Tanks pack, and where do mods go?</summary>
 
-All Blitz 11.21 tanks, built-in modes, and camouflages work immediately — the extra **22 GB World of Tanks** pack is not required to play. If you want the 6 WoT PC branches (or want to join a server/replay that enables them), install them later via **WoT vehicles (optional)…** on the home screen.
+All Blitz 11.22 tanks, built-in modes, and camouflages work immediately — the extra **22 GB World of Tanks** pack is not required to play. If you want the 6 WoT PC branches (or want to join a server/replay that enables them), install them later via **WoT vehicles (optional)…** on the home screen.
 
 Extra community packs (`.sbpack` skins, audio, or custom vehicles) can be installed and removed with automatic rollback under **Mods → Install .sbpack…**.
 

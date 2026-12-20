@@ -51,8 +51,8 @@ def snapshot(arena, account_id, credits=None):
         arena_type=getattr(arena, 'client_map_id', arena.map_id), bonus_type=2,
         created=int(arena.created_at), duration=max(0, int(arena.finished_at-arena.started)),
         winner=viewer_winner(arena, player, arena.winner), reason=arena.finish_reason, credits=credits, vehicles=vehicles)
-    if getattr(arena, 'battle_mode', None) == SENSE_MODE:
-        report['battle_mode'] = SENSE_MODE
+    if getattr(arena, 'battle_mode', None) in BATTLE_CLIENT_MODES:
+        report['battle_mode'] = arena.battle_mode
     if player.inventory_id is not None and account_id not in getattr(arena, 'training_swappers', ()):
         own = next(v for v in vehicles if v['entity_id']==player.vehicle_id)
         report.update(inventory_id=player.inventory_id, vehicle_xp=own['xp'], free_xp=own['free_xp'])
@@ -111,15 +111,17 @@ def _winner(report, own):
 def protobuf(report):
     own = next(v for v in report['vehicles'] if v['entity_id']==report['vehicle_id'])
     participants = participant_ids((v['entity_id'],v['account_id']) for v in report['vehicles'])
-    # Pinned FinishReason reflection registration at0x706868/0x70687b.
+    # Pinned FinishReason reflection registration at 0x707998/0x7079ab.
     reason = FINISH_REASONS.get(report['reason'],1)
     data = b''.join(pb_int(k,v) for k,v in {1:report['arena_type'],
         2:report['created'], 3:_winner(report, own), 4:reason,
         5:report['duration'], 6:report['bonus_type']}.items())
     sense = report.get('battle_mode') == SENSE_MODE
-    if sense:
-        # BattleResultsClient.gameModeID (field 9) drives the native results view model.
-        data += pb_int(9, BATTLE_CLIENT_MODES[SENSE_MODE])
+    # Without BattleResultsClient.gameModeID, the native results view falls
+    # back to the map's gameplay (e.g. Supremacy instead of Big Boss).
+    mode = BATTLE_CLIENT_MODES.get(report.get('battle_mode'))
+    if mode is not None:
+        data += pb_int(9, mode)
     # Fields from the pinned BattleResultsClient.proto / BattleResultsFinalXp.
     final_xp = b''
     if 'vehicle_xp' in report:
@@ -175,7 +177,7 @@ def account_notification(report, created):
         isWinner=outcome,credits=report['credits'],xp=report.get('vehicle_xp',0))
     message = dict(active=True,importance=1,type=2,id=report['unique_id'],
                    created_at=int(created),data=short)
-    # Account method 37, generated ChatCommand reader at 0x177c050.
+    # Account method 37, generated ChatCommand reader at 0x16a45c0.
     # Opcode 21 is a pushed system message; both packed strings are mandatory.
     body = (struct.pack('<QBBddIQ',0,21,0,created,created,0,0)
             + packed_blob(b'') + b'\0' + packed_blob(pickle_document(message)) + b'\0')

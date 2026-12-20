@@ -1,12 +1,14 @@
-"""Unit tests for WoT PC -> Blitz 11.21 SC2/SCG importer."""
+"""Unit tests for WoT PC -> Blitz SC2/SCG importer."""
 from contextlib import nullcontext
 import os
 from pathlib import Path
+import shutil
 import struct
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import numpy as np
@@ -287,6 +289,51 @@ class TestSteamPackages(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'scripts'):
                 depot.download_packages(temporary, downloader='DepotDownloader',
                                         run_command=lambda _: 0)
+
+
+class ImportUpgradeTests(unittest.TestCase):
+    def test_all_import_catalogs_register_against_1122_without_id_collisions(self):
+        from solbreaker.client_upgrade import _restore_imports
+        from solbreaker.wot_pc import pipeline, required
+        from solbreaker.wot_pc.branches.czech_lt import SQUALL
+
+        source = Path(__file__).resolve().parents[1]/'runtime/sense/pilot/client'
+        if not source.is_dir():
+            self.skipTest('pilot client not present')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        specs = [v for branch, _ in required.branches().values() for v in branch.values()] + [SQUALL]
+        vehicles = Path('Data/XML/item_defs/vehicles')
+        for nation in {v.nation for v in specs}:
+            src = source/vehicles/nation
+            dest = root/'client'/vehicles/nation
+            (dest/'components').mkdir(parents=True)
+            shutil.copyfile(src/'list.xml.dvpl', dest/'list.xml.dvpl')
+            for name in ('guns', 'shells', 'chassis', 'turrets', 'engines'):
+                rel = Path('components')/f'{name}.xml.dvpl'
+                shutil.copyfile(src/rel, dest/rel)
+        # Catalog-only test. No PC archives, rendered models or localization files needed.
+        self.enterContext(patch.object(required, '_missing_vehicles', return_value=set()))
+        for name in ('ensure_string_localization', 'ensure_unlock_vehicle', 'register_tech_tree_entries'):
+            self.enterContext(patch.object(pipeline, name))
+        self.assertEqual(_restore_imports(root/'old', root), 28)
+        for nation in {v.nation for v in specs}:
+            dest = root/'client'/vehicles/nation
+            guns = ET.fromstring(dvpl.read(dest/'components/guns.xml.dvpl'))
+            shells = ET.fromstring(dvpl.read(dest/'components/shells.xml.dvpl'))
+            listing = ET.fromstring(dvpl.read(dest/'list.xml.dvpl'))
+            for spec in (v for v in specs if v.nation == nation):
+                self.assertEqual(listing.findtext(spec.tag+'/id'), str(spec.vehicle_id))
+                for gun in (spec, spec.stock, getattr(spec, 'alt_gun', None)):
+                    if not gun or not gun.custom_shells:
+                        continue
+                    shots = guns.findall('shared/'+gun.gun_tag+'/shots/*')
+                    self.assertEqual([s.tag for s in shots], [s.tag for s in gun.custom_shells])
+                    for shot, expected in zip(shots, gun.custom_shells, strict=True):
+                        self.assertIsNone(shot.find('piercingPower'))
+                        shell = shells.find(shot.tag)
+                        self.assertEqual(shell.findtext('id'), str(expected.shell_id))
+                        self.assertEqual(shell.findtext('damage/armor'), str(expected.damage))
+                        self.assertEqual(int(shell.findtext('piercingPower').split()[0]), expected.pen100)
 
 
 class RequiredWotPcAssetsTests(unittest.TestCase):

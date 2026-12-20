@@ -17,7 +17,7 @@ from .resource_source import inspect_game
 DOWNLOAD_COMMAND = f'download_depot {STEAM_APP} {STEAM_DEPOT} {STEAM_MANIFEST}'
 DEPOT_FOLDER = f'Solbreaker-depot-{STEAM_MANIFEST}'
 SERVER_DEPOT_FOLDER = f'Solbreaker-server-depot-{STEAM_MANIFEST}'
-CATALOG = Path(__file__).with_name('assets')/'build-11.21.0.1235_7376187-files.json.gz'
+CATALOG = Path(__file__).with_name('assets')/'build-11.22.0.1379_7407169-files.json.gz'
 
 _SERVER_EXCLUDED_PREFIXES = (
     'Data/WwiseSound/',
@@ -107,7 +107,7 @@ def verify_depot(game, *, progress=None, cancelled=lambda: False, catalog=CATALO
 
 
 def single_exe_command(downloader, target_dir: Path, filelist_path: Path) -> list[str]:
-    """Build DepotDownloader args to fetch only stock 11.21 wotblitz.exe (~74 MB) via QR."""
+    """Build DepotDownloader args to fetch only stock 11.22 wotblitz.exe (~74 MB) via QR."""
     return [
         str(downloader),
         '-app', str(STEAM_APP),
@@ -120,7 +120,7 @@ def single_exe_command(downloader, target_dir: Path, filelist_path: Path) -> lis
 
 
 def restore_stock_exe_from_depot(lab: Path, manifest: dict, *, downloader=None, run_command=None) -> dict:
-    """Download only stock 11.21 wotblitz.exe (~74 MB) via DepotDownloader QR and verify SHA-256."""
+    """Download only stock 11.22 wotblitz.exe (~74 MB) via DepotDownloader QR and verify SHA-256."""
     from . import client_patch
 
     lab = Path(lab)
@@ -128,7 +128,7 @@ def restore_stock_exe_from_depot(lab: Path, manifest: dict, *, downloader=None, 
     exe_tool = downloader or bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
     if not exe_tool:
         raise ValueError(
-            'DepotDownloader не найден. Установи его или пересоздай клиент полностью из депо 11.21.'
+            'DepotDownloader не найден. Установи его или пересоздай клиент полностью из депо 11.22.'
         )
     runner = run_command or (lambda cmd: subprocess.run(cmd, check=False).returncode)
     with tempfile.TemporaryDirectory(prefix='solbreaker-stock-exe-', dir=lab) as tmp:
@@ -150,7 +150,7 @@ def restore_stock_exe_from_depot(lab: Path, manifest: dict, *, downloader=None, 
         raw = downloaded.read_bytes()
         if hashlib.sha256(raw).hexdigest() != client_patch.BUILD_SHA256:
             raise ValueError(
-                'Скачанный wotblitz.exe не совпал с эталонным SHA-256 сборки 11.21. '
+                'Скачанный wotblitz.exe не совпал с эталонным SHA-256 сборки 11.22. '
                 'Пересоздай клиент полностью.'
             )
         client_patch._write_client(target, raw)
@@ -177,7 +177,7 @@ def server_depot_files(catalog=CATALOG):
 
 
 def qr_depot_command(downloader, target_dir: Path, *, filelist_path: Path | None = None) -> list[str]:
-    """Build DepotDownloader args to download the pinned 11.21 depot via terminal QR."""
+    """Build DepotDownloader args to download the pinned 11.22 depot via terminal QR."""
     cmd = [
         str(downloader),
         '-app', str(STEAM_APP),
@@ -199,7 +199,7 @@ def download_depot_qr(
     run_command=None,
     catalog=CATALOG,
 ) -> dict:
-    """Download pinned 11.21 depot files via DepotDownloader -qr (optionally server-only -filelist)."""
+    """Download pinned 11.22 depot files via DepotDownloader -qr (optionally server-only -filelist)."""
     exe_tool = downloader or bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
     if not exe_tool:
         raise ValueError(
@@ -236,3 +236,191 @@ def download_depot_qr(
         files=len(selected),
         bytes=sum(size for _, size, _ in selected),
     )
+
+
+# Only names and digests of files that disappeared or moved are needed from
+# the old catalog. The current catalog remains the sole authority on 11.22.
+PREVIOUS_MANIFEST = 7369903689024228557
+PREVIOUS_SHA256 = '5030ee4b9f6ec7db1c06efa2b92f9dd7243574be5d8d9578c118119318bc9608'
+PREVIOUS_VERSION = '11.21.0.1235_7376187 release/11.21.0 WOTB_Win7'
+UPGRADE_INDEX = CATALOG.with_name('upgrade-11.21-to-11.22.json')
+
+
+def delta_command(downloader, target, filelist):
+    """DepotDownloader verifies existing chunks, including a seed without metadata."""
+    return [*qr_depot_command(downloader, target, filelist_path=filelist),
+            '-validate', '-loginid', str(os.getpid())]
+
+
+def _regular_tree(root, *, directories=None, check_special=None):
+    """Inventory real files only. In particular, never share a Steam symlink."""
+    result = {}
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                if check_special:
+                    check_special(path)
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                if ((check_special or path.name != '.DepotDownloader')
+                        and (directories is None or path.relative_to(root).as_posix() in directories)):
+                    pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                result[path.relative_to(root).as_posix()] = info.st_size
+            elif check_special:
+                check_special(path)
+    return result
+
+
+def _seed_delta(folder, sources, files, upgrade, *, progress, cancelled):
+    """Keep hard links outside the downloader's writable tree, even on failure."""
+    from .resource_copy import sha256
+
+    built, writable = folder/'resources', folder/'download'
+    built.mkdir()
+    writable.mkdir()
+    reuse = upgrade['reuse']
+    # A user-selected game can contain unrelated folders. Scan only paths
+    # necessary for a verified current file or a known rename.
+    directories = set()
+    for name in {name for name, _, _ in files} | set(reuse.values()):
+        parent = name.rpartition('/')[0]
+        while parent and parent not in directories:
+            directories.add(parent)
+            parent = parent.rpartition('/')[0]
+    inputs = [(root, shared, _regular_tree(root, directories=directories)) for root, shared in sources]
+    missing = []
+    reused = changed_bytes = reused_bytes = 0
+    for index, (name, size, digest) in enumerate(files):
+        if cancelled():
+            raise InterruptedError('Обновление остановлено.')
+        if index % 128 == 0:
+            progress('Сверяем файлы 11.21 и 11.22…', index, len(files))
+        # Prefer an exact match, including renamed files, over a local overlay.
+        candidates = [name]
+        if name in reuse:
+            candidates.append(reuse[name])
+        matched = False
+        seed = None
+        for relative in candidates:
+            for root, shared, inventory in inputs:
+                actual = inventory.get(relative)
+                if actual is None:
+                    continue
+                path = root/relative
+                if relative == name and actual and actual <= max(size * 2, 1 << 20):
+                    seed = path
+                if actual != size or sha256(path) != digest:
+                    continue
+                dest = built/name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if shared:
+                    try:
+                        os.link(path, dest, follow_symlinks=False)
+                    except OSError:
+                        shutil.copyfile(path, dest)
+                else:
+                    shutil.copyfile(path, dest)
+                reused += 1
+                reused_bytes += size
+                matched = True
+                break
+            if matched:
+                break
+        if not matched:
+            missing.append(name)
+            changed_bytes += size
+            if seed is not None:
+                # Validation can resize or overwrite this file. It must not be a
+                # hard link to either the old installation or the user's Steam.
+                (writable/name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(seed, writable/name)
+                # With no .DepotDownloader metadata validation compares at
+                # the new offsets. Five map chunks moved in this release.
+                for old_name, start, offset, length in upgrade['relocated'].get(name, ()):
+                    if old_name != name or offset + length > size:
+                        raise ValueError('Некорректная таблица переноса блоков.')
+                    with seed.open('rb') as previous:
+                        previous.seek(start)
+                        block = previous.read(length)
+                    if len(block) == length:
+                        with (writable/name).open('r+b') as output:
+                            output.seek(offset)
+                            output.write(block)
+    if not reused:
+        raise ValueError('Не найдены пригодные файлы 11.21. Используй обычную установку.')
+    return missing, dict(reused=reused, reused_bytes=reused_bytes,
+                         requested=len(missing), requested_bytes=changed_bytes)
+
+
+def build_delta(folder, sources, fetch, *, progress, cancelled):
+    """Build and verify a stock tree from read-only sources plus a private delta.
+
+    Each source is (root, may_hardlink). Only managed local files may be
+    shared. fetch gets an isolated working directory and an exact file list.
+    """
+    from .platform_io import directory_identity
+    from .resource_copy import activate_no_replace
+
+    files = json.loads(gzip.decompress(CATALOG.read_bytes()))
+    upgrade = json.loads(UPGRADE_INDEX.read_text(encoding='utf-8'))
+    missing, stats = _seed_delta(folder, sources, files, upgrade,
+                                 progress=progress, cancelled=cancelled)
+    built, writable = folder/'resources', folder/'download'
+    if missing:
+        filelist = folder/'delta.txt'
+        filelist.write_text('\n'.join(missing)+'\n', encoding='utf-8')
+        identity = directory_identity(writable)
+        if cancelled():
+            raise InterruptedError('Обновление остановлено.')
+        fetch(writable, filelist)
+        if not identity or directory_identity(writable) != identity:
+            raise ValueError('Папка загрузки была заменена.')
+        # Reject redirected output before opening anything returned by the tool.
+        resource_tree_facts(writable)
+        if set(_regular_tree(writable)) != set(missing):
+            raise ValueError('Загруженные файлы не совпадают со списком обновления.')
+        for name in missing:
+            if cancelled():
+                raise InterruptedError('Обновление остановлено.')
+            if (writable/name).stat().st_nlink != 1:
+                raise ValueError('Файл загрузки является общей ссылкой.')
+            (built/name).parent.mkdir(parents=True, exist_ok=True)
+            activate_no_replace(writable/name, built/name)
+    last = -1
+
+    def report(done, total):
+        nonlocal last
+        value = done * 1000 // max(1, total)
+        if value != last:
+            progress('Проверяем целостность сборки 11.22…', done, total)
+            last = value
+
+    facts = verify_depot(built, progress=report, cancelled=cancelled, catalog=CATALOG)
+    return dict(facts, **stats)
+
+
+def local_delta(game, target, filelist, *, progress, cancelled):
+    """Copy verified local files, leaving the old chunk seeds for any missing ones."""
+    from .resource_copy import sha256
+
+    source = Path(inspect_game(game)['game'])
+    names = filelist.read_text(encoding='utf-8').splitlines()
+    catalog = {name: (size, digest) for name, size, digest in json.loads(gzip.decompress(CATALOG.read_bytes()))}
+    missing = []
+    for index, name in enumerate(names):
+        if cancelled():
+            raise InterruptedError('Обновление остановлено.')
+        size, digest = catalog[name]
+        incoming = source/name
+        if (not incoming.is_file() or incoming.resolve() != incoming
+                or incoming.stat().st_size != size or sha256(incoming) != digest):
+            missing.append(name)
+        else:
+            (target/name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(incoming, target/name)
+        if index % 20 == 0:
+            progress('Копируем изменения из локальной сборки…', index, len(names))
+    return missing

@@ -48,7 +48,7 @@ class _LocatedArchive(Archive):
 
 def _read(raw):
     reader=_LocatedArchive(raw)
-    if reader.take(4)!=b'SFV2' or reader.number('I') not in (35,41,43,47,48):
+    if reader.take(4)!=b'SFV2' or reader.number('I') not in (35,41,43,47,48,49):
         raise ValueError('Unsupported quality repair scene')
     reader.number('I')  # Root node count; no hierarchy is added or removed.
     reader.load()

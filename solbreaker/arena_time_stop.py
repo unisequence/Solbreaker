@@ -23,6 +23,13 @@ TIMED_SENSE_FX = frozenset(spec.compact_id for spec in
                             uprising.BERSERK, uprising.PLAY_DEAD))
 
 
+def equipment_blocks_time_stop(arena, owner, now):
+    loadouts = getattr(arena, 'sense_abilities', None)
+    assigned = loadouts.specs(owner) if loadouts else ()
+    return any(slot and slot.active_until > now and slot.spec not in assigned
+               and slot.spec.ident not in ABILITY_RECIPES for slot in owner.consumables)
+
+
 @dataclass(frozen=True)
 class PendingActivation:
     account: int
@@ -163,7 +170,6 @@ class BattleTimeStop:
             return self._reject(account, 'owner_on_fire')
         equipment = getattr(arena, 'sense_equipment', None)
         loadouts = getattr(arena, 'sense_abilities', None)
-        assigned = loadouts.specs(owner) if loadouts else ()
         clock = None
         if loadouts:
             from .sense_leakage.abilities import TIME_STOP
@@ -171,9 +177,7 @@ class BattleTimeStop:
             clock = next((s for s in owner.consumables[3:] if s and s.spec == TIME_STOP), None)
             if clock is None or clock.state_at(arena.simulation_time).state != READY:
                 return self._reject(account, 'ability_unavailable')
-        if any(slot and slot.active_until > arena.simulation_time and slot.spec not in assigned
-               and slot.spec.ident not in ABILITY_RECIPES
-               for slot in owner.consumables):
+        if equipment_blocks_time_stop(arena, owner, arena.simulation_time):
             return self._reject(account, 'active_equipment')
         if not self.ready:
             if self.pending is None:

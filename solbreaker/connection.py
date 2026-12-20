@@ -240,7 +240,12 @@ def configure_lan(lab, address, subnet):
 
 def connection_profile(lab):
     """Public management-HTTP/export v1 contract, never a manifest dump."""
-    lab,manifest=ensure_lab(lab);network=load_network(lab,manifest)
+    return profile_from_installation(*ensure_lab(lab))
+
+
+def profile_from_installation(lab, manifest):
+    """Read only the public connection data, including on an offline upgrade."""
+    network=load_network(lab,manifest)
     raw,ident=public_key(lab)
     from .server_identity import server_name
     profile=dict(version=network.version,game_version=manifest['version'],exe_sha256=manifest['exe_sha256'],

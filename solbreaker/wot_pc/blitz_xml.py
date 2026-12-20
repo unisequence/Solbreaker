@@ -1,4 +1,4 @@
-"""Blitz 11.21 vehicle XML, component catalog, and TechTree YAML writers."""
+"""Blitz vehicle XML, component catalog, and TechTree YAML writers."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -33,6 +33,7 @@ def register_shell(
     template_shell: str,
     *,
     damage_armor: int,
+    piercing_power: tuple[int, int] | None = None,
     caliber_mm: int | None = None,
     damage_devices: int | None = None,
 ) -> None:
@@ -65,6 +66,11 @@ def register_shell(
     if arm is None:
         arm = ET.SubElement(dmg, 'armor')
     arm.text = str(damage_armor)
+    if piercing_power is not None:
+        penetration = cloned.find('piercingPower')
+        if penetration is None:
+            penetration = ET.SubElement(cloned, 'piercingPower')
+        penetration.text = f'{piercing_power[0]} {piercing_power[1]}'
     if damage_devices is not None:
         dev = dmg.find('devices')
         if dev is None:
@@ -91,7 +97,7 @@ def register_component(
     clip: tuple[int, int] | None = None,
     burst: tuple[int, int] | None = None,
     pump_reloads: tuple[float, ...] | None = None,
-    custom_shots: list[tuple[str, int, int]] | None = None,
+    custom_shots: list[str] | None = None,
 ) -> None:
     """Register a unique component ID (and optional <shared> entry) in <nation>/components/<kind>.xml.dvpl."""
     import copy
@@ -153,18 +159,12 @@ def register_component(
             ET.SubElement(b, 'rate').text = str(burst[1])
         if custom_shots:
             shots_el = cloned.find('shots')
-            orig_shots = list(shots_el) if shots_el is not None else []
             if shots_el is not None:
                 cloned.remove(shots_el)
             new_shots = ET.SubElement(cloned, 'shots')
-            for idx, (sh_tag, pen100, pen500) in enumerate(custom_shots):
-                base_sh = copy.deepcopy(orig_shots[min(idx, len(orig_shots) - 1)]) if orig_shots else ET.Element(sh_tag)
-                base_sh.tag = sh_tag
-                pp = base_sh.find('piercingPower')
-                if pp is None:
-                    pp = ET.SubElement(base_sh, 'piercingPower')
-                pp.text = f'{pen100} {pen500}'
-                new_shots.append(base_sh)
+            # 11.22 resolves ballistics in shells.xml, guns only reference tags.
+            for sh_tag in custom_shots:
+                ET.SubElement(new_shots, sh_tag)
         shared_el.append(cloned)
 
     atomic_write(path, dvpl.encode(ET.tostring(root, encoding='utf-8')), replace_symlink=True)
@@ -332,9 +332,9 @@ def build_vehicle_xml(
     radio: str = 'SCR_528',
     emblem_default: str = 'french_rose',
 ) -> ET.Element:
-    """Build a complete, donor-free Blitz 11.21 <vehicle>.xml tree from scratch.
+    """Build a complete, donor-free Blitz <vehicle>.xml tree from scratch.
 
-    Matches the verified Blitz 11.21 schema (all required root/hull/chassis/turret/gun/engine tags)
+    Matches the verified Blitz schema (all required root/hull/chassis/turret/gun/engine tags)
     and auto-matches each gun's <shots> against <nation>/components/guns.xml <shared>.
     """
     import copy

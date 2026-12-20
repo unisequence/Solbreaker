@@ -1,4 +1,4 @@
-"""CLI and compatibility facade for the modular WoT PC -> Blitz 11.21 importer."""
+"""CLI and compatibility facade for the modular WoT PC -> Blitz importer."""
 from __future__ import annotations
 
 import argparse
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
 
     installers = {key: installer for key, (_, installer) in branches().items()}
     parser = argparse.ArgumentParser(
-        description='Import World of Tanks vehicles into a separate Blitz 11.21 lab client.',
+        description='Import World of Tanks vehicles into a separate Blitz 11.22 lab client.',
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--packages', type=Path, help='Existing World of Tanks res/packages directory')

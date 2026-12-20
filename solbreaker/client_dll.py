@@ -285,7 +285,7 @@ def ensure_installed(lab: Path) -> bool:
 
 
 def unpatch_to_stock(data: bytes, *, table_path: Path | None = None) -> bytes | None:
-    """Revert a legacy Solbreaker-patched wotblitz.exe back to stock 11.21 in-place.
+    """Try the legacy reverse-diff table and accept only the pinned executable.
 
     Uses the compact reverse-diff table (stock_unpatch.bin) and verifies the
     resulting SHA-256 against BUILD_SHA256. Returns None if the input cannot be
@@ -316,7 +316,7 @@ def unpatch_to_stock(data: bytes, *, table_path: Path | None = None) -> bytes | 
 
 
 class StockExecutableRestoreError(ValueError):
-    """Raised when wotblitz.exe cannot be restored to stock 11.21 locally."""
+    """Raised when wotblitz.exe cannot be restored to stock 11.22 locally."""
 
 
 def restore_stock_executable(lab: Path, manifest: dict) -> dict:
@@ -324,10 +324,10 @@ def restore_stock_executable(lab: Path, manifest: dict) -> dict:
 
     Tries, in order:
     1. Already stock (SHA-256 matches BUILD_SHA256) -> sync manifest if needed.
-    2. Copy stock wotblitz.exe from manifest['game'] if it is still 11.21.
+    2. Copy stock wotblitz.exe from manifest['game'] if it is still 11.22.
     3. Revert a legacy 0.1-0.4.x patched wotblitz.exe in-place via stock_unpatch.bin
        and verify the resulting SHA-256 against BUILD_SHA256.
-    Raises ValueError if the executable cannot be restored to stock 11.21.
+    Raises ValueError if the executable cannot be restored to stock 11.22.
     """
     from . import client_patch
 
@@ -364,10 +364,10 @@ def restore_stock_executable(lab: Path, manifest: dict) -> dict:
         return updated
 
     raise StockExecutableRestoreError(
-        'wotblitz.exe не совпадает со стоковой сборкой 11.21 и не откатывается локально. '
+        'wotblitz.exe не совпадает со стоковой сборкой 11.22 и не откатывается локально. '
         'Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader '
         '(команда restore-stock-exe, вход по QR в приложении Steam) '
-        'или пересоздать клиент полностью из депо 11.21.0.1235_7376187.'
+        'или пересоздать клиент полностью из депо 11.22.0.1379_7407169.'
     )
 
 

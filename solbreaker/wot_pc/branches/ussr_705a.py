@@ -56,9 +56,9 @@ USSR_705A_BRANCH_SPECS: dict[str, TrackedSpec] = {
         tree_row=6, tex_stem='Object_705_A', icon_pad=0.76,
         rotation_speed=28, turret_rotation_speed=24,
         custom_shells=(
-            ShellOverride('_152mm_AP_705A', 2201, 650, 280),
-            ShellOverride('_152mm_HEAT_705A', 2202, 560, 340, 340),
-            ShellOverride('_152mm_HE_705A', 2203, 880, 85, 85),
+            ShellOverride('_152mm_AP_705A', 2401, 650, 280),
+            ShellOverride('_152mm_HEAT_705A', 2402, 560, 340, 340),
+            ShellOverride('_152mm_HE_705A', 2403, 880, 85, 85),
         ),
     ),
 }

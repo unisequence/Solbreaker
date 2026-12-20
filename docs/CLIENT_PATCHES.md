@@ -7,12 +7,12 @@ The original Blitz installation stays untouched.
 
 ## Supported build
 
-Solbreaker targets Blitz build `11.21.0.1235_7376187`. Setup verifies the
+Solbreaker targets Blitz build `11.22.0.1379_7407169`. Setup verifies the
 executable against the pinned SHA-256 below:
 
 | File | Size in bytes | SHA-256 |
 | --- | ---: | --- |
-| Stock `wotblitz.exe` | 73,841,664 | `5030ee4b9f6ec7db1c06efa2b92f9dd7243574be5d8d9578c118119318bc9608` |
+| Stock `wotblitz.exe` | 74,615,296 | `1a33f2ac03e7bc101d8642a8cc82a1cbef31d9bf696d051e32d1d28348878eaf` |
 
 ## What `d3d11.dll` patches in memory
 
@@ -35,14 +35,4 @@ and are cross-compiled for `i686-pc-windows-msvc` by
 `wotblitz.exe`, installs `d3d11.dll`, writes connection settings and patches
 local UI resources in `client/Data/`.
 
-For existing 0.4.x clients whose `wotblitz.exe` was patched on disk by the
-legacy exe patcher, [`client_dll.restore_stock_executable`](../solbreaker/client_dll.py)
-restores the stock 11.21 executable automatically on launch:
-1. If the original game folder still has stock 11.21 `wotblitz.exe`, it copies
-   it back.
-2. Otherwise (for example, `resource_policy=copy` labs after Steam updated the
-   main game past 11.21), it applies the bundled reverse-diff table
-   [`stock_unpatch.bin`](../solbreaker/native/client_dll/stock_unpatch.bin)
-   in-place and verifies the resulting SHA-256 against `BUILD_SHA256`.
-3. If the hash still does not match, the launcher refuses to start and asks to
-   recreate the client from the 11.21 depot.
+For 11.21, use [Update to 11.22](INSTALL.md#upgrading-from-blitz-1121) in the launcher. It upgrades the executable, matching game resources and proxy DLL together. The legacy executable repair table only repairs the same game build.

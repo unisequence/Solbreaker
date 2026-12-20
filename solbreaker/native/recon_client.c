@@ -1,24 +1,20 @@
-/* TFS recon client bridge, pinned 11.21.0.1235_7376187 ia32 only.
+/* TFS recon client bridge for Blitz 11.22.0.1379_7407169 ia32.
  *
- * Translated from the lab proofs (Frida + temporary thunks) into one
- * freestanding unit. client_recon.py embeds the linked bytes, checks every
- * hooked instruction window and every referenced vtable/function before it
- * patches, and pins the output hash. Build (see client_recon.build_blob):
- *   gcc -m32 -O2 -ffreestanding ... -c recon_client.c recon_wire.c
- *   ld -m elf_i386 -Ttext=0x4b1c400 ...; objcopy -O binary -j .text
+ * The proxy owns the state and installs the hooks via client_dll/recon_bridge.c.
+ * Addresses are link-time VAs for ImageBase 0x400000.
  *
  * Hooks (all on the owner thread, else no-op):
- *   0x1786630 Avatar base method 10 wrapper: after the original call, send
+ *   0x16b2e80 Avatar base method 10 wrapper: after the original call, send
  *             the versioned hello on the same mailbox (method 31).
- *   0x177e3d5 Avatar client method 37 dispatch: every TFS-magic envelope is
+ *   0x16a7995 Avatar client method 37 dispatch: every TFS-magic envelope is
  *             kept from the ordinary listeners; v1 ack/snapshot update state.
- *   0x1bc9370 BattleUILayer virtual slot 39: enemy roster, 3D marker opacity.
- *   0x1d9d410 MinimapObjectsController update callback: opacity of enemies
+ *   0x1cba3c0 BattleUILayer virtual slot 39: enemy roster, 3D marker opacity.
+ *   0x1659d80 MinimapObjectsController update callback: opacity of enemies
  *             confirmed by the 3D pass.
- *   0x1b9ac00 BattleUILayer destructor: forget the session of that layer.
- *   0x1e22f10 / 0x1e11426 / 0x1e23043 ComputeMarker: collect ray segments,
+ *   0x1c8a060 BattleUILayer destructor: forget the session of that layer.
+ *   0x1e32080 / 0x1e20836 / 0x1e321e4 ComputeMarker: collect ray segments,
  *             commit only the final reticle result once per computation.
- *   0x1d867e9 / 0x1d7a380 UILamp initialization/destruction: lifetime of the
+ *   0x1dc5f89 / 0x1dba3e0 UILamp initialization/destruction: lifetime of the
  *             stock lamp driven by the recipient's server snapshot.
  *
  * Enemy UI opacity, silhouette eligibility and the separate penetration
@@ -37,46 +33,45 @@ extern int memcmp(const void *a, const void *b, size_t n);
 #endif
 
 typedef char tfs_recon_state_size[sizeof(struct tfs_recon_state) == 0x370 ? 1 : -1];
-typedef char tfs_recon_state_room[TFS_RECON_STATE_VA + 0x370 <= TFS_RECON_STATE_LIMIT ? 1 : -1];
 
 /* Pinned addresses, ImageBase 0x400000. */
-#define IAT_GET_TICK_COUNT    0x036ef0fcu
-#define MESSAGE_BEGIN         0x0280dc00u
-#define STREAM_VTABLE         0x039e2fb8u
-#define STREAM_RESERVE        0x0282e650u
-#define CHANNEL_VTABLE        0x039de150u
-#define CHANNEL_SEND          0x028097b0u
-#define AVATAR_ENTITY_VTABLE  0x037f7058u  /* Avatar; IDs change between battles */
-#define LAYER_VTABLE          0x0382ee60u
-#define MARKER_VTABLE         0x0382f348u
-#define MARKER_VIEW_VTABLE    0x0383066cu
-#define OPACITY_VTABLE        0x03781ee4u
-#define GET_COMPONENT         0x00ce0530u
-#define SET_OPACITY           0x0102ab30u
-#define MINIMAP_VTABLE        0x0384aa58u
-#define MINIMAP_MARKERS_VTABLE 0x0384acacu
-#define HASH_FIND             0x0092cac0u
+#define IAT_GET_TICK_COUNT    0x0376f0fcu
+#define MESSAGE_BEGIN         0x0283cc70u
+#define STREAM_VTABLE         0x03a7a51cu
+#define STREAM_RESERVE        0x0285eec0u
+#define CHANNEL_VTABLE        0x03a7532cu
+#define CHANNEL_SEND          0x02838670u
+#define AVATAR_ENTITY_VTABLE  0x03867c78u  /* Avatar; IDs change between battles */
+#define LAYER_VTABLE          0x038bfd78u
+#define MARKER_VTABLE         0x038c0084u
+#define MARKER_VIEW_VTABLE    0x038c2b0cu
+#define OPACITY_VTABLE        0x03803138u
+#define GET_COMPONENT         0x00d4c860u
+#define SET_OPACITY           0x01034c10u
+#define MINIMAP_VTABLE        0x03863a78u
+#define MINIMAP_MARKERS_VTABLE 0x03863d4cu
+#define HASH_FIND             0x0092f280u
 #define ENEMY_RELATION        2u
 #define OPACITY_ONE           0x3f800000u
-#define COMPUTE_MARKER_RETURN 0x01e23043u
-#define AVATAR_LOGIC_VTABLE   0x03801fc4u  /* AvatarGameLogic */
-#define CONTEXT_VTABLE        0x037f86d0u  /* AvatarContextBattle */
-#define VEHICLE_LOGIC_VTABLE  0x038023d4u  /* VehicleGameLogic */
-#define VEHICLE_VTABLE        0x037f7d8cu  /* Vehicle */
-#define TANK_VISUAL_VTABLE    0x03713afcu  /* TankVisual */
-#define ENTITY_MAILBOX        0x7cu        /* as 0x1e1d6c4 builds it */
+#define COMPUTE_MARKER_RETURN 0x01e321e4u
+#define AVATAR_LOGIC_VTABLE   0x03870b5cu  /* AvatarGameLogic */
+#define CONTEXT_VTABLE        0x03869cb4u  /* AvatarContextBattle */
+#define VEHICLE_LOGIC_VTABLE  0x038678dcu  /* VehicleGameLogic */
+#define VEHICLE_VTABLE        0x038676f8u  /* Vehicle */
+#define TANK_VISUAL_VTABLE    0x03794624u  /* TankVisual */
+#define ENTITY_MAILBOX        0x7cu        /* embedded base mailbox */
 #define MAX_VEHICLES          64u
 #define MAX_TREE_NODES        64u
 #define MAX_TREE_STACK        32u
-#define LAMP_VTABLE           0x0384876cu
-#define SET_VISIBLE           0x00d05020u
-#define SILHOUETTE_VTABLE     0x037115f4u
-#define SILHOUETTE_TYPE       0x04672f80u
-#define ENTITY_GET_COMPONENT  0x00d55cb0u
-#define SET_SILHOUETTE        0x00786f90u
-#define ARMOR_CONTROLLER      0x0385547cu
-#define CLEAR_ARMOR_OVERLAY    0x007be4d0u
-#define UPDATE_ARMOR           0x01e21a30u
+#define LAMP_VTABLE           0x038cf130u
+#define SET_VISIBLE           0x00d66ee0u
+#define SILHOUETTE_VTABLE     0x03791670u
+#define SILHOUETTE_TYPE       0x04727a98u  /* SilhouetteComponent (type getter 0x71c310) */
+#define ENTITY_GET_COMPONENT  0x00db22e0u
+#define SET_SILHOUETTE        0x00789ac0u
+#define ARMOR_CONTROLLER      0x038d763cu
+#define CLEAR_ARMOR_OVERLAY    0x007c5600u
+#define UPDATE_ARMOR           0x01e30b70u
 
 #define FIELD(p, off) (((uint32_t *)(p))[(off) / 4])
 #define BYTE(p, off) (((uint8_t *)(p))[off])
@@ -162,17 +157,11 @@ static uint32_t cycle_counter(void) {
 }
 #endif
 
-#ifdef SOLBREAKER_DLL
 static struct tfs_recon_state g_recon_state;
 static struct tfs_recon_state *state(uint32_t delta) {
     (void)delta;
     return &g_recon_state;
 }
-#else
-static struct tfs_recon_state *state(uint32_t delta) {
-    return (struct tfs_recon_state *)(TFS_RECON_STATE_VA + delta);
-}
-#endif
 
 static uint32_t now_ms(uint32_t delta) {
     return (*(tick_fn *)(IAT_GET_TICK_COUNT + delta))();
@@ -747,7 +736,14 @@ void tfs_recon_ray(uint32_t delta, uint32_t *frame, uint32_t hit) {
     struct tfs_recon_state *s = state(delta);
     uint32_t *entity = 0;
     int64_t target;
-    if (!frame || FIELD(frame, 4) != COMPUTE_MARKER_RETURN + delta) return;
+    if (!frame) return;
+#ifdef SOLBREAKER_DLL
+    /* The sandbox wrapper calls the native ray routine from inside the DLL. */
+    extern const char sb_marker_position_return;
+    if (FIELD(frame, 4) != (uint32_t)&sb_marker_position_return) return;
+#else
+    if (FIELD(frame, 4) != COMPUTE_MARKER_RETURN + delta) return;
+#endif
     if (!owned(s)) return;
     if ((target = reticle_target(delta, frame, &entity, hit != 0)) < 0 || !entity) return;
     s->candidate = (uint32_t)target;
@@ -837,11 +833,11 @@ __asm__(
     "    cmp esi, eax\n"
     "    je tfs_dll_message_skip\n"
     "    mov ecx, [esi]\n"
-    TFS_JMP_VA(0x0177e3db)
+    TFS_JMP_VA(0x016a799b)
     "tfs_dll_message_consumed:\n"
     TFS_POP_STATE
     "tfs_dll_message_skip:\n"
-    TFS_JMP_VA(0x0177e3f6)
+    TFS_JMP_VA(0x016a79b6)
 
     ".globl _tfs_hook_control\n"
     "_tfs_hook_control:\n"
@@ -862,7 +858,7 @@ __asm__(
     "    mov ebp, esp\n"
     "    push ecx\n"
     "    lea eax, [ebp-1]\n"
-    TFS_JMP_VA(0x01786637)
+    TFS_JMP_VA(0x016b2e87)
 
     ".globl _tfs_hook_markers\n"
     "_tfs_hook_markers:\n"
@@ -876,7 +872,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    TFS_JMP_VA(0x01bc9375)
+    TFS_JMP_VA(0x01cba3c5)
 
     ".globl _tfs_hook_minimap\n"
     "_tfs_hook_minimap:\n"
@@ -890,7 +886,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    TFS_JMP_VA(0x01d9d415)
+    TFS_JMP_VA(0x01659d85)
 
     ".globl _tfs_hook_reset\n"
     "_tfs_hook_reset:\n"
@@ -904,7 +900,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    TFS_JMP_VA(0x01b9ac05)
+    TFS_JMP_VA(0x01c8a065)
 
     ".globl _tfs_hook_ray\n"
     "_tfs_hook_ray:\n"
@@ -919,9 +915,9 @@ __asm__(
     TFS_POP_STATE
     "    test al, al\n"
     "    jne tfs_dll_ray_hit\n"
-    TFS_JMP_VA(0x01e1142e)
+    TFS_JMP_VA(0x01e2083e)
     "tfs_dll_ray_hit:\n"
-    TFS_JMP_VA(0x01e115f0)
+    TFS_JMP_VA(0x01e20a00)
 
     ".globl _tfs_hook_lamp_bind\n"
     "_tfs_hook_lamp_bind:\n"
@@ -933,7 +929,7 @@ __asm__(
     "    call _tfs_recon_lamp_bind\n"
     "    add esp, 8\n"
     TFS_POP_STATE
-    TFS_JMP_VA(0x01d867ef)
+    TFS_JMP_VA(0x01dc5f8f)
 
     ".globl _tfs_hook_lamp_unbind\n"
     "_tfs_hook_lamp_unbind:\n"
@@ -947,7 +943,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    TFS_JMP_VA(0x01d7a385)
+    TFS_JMP_VA(0x01dba3e5)
 
     ".globl _tfs_hook_silhouette\n"
     "_tfs_hook_silhouette:\n"
@@ -963,7 +959,7 @@ __asm__(
     "    mov [ebp+8], eax\n"
     TFS_POP_STATE
     "    mov al, [ebp+8]\n"
-    TFS_JMP_VA(0x00786f96)
+    TFS_JMP_VA(0x00789ac6)
 
     ".globl _tfs_hook_armor\n"
     "_tfs_hook_armor:\n"
@@ -979,7 +975,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    TFS_JMP_VA(0x01e21a35)
+    TFS_JMP_VA(0x01e30b75)
     "tfs_dll_armor_denied:\n"
     TFS_POP_STATE
     "    ret\n"
@@ -996,7 +992,7 @@ __asm__(
     "    push esi\n"
     "    mov esi, ecx\n"
     "    mov ecx, [esi+4]\n"
-    TFS_JMP_VA(0x01e16186)
+    TFS_JMP_VA(0x01e24ce6)
 
     ".globl _tfs_hook_armor_destroy\n"
     "_tfs_hook_armor_destroy:\n"
@@ -1010,7 +1006,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    TFS_JMP_VA(0x01b9e755)
+    TFS_JMP_VA(0x01c8dd15)
 
     ".globl _tfs_hook_aim_begin\n"
     "_tfs_hook_aim_begin:\n"
@@ -1023,20 +1019,20 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    sub esp, 0x118\n"
-    TFS_JMP_VA(0x01e22f19)
+    TFS_JMP_VA(0x01e32089)
 
     ".globl _tfs_hook_aim_end\n"
     "_tfs_hook_aim_end:\n"
     TFS_PUSH_STATE
     "    mov eax, [_g_sb_game_delta]\n"
-    "    push ebx\n"
+    "    push esi\n"
     "    push eax\n"
     "    call _sandbox_frame\n"
     "    add esp, 8\n"
     TFS_POP_STATE
-    "    cmp byte ptr [ebx+0x15], 0\n"
-    "    lea edx, [ebx+0x50]\n"
-    TFS_JMP_VA(0x01e2304a)
+    "    cmp byte ptr [esi+0x15], 0\n"
+    "    lea edx, [esi+0x50]\n"
+    TFS_JMP_VA(0x01e321eb)
     ".att_syntax prefix\n");
 #else
 
@@ -1070,7 +1066,7 @@ __asm__(
     "    sub eax, offset tfs_delta_anchor\n"
     "    ret\n"
 
-    ".globl tfs_hook_message\n"          /* from 0x177e3d5: cmp esi,eax; je; mov ecx,[esi] */
+    ".globl tfs_hook_message\n"          /* from 0x16a7995: cmp esi,eax; je; mov ecx,[esi] */
     "tfs_hook_message:\n"
     TFS_PUSH_STATE
     "    call tfs_delta\n"
@@ -1085,14 +1081,14 @@ __asm__(
     "    jnz tfs_message_consumed\n"
     TFS_POP_STATE
     "    cmp esi, eax\n"
-    "    je 0x177e3f6\n"
+    "    je 0x16a79b6\n"
     "    mov ecx, [esi]\n"
-    "    jmp 0x177e3db\n"
+    "    jmp 0x16a799b\n"
     "tfs_message_consumed:\n"
     TFS_POP_STATE
-    "    jmp 0x177e3f6\n"
+    "    jmp 0x16a79b6\n"
 
-    ".globl tfs_hook_control\n"          /* from 0x1786630, thiscall(mailbox, u16*) */
+    ".globl tfs_hook_control\n"          /* from 0x16b2e80, thiscall(mailbox, u16*) */
     "tfs_hook_control:\n"
     "    push ecx\n"
     "    push dword ptr [esp+8]\n"
@@ -1111,9 +1107,9 @@ __asm__(
     "    mov ebp, esp\n"
     "    push ecx\n"
     "    lea eax, [ebp-1]\n"
-    "    jmp 0x1786637\n"
+    "    jmp 0x16b2e87\n"
 
-    ".globl tfs_hook_markers\n"          /* from 0x1bc9370 */
+    ".globl tfs_hook_markers\n"          /* from 0x1cba3c0 */
     "tfs_hook_markers:\n"
     TFS_PUSH_STATE
     "    call tfs_delta\n"
@@ -1125,9 +1121,9 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    "    jmp 0x1bc9375\n"
+    "    jmp 0x1cba3c5\n"
 
-    ".globl tfs_hook_minimap\n"          /* from 0x1d9d410 */
+    ".globl tfs_hook_minimap\n"          /* from 0x1659d80 */
     "tfs_hook_minimap:\n"
     TFS_PUSH_STATE
     "    call tfs_delta\n"
@@ -1139,9 +1135,9 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    "    jmp 0x1d9d415\n"
+    "    jmp 0x1659d85\n"
 
-    ".globl tfs_hook_reset\n"            /* from 0x1b9ac00, thiscall(layer) */
+    ".globl tfs_hook_reset\n"            /* from 0x1c8a060, thiscall(layer) */
     "tfs_hook_reset:\n"
     TFS_PUSH_STATE
     "    call tfs_delta\n"
@@ -1153,7 +1149,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    "    jmp 0x1b9ac05\n"
+    "    jmp 0x1c8a065\n"
 
     ".globl tfs_hook_ray\n"             /* completed segment returns AL hit */
     "tfs_hook_ray:\n"
@@ -1167,8 +1163,8 @@ __asm__(
     "    add esp, 12\n"
     TFS_POP_STATE
     "    test al, al\n"
-    "    jne 0x1e115f0\n"
-    "    jmp 0x1e1142e\n"
+    "    jne 0x1e20a00\n"
+    "    jmp 0x1e2083e\n"
     ".globl tfs_hook_lamp_bind\n"
     "tfs_hook_lamp_bind:\n"
     "    mov [esi+0x150], eax\n"
@@ -1179,7 +1175,7 @@ __asm__(
     "    call tfs_recon_lamp_bind\n"
     "    add esp, 8\n"
     TFS_POP_STATE
-    "    jmp 0x1d867ef\n"
+    "    jmp 0x1dc5f8f\n"
     ".globl tfs_hook_lamp_unbind\n"
     "tfs_hook_lamp_unbind:\n"
     TFS_PUSH_STATE
@@ -1192,7 +1188,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    "    jmp 0x1d7a385\n"
+    "    jmp 0x1dba3e5\n"
     ".globl tfs_hook_silhouette\n"
     "tfs_hook_silhouette:\n"
     "    push ebp\n"
@@ -1207,7 +1203,7 @@ __asm__(
     "    mov [ebp+8], eax\n"
     TFS_POP_STATE
     "    mov al, [ebp+8]\n"
-    "    jmp 0x786f96\n"
+    "    jmp 0x789ac6\n"
     ".globl tfs_hook_armor\n"
     "tfs_hook_armor:\n"
     TFS_PUSH_STATE
@@ -1222,7 +1218,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    "    jmp 0x1e21a35\n"
+    "    jmp 0x1e30b75\n"
     "tfs_armor_denied:\n"
     TFS_POP_STATE
     "    ret\n"
@@ -1238,7 +1234,7 @@ __asm__(
     "    push esi\n"
     "    mov esi, ecx\n"
     "    mov ecx, [esi+4]\n"
-    "    jmp 0x1e16186\n"
+    "    jmp 0x1e24ce6\n"
     ".globl tfs_hook_armor_destroy\n"
     "tfs_hook_armor_destroy:\n"
     TFS_PUSH_STATE
@@ -1251,7 +1247,7 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    push -1\n"
-    "    jmp 0x1b9e755\n"
+    "    jmp 0x1c8dd15\n"
     ".globl tfs_hook_aim_begin\n"
     "tfs_hook_aim_begin:\n"
     TFS_PUSH_STATE
@@ -1263,19 +1259,19 @@ __asm__(
     "    push ebp\n"
     "    mov ebp, esp\n"
     "    sub esp, 0x118\n"
-    "    jmp 0x1e22f19\n"
+    "    jmp 0x1e32089\n"
     ".globl tfs_hook_aim_end\n"
     "tfs_hook_aim_end:\n"
     TFS_PUSH_STATE
     "    call tfs_delta\n"
-    "    push ebx\n"
+    "    push esi\n"
     "    push eax\n"
     "    call tfs_recon_aim_end\n"
     "    add esp, 8\n"
     TFS_POP_STATE
-    "    cmp byte ptr [ebx+0x15], 0\n"
-    "    lea edx, [ebx+0x50]\n"
-    "    jmp 0x1e2304a\n"
+    "    cmp byte ptr [esi+0x15], 0\n"
+    "    lea edx, [esi+0x50]\n"
+    "    jmp 0x1e321eb\n"
     ".att_syntax prefix\n");
 #endif
 #endif

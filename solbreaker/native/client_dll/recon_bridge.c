@@ -17,28 +17,26 @@ extern void tfs_hook_armor(void);
 extern void tfs_hook_armor_unbind(void);
 extern void tfs_hook_armor_destroy(void);
 
-typedef struct {
-    uint32_t va;
-    const void *fn;
-    uint32_t site_len;
-} ReconHook;
-
-static const ReconHook k_recon_hooks[] = {
-    { 0x0177E3D5u, (const void *)&tfs_hook_message,       6u },
-    { 0x01786630u, (const void *)&tfs_hook_control,       7u },
-    { 0x01BC9370u, (const void *)&tfs_hook_markers,       5u },
-    { 0x01D9D410u, (const void *)&tfs_hook_minimap,       5u },
-    { 0x01B9AC00u, (const void *)&tfs_hook_reset,         5u },
-    { 0x01E11426u, (const void *)&tfs_hook_ray,           8u },
-    { 0x01E22F10u, (const void *)&tfs_hook_aim_begin,     9u },
-    { 0x01E23043u, (const void *)&tfs_hook_aim_end,       7u },
-    { 0x01D867E9u, (const void *)&tfs_hook_lamp_bind,     6u },
-    { 0x01D7A380u, (const void *)&tfs_hook_lamp_unbind,   5u },
-    { 0x00786F90u, (const void *)&tfs_hook_silhouette,    6u },
-    { 0x01E21A30u, (const void *)&tfs_hook_armor,         5u },
-    { 0x01E16180u, (const void *)&tfs_hook_armor_unbind,  6u },
-    { 0x01B9E750u, (const void *)&tfs_hook_armor_destroy, 5u },
+static const SbJumpHook k_recon_hooks[] = {
+    SB_JUMP_SITE(0x016A7995u, tfs_hook_message, "\x3b\xf0\x74\x1d\x8b\x0e"),
+    SB_JUMP_SITE(0x016B2E80u, tfs_hook_control, "\x55\x8b\xec\x51\x8d\x45\xff"),
+    SB_JUMP_SITE(0x01CBA3C0u, tfs_hook_markers, "\x55\x8b\xec\x6a\xff"),
+    SB_JUMP_SITE(0x01659D80u, tfs_hook_minimap, "\x55\x8b\xec\x6a\xff"),
+    SB_JUMP_SITE(0x01C8A060u, tfs_hook_reset, "\x55\x8b\xec\x6a\xff"),
+    SB_JUMP_SITE(0x01E20836u, tfs_hook_ray, "\x84\xc0\x0f\x85\xc2\x01\x00\x00"),
+    SB_JUMP_SITE(0x01E32080u, tfs_hook_aim_begin, "\x55\x8b\xec\x81\xec\x18\x01\x00\x00"),
+    SB_JUMP_SITE(0x01E321E4u, tfs_hook_aim_end, "\x80\x7e\x15\x00\x8d\x56\x50"),
+    SB_JUMP_SITE(0x01DC5F89u, tfs_hook_lamp_bind, "\x89\x86\x50\x01\x00\x00"),
+    SB_JUMP_SITE(0x01DBA3E0u, tfs_hook_lamp_unbind, "\x55\x8b\xec\x6a\xff"),
+    SB_JUMP_SITE(0x00789AC0u, tfs_hook_silhouette, "\x55\x8b\xec\x8a\x45\x08"),
+    SB_JUMP_SITE(0x01E30B70u, tfs_hook_armor, "\x55\x8b\xec\x6a\xff"),
+    SB_JUMP_SITE(0x01E24CE0u, tfs_hook_armor_unbind, "\x56\x8b\xf1\x8b\x4e\x04"),
+    SB_JUMP_SITE(0x01C8DD10u, tfs_hook_armor_destroy, "\x55\x8b\xec\x6a\xff"),
 };
+
+int sb_recon_bridge_verify(void) {
+    return sb_verify_jumps(k_recon_hooks, sizeof(k_recon_hooks) / sizeof(k_recon_hooks[0]));
+}
 
 void sb_recon_bridge_install(void) {
     int count = 0;

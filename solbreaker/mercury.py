@@ -20,6 +20,9 @@ LAST_RELIABLE = 0x1000
 CHANNEL_VERSION = 0x2000
 SEQ_MASK = 0x0fffffff
 SEQ_HALF = 0x08000000
+MAX_DATAGRAM = 4096
+MAX_BUNDLE = 128 << 10
+MAX_ELEMENTS = 1024
 
 
 def variable8(kind, body):
@@ -105,6 +108,12 @@ def parse_packet(data: bytes, prefix: bool = False, *, depth=0) -> Packet:
         raise ValueError("Request offset outside packet body")
     if flags & RELIABLE and seq is None:
         raise ValueError("Reliable packet without sequence number")
+    if fragment is not None:
+        start, stop = fragment
+        count = ((stop - start) & SEQ_MASK) + 1
+        if (not flags & RELIABLE or start > SEQ_MASK or stop > SEQ_MASK
+                or not 2 <= count <= 128 or ((seq - start) & SEQ_MASK) >= count):
+            raise ValueError('Invalid Mercury fragment sequence')
     if any(v is not None and not 0 <= v <= SEQ_MASK for v in (seq,cumulative,last_reliable,*acks)):
         raise ValueError('Sequence outside Mercury 28-bit range')
     if last_reliable is not None and (flags & RELIABLE or not flags & CHANNEL or seq is None):
@@ -117,7 +126,13 @@ def login_elements(packet: Packet):
     pos = 0
     request = packet.first_request
     body = packet.body
+    if packet.fragment or packet.piggybacks:
+        raise ValueError('Unsupported login bundle')
+    count = 0
     while pos < len(body):
+        count += 1
+        if count > 64:
+            raise ValueError('Too many login elements')
         start = pos
         kind = body[pos]
         pos += 1
@@ -174,7 +189,7 @@ def packed_blob(data: bytes) -> bytes:
 
 
 def read_blob(data: bytes, pos: int) -> tuple[bytes, int]:
-    if pos >= len(data):
+    if not 0 <= pos < len(data):
         raise ValueError("Missing packed blob length")
     size = data[pos]
     pos += 1
@@ -224,6 +239,16 @@ class ReliableInbox:
         self.unreliable_dropped = 0
 
     def receive(self, packet):
+        try:
+            return self._receive(packet)
+        except ValueError:
+            # Never keep pieces of an abandoned bundle. The next complete
+            # packet must be able to resume delivery without a reconnect.
+            self.fragments.clear()
+            self.fragment_range = None
+            raise
+
+    def _receive(self, packet):
         if not packet.flags & RELIABLE:
             if packet.fragment:
                 raise ValueError("Unreliable fragmented bundle is unsupported")
@@ -264,7 +289,7 @@ class ReliableInbox:
                 if current.first_request is not None:
                     raise ValueError("Fragmented Mercury request chain is unsupported")
                 self.fragments.append(current)
-                if sum(len(p.body) for p in self.fragments) > 131072:
+                if len(self.fragments) > count or sum(len(p.body) for p in self.fragments) > MAX_BUNDLE:
                     raise ValueError("Fragmented bundle exceeds size limit")
                 if current.sequence == last:
                     ready.append(replace(self.fragments[0],
@@ -286,7 +311,13 @@ BASE_FIXED = {0: 5, 1: 4, 2: 19, 3: 24, 4: 22, 5: 31, 6: 0, 7: 4,
 def base_elements(packet):
     pos, request = 0, packet.first_request
     body = packet.body
+    if len(body) > MAX_BUNDLE:
+        raise ValueError('BaseApp bundle exceeds size limit')
+    count = 0
     while pos < len(body):
+        count += 1
+        if count > MAX_ELEMENTS:
+            raise ValueError('Too many BaseApp elements')
         start = pos
         kind = body[pos]
         pos += 1

@@ -31,7 +31,7 @@ LINUX_LIBRARIES['physics_core'] = 'libsolbreaker_physics_core.so'
 WHEEL = 'pybullet-3.2.7-cp312-cp312-win_amd64.whl'
 DEPOT_BUNDLE = 'tools/depotdownloader'
 DEPOT_NOTICES = {'LICENSE', 'DepotDownloader-source.tar.gz', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt'}
-GAME_CATALOG = 'solbreaker/assets/build-11.21.0.1235_7376187-files.json.gz'
+GAME_CATALOG = 'solbreaker/assets/build-11.22.0.1379_7407169-files.json.gz'
 FORBIDDEN_SUFFIXES = frozenset(('.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3',
     '.db', '.log', '.pcap', '.pcapng', '.dvpl', '.exe', '.dll', '.so', '.dylib',
     '.pyd', '.obj', '.gltf', '.glb', '.zip', '.whl'))

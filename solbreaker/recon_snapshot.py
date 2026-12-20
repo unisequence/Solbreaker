@@ -9,7 +9,7 @@ import math
 
 from .recon import ReconState
 from .recon_wire import ReconSnapshot, encode
-from .roster import TEAM_SIZE, TEAMS
+from .roster import LARGE_BATTLE_SIZE, LARGE_TEAM_SIZE, TEAM_SIZE, TEAMS
 from .sandbox import vehicle_wire_id
 
 
@@ -28,7 +28,7 @@ class RosterVehicle:
             raise ValueError('Invalid roster alive state')
 
 
-def build_recon_snapshot(state, roster, observer_id, *, battle_id, sequence, now):
+def build_recon_snapshot(state, roster, observer_id, *, battle_id, sequence, now, large_teams=False):
     """Return a complete wire-v1 snapshot; does not mutate ``state``.
 
     Roster includes the observer, both allies and enemies, even if dead. It
@@ -37,12 +37,14 @@ def build_recon_snapshot(state, roster, observer_id, *, battle_id, sequence, now
     """
     if not isinstance(state, ReconState):
         raise ValueError('Invalid recon state')
-    if not isinstance(roster, (tuple, list)) or not 1 <= len(roster) <= TEAM_SIZE*len(TEAMS):
+    capacity = LARGE_BATTLE_SIZE if large_teams else TEAM_SIZE * len(TEAMS)
+    team_limit = LARGE_TEAM_SIZE if large_teams else TEAM_SIZE
+    if not isinstance(roster, (tuple, list)) or not 1 <= len(roster) <= capacity:
         raise ValueError('Invalid roster')
     if any(not isinstance(vehicle, RosterVehicle) for vehicle in roster):
         raise ValueError('Invalid roster vehicle')
     ids = [vehicle.entity_id for vehicle in roster]
-    if len(set(ids)) != len(ids) or any(sum(v.team == team for v in roster) > TEAM_SIZE for team in TEAMS):
+    if len(set(ids)) != len(ids) or any(sum(v.team == team for v in roster) > team_limit for team in TEAMS):
         raise ValueError('Duplicate entity or oversized team')
     if type(observer_id) is not int or observer_id not in ids:
         raise ValueError('Observer not in roster')
@@ -54,6 +56,23 @@ def build_recon_snapshot(state, roster, observer_id, *, battle_id, sequence, now
         state.visible(observer_id, observer.team, vehicle.entity_id, now)))
     lamp = observer.alive and state.alert_active(observer_id, now)
     return ReconSnapshot(battle_id, sequence, lamp, markers)
+
+
+def build_personal_snapshot(arena, observer_id, *, battle_id, sequence):
+    """Count combatants only. Sandbox slots are outside the team limits."""
+    from .mad_games import concealed
+
+    observer = arena.vehicles[observer_id]
+    phased = getattr(getattr(arena, 'time_stop', None), 'entity', None)
+    spectators = getattr(arena, 'observer_entities', ())
+    targets = getattr(arena, 'practice_slots', ())
+    roster = tuple(RosterVehicle(v.entity_id, v.team, v.alive)
+                   for v in arena.vehicles.values()
+                   if v.entity_id not in targets and v.entity_id not in spectators
+                   and v.entity_id != phased and not concealed(v, observer.team))
+    return build_recon_snapshot(arena.recon, roster, observer_id,
+                                battle_id=battle_id, sequence=sequence,
+                                now=arena.simulation_time, large_teams=getattr(arena, 'large_teams', False))
 
 
 def uses_team_spotting_snapshots(arena):
@@ -86,13 +105,19 @@ def encode_arena_recon_snapshot(arena, snapshot, observer_id):
                    and arena.vehicles[entity].account_id is None
                    and arena.vehicles[entity].alive and arena.vehicles[entity].team != observer.team}
         snapshot = replace(snapshot, markers=tuple(sorted(tracked.union(snapshot.markers))))
-    if getattr(arena, 'practice', False):
+    # A placed target has a separate lifetime and may have changed its wire
+    # ID. Only the proving ground and solo practice reveal it unconditionally.
+    practice = getattr(arena, 'practice', False)
+    recon = getattr(arena, 'recon', None)
+    if practice or (recon is not None and getattr(arena, 'practice_active', None)):
         observer = arena.vehicles[observer_id]
         markers = set(snapshot.markers)
         if observer.alive:
             phase = getattr(getattr(arena, 'time_stop', None), 'entity', None)
             markers.update(entity for entity in arena.practice_active
                            if entity != phase and arena.vehicles[entity].alive
-                           and arena.vehicles[entity].team != observer.team)
+                           and arena.vehicles[entity].team != observer.team
+                           and (practice or recon.visible(observer_id, observer.team, entity,
+                                                          arena.simulation_time)))
         snapshot = replace(snapshot, markers=tuple(sorted(vehicle_wire_id(arena, entity) for entity in markers)))
     return encode(snapshot)

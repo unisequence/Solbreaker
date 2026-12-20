@@ -12,6 +12,18 @@ uintptr_t sb_image_base(void);
 uint32_t sb_image_delta(void);
 uint32_t sb_image_size(void);
 
+/* Keep the original instruction window and the overwrite length together.
+ * Embedded zero bytes are part of the window. */
+typedef struct {
+    uint32_t va;
+    const void *fn;
+    const char *before;
+    size_t site_len;
+} SbJumpHook;
+
+#define SB_JUMP_SITE(va, fn, bytes) { va, (const void *)&fn, bytes, sizeof(bytes) - 1u }
+
+int sb_verify_jumps(const SbJumpHook *hooks, size_t count);
 int sb_verify_bytes(uint32_t rva, const void *expected, size_t len);
 int sb_patch_bytes(uint32_t rva, const void *data, size_t len);
 int sb_patch_u32(uint32_t rva, uint32_t value);

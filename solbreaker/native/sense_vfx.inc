@@ -41,9 +41,9 @@ static VFX_CODE void *sense_vfx_parent(uint32_t delta, Sandbox *s, uint32_t enti
         /* GameScene and DAVA::Scene have different vtables. Both return this
          * from GetScene and inherit the Entity attachment methods. */
         uint32_t methods = FIELD(s->scene, 0);
-        return methods && FIELD(s->scene, 0x3c) && FIELD(methods, 0x10) == 0x69af50u + delta
-            && FIELD(methods, 0x14) == 0xd34890u + delta
-            && FIELD(methods, 0x18) == 0xd65d30u + delta ? (void *)s->scene : 0;
+        return methods && FIELD(s->scene, 0x3c) && FIELD(methods, 0x10) == 0x69d5e0u + delta
+            && FIELD(methods, 0x14) == 0xd92170u + delta
+            && FIELD(methods, 0x18) == 0xdc3470u + delta ? (void *)s->scene : 0;
     }
     if (mount == 4u) {
         SenseAttachments *attachments = s->sense_attachment;
@@ -93,7 +93,7 @@ static VFX_CODE void sense_vfx_clear(uint32_t delta, Sandbox *s) {
     if (!scene) return;
     for (unsigned i = 0; i < SENSE_VFX_SLOTS; ++i)
         sense_vfx_unload(delta, &scene->rows[i]);
-    (*(ReleasePages *)(0x036ef220u + delta))(scene, 0, 0x8000);
+    (*(ReleasePages *)(0x0376f274u + delta))(scene, 0, 0x8000);
     s->sense_vfx = 0;
 }
 
@@ -144,7 +144,7 @@ static VFX_CODE void sense_vfx_state(uint32_t delta, Sandbox *s, const uint32_t 
     if (!scene) {
         if (count == 1u) return;
         typedef void *(STDCALL *Allocate)(void *, uint32_t, uint32_t, uint32_t);
-        scene = (*(Allocate *)(0x036ef224u + delta))(0, sizeof(*scene), 0x3000, 4);
+        scene = (*(Allocate *)(0x0376f278u + delta))(0, sizeof(*scene), 0x3000, 4);
         if (!scene) return;
         s->sense_vfx = scene;
     }
@@ -192,7 +192,7 @@ static VFX_CODE void sense_vfx_materials(uint32_t delta, SenseVfx *row) {
     typedef void *(THISCALL *Component)(void *, uint32_t, int);
     typedef unsigned char (THISCALL *HasLocalProperty)(void *, const void *);
     typedef const float *(THISCALL *GetProperty)(void *, const void *);
-    const void *flat_color = (const void *)(0x4698eb4u + delta);
+    const void *flat_color = (const void *)(0x474eaa0u + delta);
     uint32_t begin = FIELD(row->node, 8), end = FIELD(row->node, 0xc);
     row->materials_count = 0;
     row->last_opacity = -1.f;
@@ -202,17 +202,17 @@ static VFX_CODE void sense_vfx_materials(uint32_t delta, SenseVfx *row) {
     for (uint32_t slot = begin; slot < end; slot += 4u) {
         void *node = (void *)FIELD(slot, 0);
         if (!node) continue;
-        void *component = ((Component)(0xd55cb0u + delta))(node, FIELD(delta, 0x46740b0), 0);
-        if (!component || FIELD(component, 0) != 0x376a794u+delta) continue;
+        void *component = ((Component)(0xdb22e0u + delta))(node, FIELD(delta, 0x4728ba8), 0);
+        if (!component || FIELD(component, 0) != 0x37ec12cu+delta) continue;
         void *object = (void *)FIELD(component, 0x10);
         if (!object) continue;
         uint32_t b = FIELD(object, 0x3c), e = FIELD(object, 0x40);
         for (; b < e && row->materials_count < SENSE_VFX_MATERIALS; b += 0xcu) {
             void *batch = (void *)FIELD(b, 4);
             void *material = batch ? (void *)FIELD(batch, 0x44) : 0;
-            if (!material || FIELD(material, 0) != 0x3759f4cu+delta) continue;
-            if (!((HasLocalProperty)(0xc838a0u + delta))(material, flat_color)) continue;
-            const float *rgba = ((GetProperty)(0xc810c0u + delta))(material, flat_color);
+            if (!material || FIELD(material, 0) != 0x37df82cu+delta) continue;
+            if (!((HasLocalProperty)(0xce7e70u + delta))(material, flat_color)) continue;
+            const float *rgba = ((GetProperty)(0xce5830u + delta))(material, flat_color);
             if (!rgba) continue;
             SenseVfxMaterial *sample = &row->materials[row->materials_count++];
             sample->material = material;
@@ -225,11 +225,11 @@ static VFX_CODE void sense_vfx_opacity(uint32_t delta, SenseVfx *row, float opac
     typedef void (THISCALL *SetProperty)(void *, const void *, const float *);
     if (row->last_opacity == opacity) return;
     row->last_opacity = opacity;
-    const void *flat_color = (const void *)(0x4698eb4u + delta);
+    const void *flat_color = (const void *)(0x474eaa0u + delta);
     for (unsigned i = 0; i < row->materials_count; ++i) {
         SenseVfxMaterial *sample = &row->materials[i];
         float rgba[4] = {sample->color[0], sample->color[1], sample->color[2], sample->color[3]*opacity};
-        ((SetProperty)(0xca33c0u + delta))(sample->material, flat_color, rgba);
+        ((SetProperty)(0xd09760u + delta))(sample->material, flat_color, rgba);
     }
 }
 
@@ -254,7 +254,7 @@ static VFX_CODE int sense_vfx_pose(uint32_t delta, SenseVfx *row, uint32_t elaps
     if (row->posed && !__builtin_memcmp(&pose, &row->last_pose, sizeof(pose))) return 0;
     row->last_pose = pose;
     row->posed = 1;
-    ((TransformSet)(0xd6c810u + delta))((void *)FIELD(row->node, 0x3c), &pose);
+    ((TransformSet)(0xdc9820u + delta))((void *)FIELD(row->node, 0x3c), &pose);
     return 1;
 }
 
@@ -296,7 +296,7 @@ static VFX_CODE void sense_vfx_frame(uint32_t delta, Sandbox *s, uint32_t now) {
         /* The static scene root does not propagate local pose changes to
          * attached world props. Reattach the same node without reloading. */
         if (previous != parent || (!row->mount && moved)) {
-            if (previous) ((Remove)(0xd65d20u + delta))(row->node);
+            if (previous) ((Remove)(0xdc3370u + delta))(row->node);
             ((Add)FIELD(FIELD(parent, 0), 0x14))(parent, row->node);
         }
     }

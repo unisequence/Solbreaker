@@ -1,11 +1,35 @@
 import logging
 import os
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from solbreaker import cli, housekeeping
+from solbreaker.staging import ProcessDirectory
+
+
+class ProcessDirectoryTests(unittest.TestCase):
+    def test_only_transient_windows_sharing_violations_are_retried(self):
+        busy = PermissionError('child process is exiting')
+        busy.winerror = 32
+        denied = PermissionError('access denied')
+        denied.winerror = 5
+        with ProcessDirectory() as name:
+            session = ProcessDirectory(dir=name)
+            self.addCleanup(session.cleanup)
+            with (patch('solbreaker.staging.time.sleep') as wait,
+                  patch.object(TemporaryDirectory, 'cleanup', side_effect=[busy, busy, None])):
+                session.cleanup()
+                self.assertEqual(wait.call_count, 2)
+            for error, attempts in ((denied, 1), (busy, 5)):
+                with (patch('solbreaker.staging.time.sleep'),
+                      patch.object(TemporaryDirectory, 'cleanup', side_effect=error) as cleanup):
+                    with self.assertRaises(PermissionError):
+                        session.cleanup()
+                    self.assertEqual(cleanup.call_count, attempts)
 
 
 class LogRetentionTests(unittest.TestCase):
@@ -58,6 +82,20 @@ class LogRetentionTests(unittest.TestCase):
         self.assertEqual(keep[0].stat().st_nlink, 2)
         for path in keep:
             self.assertEqual(path.read_bytes(), b'keep')
+
+    def test_windows_creation_and_change_times_can_differ_for_the_same_log(self):
+        folder = self.lab/'documents/DAVAProject'
+        folder.mkdir(parents=True)
+        path = folder/'blitz-logs_20260228120000.txt'
+        path.write_text('12:00:00 [info] Blitz')
+        info = path.stat()
+        opened = SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                 st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                                 st_ctime_ns=info.st_ctime_ns - 1)
+        with patch.object(housekeeping.os, 'fstat', return_value=opened):
+            housekeeping._prune(folder, housekeeping._CLIENT_LOG, 0, 0,
+                                signature=re.compile(b'12:00:00'))
+        self.assertFalse(path.exists())
 
     def test_diagnostics_limit_covers_multiple_processes_and_preserves_active_files(self):
         folder = self.lab/'private/diagnostics'

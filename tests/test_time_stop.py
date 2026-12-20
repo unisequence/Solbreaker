@@ -141,6 +141,44 @@ class TimeStopTests(TestCase):
         self.addCleanup(branch.close)
         return branch
 
+    def test_sense_aim_uses_frozen_movable_armor_even_for_an_off_axis_titan(self):
+        from solbreaker.armor import (ArmorMeshPart, ArmorStateMesh, MovableArmorGeometry,
+                                      MovableArmorStateSnapshot)
+
+        # All three test vehicles share one mesh. A ray checks armor states
+        # before the broad phase, including on the ally outside the reticle.
+        armor = self.arena.world.assets_for(self.enemy.entity_id).armor
+        hull = armor.parts[0]
+        base, down, up = (ArmorMeshPart('hull', i, 'mesh', hull[1].copy()) for i in (1, 2, 3))
+        armor._movable_geometry = MovableArmorGeometry((base,), (
+            ArmorStateMesh(0, (down,)), ArmorStateMesh(1, (up,))))
+        armor._movable_state_parts = {0: [hull], 1: [hull]}
+        raised = MovableArmorStateSnapshot(((0, False), (1, True)))
+        for vehicle in (self.owner, self.enemy, self.ally):
+            vehicle.movable_armor_state = raised
+        self.geometry = build_spec(self.arena.world, include_armor=True)
+        branch = self.fork()
+        self.enemy.movable_armor_state = MovableArmorStateSnapshot(((0, True), (1, False)))
+        branch.current_ability_ray = ((0., 1., 0.), (0., 0., 1.))
+        self.assertEqual(branch.target_ahead().identity.ident, self.enemy.entity_id)
+        self.assertEqual(branch.frozen_armor[self.enemy.entity_id], raised)
+        self.assertNotIn(self.owner.entity_id, branch.frozen_armor)
+
+    def test_sense_clock_cannot_recharge_itself_inside_its_own_branch(self):
+        from solbreaker.sense_leakage.abilities import TIME_STOP
+        from solbreaker.time_stop import LEVELS
+        from solbreaker.time_stop_worker import _frame
+
+        slot = ConsumableState(TIME_STOP)
+        self.owner.consumables = (None, None, None, slot)
+        slot.activate(self.arena.simulation_time)
+        branch = self.fork(level=LEVELS[-1])
+        branch.steps = round(TIME_STOP.duration / branch.STEP)
+        staged = branch.consumables[TIME_STOP.ident]
+        self.assertAlmostEqual(staged.ready_at, TIME_STOP.cooldown)
+        self.assertEqual(staged.state_at(branch.time).state, COOLDOWN)
+        self.assertEqual(_frame(branch).ability_views[0][1:4], (COOLDOWN, 15, 30))
+
     def test_sense_bot_enters_fires_and_merges_in_real_time_stop_worker(self):
         from solbreaker import mad_games
         from solbreaker.sense_leakage.abilities import AbilityLoadouts, TIME_STOP as sense_stop

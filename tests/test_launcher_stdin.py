@@ -19,7 +19,8 @@ from solbreaker.arena_owner import AsyncArenaOwner, Command
 from solbreaker.server import serve_cli
 from tests.test_native_windows import EchoHandler
 
-async def simulated_server(lab):
+async def simulated_server(lab, *, sandbox, resource_client):
+    assert sandbox is False and resource_client is None
     await asyncio.sleep(.1)
     async with await AsyncArenaOwner.create(EchoHandler, timeout=5) as owner:
         result = await owner.apply(Command('control', 1., 1, b'\\x01\\x00'))

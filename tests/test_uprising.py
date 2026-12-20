@@ -87,7 +87,7 @@ class UprisingTests(TestCase):
         self.assertEqual(arena.uprising.elixir(owner.entity_id), 38)
         self.assertEqual(arena.uprising.elixir(enemy.entity_id), 6)
         events = arena.drain_events()
-        message = b'\x13\xb0\x26\x00'
+        message = b'\x13\xb1\x26\x00'
         self.assertEqual(uprising_elixir_message(38), message)
         self.assertIn(message, event_messages(arena, arena.players[1], events))
         self.assertNotIn(message, event_messages(arena, arena.players[2], events))
@@ -256,7 +256,7 @@ class UprisingTests(TestCase):
         self.assertEqual(allied_reload_message(arena, player, enemy), b'')
         state.on_respawn(tank.entity_id)
         self.assertTrue(uprising_passive_message(state, tank.entity_id))
-        enabled = b'\x13\xb4\x01'
+        enabled = b'\x13\xb5\x01'
         self.assertEqual(enemy_reload_visibility_message(True), enabled)
         self.assertIn(enabled, reconnect_message_parts(arena, player))
         self.assertNotIn(enabled, reconnect_message_parts(arena, arena.players[2]))

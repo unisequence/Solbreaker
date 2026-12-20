@@ -23,7 +23,7 @@ class TournamentObserverTests(unittest.TestCase):
     def test_spawn_binds_observed_vehicle_without_replacing_own_id(self):
         own = self.observer.vehicle_id
         target = self.fighter.vehicle_id
-        set_own_id = b'\x13\xa6' + struct.pack('<I', own)
+        set_own_id = b'\x13\xa7' + struct.pack('<I', own)
         set_observed = b'\x13\x41' + struct.pack('<I', target)
         forced_position = b'\x14' + struct.pack('<III6f', self.observer.avatar_id,
                                                self.arena.space_id, target, 0, 0, 0, 0, 0, 0)
@@ -41,7 +41,7 @@ class TournamentObserverTests(unittest.TestCase):
                 self.assertNotIn(own_death, parts)
 
         fighter_parts = spawn_message_parts(self.arena, self.fighter)
-        self.assertIn(b'\x13\xa6' + struct.pack('<I', target), fighter_parts)
+        self.assertIn(b'\x13\xa7' + struct.pack('<I', target), fighter_parts)
         self.assertFalse(any(part.startswith(b'\x13\x41') for part in fighter_parts))
 
     def test_spawn_does_not_bind_observed_vehicle_when_all_fighters_are_dead(self):

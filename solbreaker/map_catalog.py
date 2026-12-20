@@ -1,4 +1,4 @@
-"""Validated local map assets for the pinned compatible build 11.21 build.
+"""Validated local map assets for the pinned Blitz client.
 
 The catalog is read from the installed game's maps.yaml and scene metadata.
 Only maps whose scene and terrain metadata and first-wave spawn records match

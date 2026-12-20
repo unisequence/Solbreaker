@@ -59,24 +59,24 @@ static const MapKeyEntry k_map_keys[] = {
 /* Helpers matching battle_settings_client.S */
 static void bs_str_init(void *dst, const char *s) {
     typedef void (THISCALL *Fn)(void *, const char *);
-    ((Fn)(uintptr_t)(0x0069A7D0u + g_sb_game_delta))(dst, s);
+    ((Fn)(uintptr_t)(0x0069CD90u + g_sb_game_delta))(dst, s);
 }
 
 static void bs_str_destroy(void *dst) {
     typedef void (THISCALL *Fn)(void *);
-    ((Fn)(uintptr_t)(0x0069A720u + g_sb_game_delta))(dst);
+    ((Fn)(uintptr_t)(0x0069CCE0u + g_sb_game_delta))(dst);
 }
 
 static void bs_retain(void *obj) {
     if (!obj) return;
     typedef void (THISCALL *Fn)(void *);
-    ((Fn)(uintptr_t)(0x0093E9D0u + g_sb_game_delta))(obj);
+    ((Fn)(uintptr_t)(0x00942010u + g_sb_game_delta))(obj);
 }
 
 static void bs_release(void *obj) {
     if (!obj) return;
     typedef void (THISCALL *Fn)(void *);
-    ((Fn)(uintptr_t)(0x0093E4C0u + g_sb_game_delta))(obj);
+    ((Fn)(uintptr_t)(0x00941A80u + g_sb_game_delta))(obj);
 }
 
 static void bs_destroy_view(void *view) {
@@ -92,11 +92,11 @@ void bs_set_int(void *view, const char *name, int32_t value) {
     typedef void (THISCALL *AnyIntFn)(void *, const int32_t *, uint32_t);
     typedef void (THISCALL *SetParamFn)(void *, const void *, const void *);
     typedef void (THISCALL *AnyDtorFn)(void *);
-    ((AnyIntFn)(uintptr_t)(0x006B9450u + d))(any_buf, &value, 1u);
+    ((AnyIntFn)(uintptr_t)(0x006BA6D0u + d))(any_buf, &value, 1u);
     bs_str_init(str_buf, name);
-    ((SetParamFn)(uintptr_t)(0x007346D0u + d))(view, str_buf, any_buf);
+    ((SetParamFn)(uintptr_t)(0x00736850u + d))(view, str_buf, any_buf);
     bs_str_destroy(str_buf);
-    ((AnyDtorFn)(uintptr_t)(0x006A4720u + d))(any_buf + 4);
+    ((AnyDtorFn)(uintptr_t)(0x006A5C70u + d))(any_buf + 4);
 }
 
 static void bs_set_bool(void *view, const char *name, uint8_t value) {
@@ -106,11 +106,11 @@ static void bs_set_bool(void *view, const char *name, uint8_t value) {
     typedef void (THISCALL *AnyBoolFn)(void *, const uint8_t *, uint32_t);
     typedef void (THISCALL *SetParamFn)(void *, const void *, const void *);
     typedef void (THISCALL *AnyDtorFn)(void *);
-    ((AnyBoolFn)(uintptr_t)(0x00717250u + d))(any_buf, &value, 1u);
+    ((AnyBoolFn)(uintptr_t)(0x007190f0u + d))(any_buf, &value, 1u);
     bs_str_init(str_buf, name);
-    ((SetParamFn)(uintptr_t)(0x007346D0u + d))(view, str_buf, any_buf);
+    ((SetParamFn)(uintptr_t)(0x00736850u + d))(view, str_buf, any_buf);
     bs_str_destroy(str_buf);
-    ((AnyDtorFn)(uintptr_t)(0x006A4720u + d))(any_buf + 4);
+    ((AnyDtorFn)(uintptr_t)(0x006A5C70u + d))(any_buf + 4);
 }
 
 static void bs_settings_get(void *form_ctrl) {
@@ -118,12 +118,12 @@ static void bs_settings_get(void *form_ctrl) {
     typedef void *(THISCALL *GetMgrFn)(void *);
     typedef void *(THISCALL *GetSvcFn)(void *);
     typedef void (THISCALL *SendReqFn)(void *, int32_t, int32_t, int32_t, const void *, const void *, int32_t, int32_t, int32_t);
-    void *mgr = ((GetMgrFn)(uintptr_t)(0x00D55DC0u + d))(form_ctrl);
+    void *mgr = ((GetMgrFn)(uintptr_t)(0x00C82690u + d))(form_ctrl);
     void *svc = ((GetSvcFn)FIELD(FIELD(mgr, 0), 0x30))(mgr);
     uint8_t title[24], empty[24];
     bs_str_init(title, "SolbreakerBotV4!");
     bs_str_init(empty, "");
-    ((SendReqFn)(uintptr_t)(0x01716670u + d))(svc, -1, 0, 0x3FF, title, empty, 0, 1, 0);
+    ((SendReqFn)(uintptr_t)(0x0185df70u + d))(svc, -1, 0, 0x3FF, title, empty, 0, 1, 0);
     bs_str_destroy(title);
     bs_str_destroy(empty);
 }
@@ -147,7 +147,7 @@ static void __cdecl bs_handle_reply(uint8_t *ctrl, uint32_t code, uint32_t value
                     uint8_t str_buf[24];
                     bs_str_init(str_buf, k_map_keys[i].key);
                     typedef void (THISCALL *SetMapFn)(void *, const void *);
-                    ((SetMapFn)(uintptr_t)(0x01E91CF0u + d))(ctrl + 0x144, str_buf);
+                    ((SetMapFn)(uintptr_t)(0x01E677B0u + d))(ctrl + 0x144, str_buf);
                     bs_str_destroy(str_buf);
                     break;
                 }
@@ -179,7 +179,7 @@ __asm__(
     "call _bs_handle_reply\n"
     "addl $12, %esp\n"
     "popal\n"
-    "pushl $0x01e92bcc\n"
+    "pushl $0x01e686cc\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -190,7 +190,7 @@ __asm__(
     "2:\n"
     "cmpl $15, 12(%ebp)\n"
     "jne 3f\n"
-    "pushl $0x01e92b17\n"
+    "pushl $0x01e68617\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -199,7 +199,7 @@ __asm__(
     "popfl\n"
     "ret\n"
     "3:\n"
-    "pushl $0x01e92bad\n"
+    "pushl $0x01e686ad\n"
     "pushfl\n"
     "pushl %eax\n"
     "movl _g_sb_game_delta, %eax\n"
@@ -209,12 +209,12 @@ __asm__(
     "ret\n"
 );
 
-/* Standalone battle settings form (replaces 0x1A5DA50) */
+/* Standalone battle settings form (replaces 0x1AFC300) */
 static void *bs_child(void *parent, const char *name) {
     uint8_t str_buf[24];
     bs_str_init(str_buf, name);
     typedef void *(THISCALL *FindFn)(void *, const void *);
-    void *found = ((FindFn)(uintptr_t)(0x00CDE480u + g_sb_game_delta))(parent, str_buf);
+    void *found = ((FindFn)(uintptr_t)(0x00D4A950u + g_sb_game_delta))(parent, str_buf);
     bs_str_destroy(str_buf);
     return found;
 }
@@ -228,14 +228,14 @@ static void *bs_load_control(void *picker, const char *pkg_path, uint32_t pkg_le
     typedef void (THISCALL *PathDtorFn)(void *);
     typedef void *(THISCALL *GetCtrlFn)(void *, const void *);
 
-    ((PathInitFn)(uintptr_t)(0x0099AF60u + d))(path_buf, pkg_path, pkg_len);
-    ((LoadPkgFn)(uintptr_t)(0x00759510u + d))(picker, &pkg, path_buf);
-    ((PathDtorFn)(uintptr_t)(0x006AAFB0u + d))(path_buf);
+    ((PathInitFn)(uintptr_t)(0x009A3460u + d))(path_buf, pkg_path, pkg_len);
+    ((LoadPkgFn)(uintptr_t)(0x00736580u + d))(picker, &pkg, path_buf);
+    ((PathDtorFn)(uintptr_t)(0x006AC470u + d))(path_buf);
     if (!pkg) return NULL;
 
     uint8_t str_buf[24];
     bs_str_init(str_buf, ctrl_name);
-    void *ctrl = ((GetCtrlFn)(uintptr_t)(0x00CE3490u + d))(pkg, str_buf);
+    void *ctrl = ((GetCtrlFn)(uintptr_t)(0x00BDCB30u + d))(pkg, str_buf);
     if (ctrl) bs_retain(ctrl);
     bs_str_destroy(str_buf);
     bs_release(pkg);
@@ -248,7 +248,7 @@ static void *THISCALL bs_settings_destroy(uint8_t *self, uint32_t flags) {
     void *screen = (void *)FIELD(self, 0x1BC);
     void *picker_content = (void *)FIELD(self, 0x1C0);
     typedef void *(THISCALL *OrigDtorFn)(void *, uint32_t);
-    void *res = ((OrigDtorFn)(uintptr_t)(0x01E7E270u + d))(self, flags);
+    void *res = ((OrigDtorFn)(uintptr_t)(0x01E57590u + d))(self, flags);
     bs_destroy_view(adapter);
     if (screen) {
         void *parent = (void *)FIELD(screen, 0x38);
@@ -260,7 +260,7 @@ static void *THISCALL bs_settings_destroy(uint8_t *self, uint32_t flags) {
     }
     if (picker_content) {
         typedef void (THISCALL *SetVisFn)(void *, uint32_t);
-        ((SetVisFn)(uintptr_t)(0x00D05020u + d))(picker_content, 1u);
+        ((SetVisFn)(uintptr_t)(0x00D66EE0u + d))(picker_content, 1u);
         bs_release(picker_content);
     }
     return res;
@@ -289,29 +289,29 @@ static void THISCALL sb_settings_open(uint8_t *picker) {
     void *header_ui = bs_child(screen, "Header");
     if (!header_ui) goto done;
     typedef void (__cdecl *MakeHeaderFn)(void **, void *, uint32_t);
-    ((MakeHeaderFn)(uintptr_t)(0x019142F0u + d))(&header_ctrl, header_ui, FIELD(picker, 0x120));
+    ((MakeHeaderFn)(uintptr_t)(0x019B7300u + d))(&header_ctrl, header_ui, FIELD(picker, 0x120));
     if (!header_ctrl) goto done;
 
     void *content_ui = bs_child(screen, "Content");
     if (!content_ui) goto done;
     typedef void (__cdecl *MakeAdapterFn)(void **, void **);
-    ((MakeAdapterFn)(uintptr_t)(0x012741D0u + d))(&adapter, &content_ui);
+    ((MakeAdapterFn)(uintptr_t)(0x01270C20u + d))(&adapter, &content_ui);
     if (!adapter) goto done;
 
     right_ctrl = bs_load_control(picker, k_right_pkg, sizeof(k_right_pkg) - 1, "HeaderRight");
     if (!right_ctrl) goto done;
     typedef void (__cdecl *MakeFormViewFn)(void **, uint32_t);
-    ((MakeFormViewFn)(uintptr_t)(0x01E6E0A0u + d))(&form_view, FIELD(picker, 0x120) + 0x14u);
+    ((MakeFormViewFn)(uintptr_t)(0x01E49DC0u + d))(&form_view, FIELD(picker, 0x120) + 0x14u);
     if (!form_view) goto done;
 
     typedef void *(__cdecl *NewFn)(uint32_t);
-    form_ctrl = (uint8_t *)((NewFn)(uintptr_t)(0x025D667Eu + d))(0x22Cu);
+    form_ctrl = (uint8_t *)((NewFn)(uintptr_t)(0x02611D2Eu + d))(0x22Cu);
     if (!form_ctrl) goto done;
 
     void *moved_view = form_view;
     form_view = NULL;
     typedef void *(THISCALL *FormCtorFn)(void *, void *, void *, void *, void **, void **, uint32_t);
-    ((FormCtorFn)(uintptr_t)(0x01E76630u + d))(
+    ((FormCtorFn)(uintptr_t)(0x01E50510u + d))(
         form_ctrl, moved_view, adapter, picker + 0x120, &header_ctrl, &right_ctrl, 0u);
 
     *(void **)(form_ctrl + 0x1B8) = adapter;
@@ -329,7 +329,7 @@ static void THISCALL sb_settings_open(uint8_t *picker) {
 
     bs_retain(picker_content);
     typedef void (THISCALL *SetVisFn)(void *, uint32_t);
-    ((SetVisFn)(uintptr_t)(0x00D05020u + d))(picker_content, 0u);
+    ((SetVisFn)(uintptr_t)(0x00D66EE0u + d))(picker_content, 0u);
 
     typedef void (THISCALL *AddCtrlFn)(void *, void *);
     ((AddCtrlFn)FIELD(FIELD(picker_root, 0), 0x2C))(picker_root, (void *)FIELD(form_ctrl, 0x1BC));
@@ -351,7 +351,7 @@ done:
 
 void sb_battle_settings_install(void) {
     int ok = 0;
-    ok += sb_hook_jmp(0x1A5DA50u - SB_LINKED_IMAGE_BASE, (const void *)&sb_settings_open, 5u);
-    ok += sb_hook_jmp(0x1E92B0Du - SB_LINKED_IMAGE_BASE, (const void *)&sb_settings_reply_stub, 10u);
+    ok += sb_hook_jmp(0x1AFC300u - SB_LINKED_IMAGE_BASE, (const void *)&sb_settings_open, 5u);
+    ok += sb_hook_jmp(0x1E6860Du - SB_LINKED_IMAGE_BASE, (const void *)&sb_settings_reply_stub, 10u);
     sb_log_kv_int("[battle_settings] Runtime hooks installed=", ok);
 }

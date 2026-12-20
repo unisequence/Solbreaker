@@ -54,7 +54,7 @@ The license and notices are identical in both runtime versions.
 
 ## World of Tanks Blitz and Steam
 
-World of Tanks Blitz, its client, game data and trademarks belong to their respective rightsholders. Wargaming identifies the World of Tanks Blitz and Blitz marks in its EULA. Solbreaker uses the pinned Steam build `11.21.0.1235_7376187`, app 444200, depot 444202, supplied separately by the user. The launcher can invoke Steam's depot download workflow for the user's authenticated Steam account.
+World of Tanks Blitz, its client, game data and trademarks belong to their respective rightsholders. Wargaming identifies the World of Tanks Blitz and Blitz marks in its EULA. Solbreaker uses the pinned Steam build `11.22.0.1379_7407169`, app 444200, depot 444202, supplied separately by the user. The launcher can invoke Steam's depot download workflow for the user's authenticated Steam account.
 
 Game-derived file names, sizes and SHA-256 values are included as an integrity catalog. Resource readers and compatibility patches operate on the user's local game installation. The current launcher background was generated from a text-only description, as documented below.
 

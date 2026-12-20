@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import big_boss, diagnostics, mad_games, uprising
 from .cipher import PacketCipher, encrypt_packet, decrypt_packet
-from .mercury import parse_packet, base_elements, encode_reply, encode_packet, RELIABLE, ReliableInbox
+from .mercury import MAX_DATAGRAM, parse_packet, base_elements, encode_reply, encode_packet, RELIABLE, ReliableInbox
 from .account import create_account, show_gui, account_method, pickle_document, command_header, command_response, local_http_response, resource_response
 from .account import spa_token_response
 from .account import CLIENT_OPTIONS_SAVE, client_options_loaded, client_options_saved
@@ -2327,6 +2327,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             while pos < len(buf):
                 b = buf[pos]
                 pos += 1
+                if shift == 63 and b > 1:
+                    raise ValueError('Protobuf varint exceeds uint64')
                 value |= (b & 0x7f) << shift
                 if not (b & 0x80):
                     return value, pos
@@ -2340,6 +2342,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             while pos < len(buf):
                 tag, pos = _varint(buf, pos)
                 field, wire = tag >> 3, tag & 7
+                if not 1 <= field < 1 << 29:
+                    raise ValueError('Invalid protobuf field number')
                 if wire == 0:
                     val, pos = _varint(buf, pos)
                 elif wire == 2:
@@ -2347,10 +2351,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     if pos + length > len(buf):
                         raise ValueError('Truncated protobuf length-delimited field')
                     val, pos = buf[pos:pos + length], pos + length
-                elif wire == 1:
-                    val, pos = buf[pos:pos + 8], pos + 8
-                elif wire == 5:
-                    val, pos = buf[pos:pos + 4], pos + 4
+                elif wire in (1, 5):
+                    width = 8 if wire == 1 else 4
+                    if pos + width > len(buf):
+                        raise ValueError('Truncated fixed-width protobuf field')
+                    val, pos = buf[pos:pos + width], pos + width
                 else:
                     raise ValueError('Unsupported protobuf wire type')
                 out[field] = val
@@ -2743,7 +2748,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if not self.server.network.allows(addr[0]):
             self.server.event('base_address_denied')
             return
-        if len(data) > 4096:
+        if len(data) > MAX_DATAGRAM:
             return
         client = self.clients.get(addr)
         try:
@@ -2795,10 +2800,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     def _send_account_sync(self, addr, client, request_id, previous, inventory, garage):
         progress = self.server.accounts.get(client.account_id).progress
-        # A newly created native Account needs full-sync
-        # observers, including saved hangar selection.
-        # prevRev=0 still means delta in client 11.21.
-        full_sync = client.account_revision is None and not client.training_hangar_sync
+        # Account is recreated after battle, but AccountSyncData retains the
+        # revision sent in command 100. Omitting prevRev then makes 11.22
+        # compare the cached revision to zero and request the profile again.
+        # A fresh login still needs a full snapshot for the hangar observers.
+        full_sync = (client.account_revision is None and previous <= 0
+                     and not client.training_hangar_sync)
         snapshot = account_snapshot(None if full_sync else previous,
             self.server.manifest["game"], progress, inventory, garage=garage,
             training_return=self.choosing_training_tank(client.account_id),
@@ -3032,6 +3039,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             # The native reserved ID 202 means NO_RESPONSE.
                             continue
                         if kind == 140 and command_id == 100:
+                            if len(body) < 12:
+                                raise ValueError('Truncated account synchronization request')
                             previous = struct.unpack_from("<q", body, 4)[0]
                             self._handle_account_sync(addr, client, request_id, previous)
                             continue
@@ -3054,7 +3063,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                         elif command_id == 308 and self.progression is not None:
                             response = self.module_purchase(client,kind,body,request_id)
                         elif command_id == 1900:
-                            # DiarySync, writer 0x1462170: doCmdStr with a raw
+                            # DiarySync, writer 0x145f520: doCmdStr with a raw
                             # Diary.proto. Field 25 records the 7x7 notice.
                             if kind != 144:
                                 raise ValueError('Unsupported diary command envelope')
@@ -3071,7 +3080,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                 request_id, -2, message="Local HTTP operation is not implemented")
                         elif command_id == 1500:
                             # The pinned requester uses doCmdInt3: arena UID
-                            # followed by two zero int32 arguments (0x1447a29).
+                            # followed by two zero int32 arguments (0x1445f89).
                             # Retain the former UID-only local request as well.
                             valid = len(body)==12 or (len(body)==20 and body[12:]==b'\0'*8)
                             unique_id = struct.unpack_from('<Q',body,4)[0] if valid else None

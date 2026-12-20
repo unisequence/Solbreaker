@@ -1,4 +1,4 @@
-"""Modular WoT PC -> Blitz 11.21 vehicle importer package."""
+"""Modular WoT PC -> Blitz vehicle importer package."""
 from .core import (
     BIN_SECTION_MAGIC,
     PACKED_XML_MAGIC,

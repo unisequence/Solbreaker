@@ -156,6 +156,16 @@ def _ammo_layout(prefs, key):
     return next((entry for entry in prefs['layouts'] if (entry['turret_cd'], entry['gun_cd']) == key), None)
 
 
+def _remap_ammo(pairs, changes):
+    """Translate CD/count pairs without changing order, quantity or currency."""
+    result = list(pairs)
+    for i in range(0, len(result), 2):
+        cd = result[i]
+        if abs(cd) in changes:
+            result[i] = changes[abs(cd)] * (-1 if cd < 0 else 1)
+    return result
+
+
 def _seed_ammo_layout(prefs, key, allowed, counts, *, credit_shells=()):
     if _ammo_layout(prefs, key) is not None:
         return False
@@ -329,6 +339,7 @@ class GarageStore:
         self.db = account_store.db
         if self.db.in_transaction:
             raise RuntimeError('GarageStore cannot be created inside an active transaction')
+        account_store.backup_before_catalog_upgrade()
         for statement in (
             '''CREATE TABLE IF NOT EXISTS garage_vehicles (
                 account_id INTEGER NOT NULL REFERENCES accounts(id),
@@ -342,6 +353,9 @@ class GarageStore:
             '''CREATE TABLE IF NOT EXISTS garage_research (
                 account_id INTEGER NOT NULL REFERENCES accounts(id),
                 item_cd INTEGER NOT NULL, PRIMARY KEY(account_id,item_cd))''',
+            '''CREATE TABLE IF NOT EXISTS garage_migrations (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, PRIMARY KEY(account_id,name))''',
             '''CREATE TABLE IF NOT EXISTS garage_operations (
                 account_id INTEGER NOT NULL REFERENCES accounts(id),
                 operation_id TEXT NOT NULL, request_json TEXT NOT NULL,
@@ -733,6 +747,66 @@ class GarageStore:
             if extra_research:
                 self._add_research(ctx, extra_research)
         return self._run(account_id, None, dict(op='provision_catalog'), action)
+
+    def migrate_catalog(self, account_id, convert, unlocks, shell_changes):
+        """Upgrade 11.21 modules and ammunition before granting 11.22 vehicles."""
+        migration = 'catalog-11.22'
+        if self.db.execute('SELECT 1 FROM garage_migrations WHERE account_id=? AND name=?',
+                           (account_id, migration)).fetchone():
+            return
+
+        def action(ctx):
+            if not self.db.execute('INSERT OR IGNORE INTO garage_migrations VALUES (?,?)',
+                                   (account_id, migration)).rowcount:
+                return
+            if not self._initialized(account_id):
+                # Legacy accounts can have a selected vehicle but no garage rows yet.
+                descriptor, shells, _ = _inventory(ctx.inventory)
+                updated, _, gun = convert(descriptor)
+                ammo = _remap_ammo(shells, shell_changes.get(gun, {}))
+                if updated != descriptor or ammo != shells:
+                    ctx.project(updated, ammo)
+                    ctx.changed = True
+                return
+            selected = self.db.execute('SELECT selected_id FROM garage_profiles WHERE account_id=?',
+                                       (account_id,)).fetchone()[0]
+            known = {row[0] for row in self.db.execute(
+                'SELECT item_cd FROM garage_research WHERE account_id=?', (account_id,))}
+            self._add_research(ctx, (new for old, new in unlocks if old in known))
+            rows = self.db.execute('SELECT * FROM garage_vehicles WHERE account_id=?',
+                                   (account_id,)).fetchall()
+            for row in rows:
+                descriptor, engine, gun = convert(row['descriptor'])
+                changes = shell_changes.get(gun, {})
+                prefs = _load_prefs(self.db, account_id, row['inventory_id'])
+                if prefs is not None:
+                    saved = False
+                    for entry in prefs['layouts']:
+                        layout = _remap_ammo(entry['shells'], shell_changes.get(entry['gun_cd'], {}))
+                        if layout != entry['shells']:
+                            entry['shells'] = layout
+                            saved = True
+                    free = {changes.get(cd, cd): n for cd, n in prefs['free'].items()}
+                    if saved or free != prefs['free']:
+                        _store_prefs(self.db, account_id, row['inventory_id'], dict(prefs, free=free))
+                        ctx.changed = True
+                if engine is None and not changes:
+                    continue
+                config = json.loads(row['configuration'])
+                current = json.loads(row['shells'])
+                shells = _remap_ammo(current, changes)
+                if engine is not None:
+                    config['engine'] = engine
+                elif shells == current:
+                    continue
+                self.db.execute(
+                    'UPDATE garage_vehicles SET descriptor=?,configuration=?,shells=? '
+                    'WHERE account_id=? AND inventory_id=?',
+                    (descriptor, _dump(config), _dump(shells), account_id, row['inventory_id']))
+                if row['inventory_id'] == selected:
+                    ctx.project(descriptor, shells)
+                ctx.changed = True
+        self._run(account_id, None, {}, action)
 
     def ensure(self, account_id, *, researched=()):
         items = _ints(researched, 'researched')

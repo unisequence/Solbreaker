@@ -14,8 +14,36 @@ from solbreaker.steam_depot import DOWNLOAD_COMMAND, bundled_downloader, find_de
 
 
 class SteamDepotTests(unittest.TestCase):
+    def test_published_catalog_is_the_stock_manifest_and_transition_matches_it(self):
+        from solbreaker import steam_depot
+        from solbreaker.build_info import BUILD_SHA256
+
+        files = json.loads(gzip.decompress(steam_depot.CATALOG.read_bytes()))
+        catalog = {name: digest for name, _, digest in files}
+        self.assertEqual(len(files), len(catalog))
+        self.assertEqual((len(files), sum(size for _, size, _ in files)), (46794, 22172375140))
+        self.assertEqual(catalog['wotblitz.exe'], BUILD_SHA256)
+        # A local Steam overlay once leaked into the generated catalog and
+        # displaced a locale and the stock Russian crew audio.
+        self.assertTrue({'version.dll', 'subtitles.json', 'subtitles_font.ttf',
+                         'subtitles_overlay.log'}.isdisjoint(catalog))
+        self.assertEqual(catalog['locales/en-US.pak'],
+                         'bffb4fdfbfd56706f704682acce9ac7c8a86e334000a00e1c9ca7c24b4b4b9f0')
+        self.assertEqual(catalog['Data/WwiseSound/ru/voiceover_crew.bnk.dvpl'],
+                         '2c084c60843a3fddf8acf5324e3f4e68fad48e7dbf5c0868493fe32680c4679a')
+        delta = json.loads(steam_depot.UPGRADE_INDEX.read_bytes())
+        self.assertEqual(delta['changed']['wotblitz.exe'], steam_depot.PREVIOUS_SHA256)
+        self.assertTrue(catalog.keys().isdisjoint(delta['removed']))
+        self.assertTrue(all(catalog[name] != old for name, old in delta['changed'].items()))
+        self.assertEqual(len(delta['removed']), 59)
+        self.assertEqual(len(delta['reuse']), 22)
+        previous = {**catalog, **delta['changed'], **delta['removed']}
+        for new, old in delta['reuse'].items():
+            self.assertEqual(catalog[new], previous[old])
+        self.assertEqual(sum(map(len, delta['relocated'].values())), 5)
+
     def test_command_requests_the_pinned_manifest(self):
-        self.assertEqual(DOWNLOAD_COMMAND, 'download_depot 444200 444202 7369903689024228557')
+        self.assertEqual(DOWNLOAD_COMMAND, 'download_depot 444200 444202 7030987145872185581')
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux executable permissions')
     def test_bundled_downloader_repairs_permissions_from_old_updater(self):

@@ -151,35 +151,36 @@ class ProgressionShellMigrationTests(unittest.TestCase):
         self.assertEqual(store.get(1).progress['credits'], before + expected_refund)
 
     def test_prepare_migrates_obsolete_equipment_device_for_preset(self):
-        from solbreaker.loadouts import native_inventory
+        from solbreaker.loadouts import load_catalog, native_inventory
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         store = AccountStore(Path(temporary.name))
         self.addCleanup(store.close)
         progression = ProgressionService(store, PILOT_CLIENT)
-        snap = progression.prepare(1)
-        # Grant EBR 75 (drumGunVehiclePreset, slot 0 has improvedVentilation / calibratedShells, not rammer)
-        try:
-            snap = progression.grant(1, 'france/F106_Panhard_EBR_75_Mle1954')
-        except ValueError:
-            self.skipTest('EBR 75 not installed in pilot client')
-        ebr = snap['vehicles'][-1]
+        # Stock 11.22 Jezevec has the same no-rammer preset as the optional
+        # EBR 75. A grant error for an installed vehicle must fail the test.
+        key = 'france/F106_Panhard_EBR_75_Mle1954'
+        if not (PILOT_CLIENT/'Data/XML/item_defs/vehicles'/(key+'.xml.dvpl')).is_file():
+            key = 'usa/A201_Jezevec'
+        self.assertEqual(load_catalog(PILOT_CLIENT).vehicle_preset(*key.split('/')),
+                         'drumGunVehiclePreset')
+        vehicle = progression.grant(1, key)['vehicles'][-1]
         stale_devices = ['rammer'] + [None] * 8
         with store.db:
             store.db.execute(
                 'INSERT OR REPLACE INTO garage_loadouts VALUES (?,?,?,?,?,?)',
-                (1, ebr['id'], json.dumps(stale_devices), 1,
+                (1, vehicle['id'], json.dumps(stale_devices), 1,
                  json.dumps([None, None, None]), json.dumps([None, None, None])))
 
         restarted = ProgressionService(store, PILOT_CLIENT)
         migrated = restarted.prepare(1)
-        migrated_ebr = next(v for v in migrated['vehicles'] if v['id'] == ebr['id'])
-        self.assertNotEqual(migrated_ebr['loadout']['devices'][0], 'rammer')
-        self.assertIsNotNone(migrated_ebr['loadout']['devices'][0])
+        updated = next(v for v in migrated['vehicles'] if v['id'] == vehicle['id'])
+        self.assertNotEqual(updated['loadout']['devices'][0], 'rammer')
+        self.assertIsNotNone(updated['loadout']['devices'][0])
         # native_inventory must serialize cleanly without tuple.index ValueError
-        inv, states = native_inventory(PILOT_CLIENT, migrated['vehicles'])
-        self.assertIn(ebr['type_cd'], states)
-        self.assertEqual(states[ebr['type_cd']][0][0], 0)
+        _, states = native_inventory(PILOT_CLIENT, migrated['vehicles'])
+        self.assertIn(vehicle['type_cd'], states)
+        self.assertEqual(states[vehicle['type_cd']][0][0], 0)
 
 
 if __name__ == '__main__':

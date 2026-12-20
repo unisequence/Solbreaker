@@ -9,6 +9,8 @@ from collections import OrderedDict
 import socket
 import sys
 
+from .mercury import MAX_DATAGRAM
+
 
 class SourceDatagramTransport(asyncio.DatagramTransport):
     MAX_PEERS=1024
@@ -26,9 +28,9 @@ class SourceDatagramTransport(asyncio.DatagramTransport):
         for _ in range(self.READ_BATCH):
             try:
                 if self.track_source:
-                    data,control,flags,addr=self.socket.recvmsg(4097,socket.CMSG_SPACE(12))
+                    data,control,flags,addr=self.socket.recvmsg(MAX_DATAGRAM+1,socket.CMSG_SPACE(12))
                 else:
-                    data,addr=self.socket.recvfrom(4097)
+                    data,addr=self.socket.recvfrom(MAX_DATAGRAM+1)
             except (BlockingIOError,InterruptedError):return
             except OSError as exc:
                 if not self.closed:self.protocol.error_received(exc)

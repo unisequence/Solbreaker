@@ -92,7 +92,7 @@ def main(argv=None):
     t49.add_argument('--source', type=Path, required=True)
     stock_exe = commands.add_parser(
         'restore-stock-exe',
-        help='Download only stock 11.21 wotblitz.exe (~74 MB) via DepotDownloader QR',
+        help='Download only stock 11.22 wotblitz.exe (~74 MB) via DepotDownloader QR',
     )
     stock_exe.add_argument('--lab', type=Path, required=True)
     for mode in ('gui', 'tui'):
@@ -130,7 +130,7 @@ def main(argv=None):
     origin.add_argument('--url')
     downloading = commands.add_parser(
         'download-depot',
-        help='Download pinned 11.21 Steam depot via DepotDownloader QR (server-only -filelist by default)',
+        help='Download pinned 11.22 Steam depot via DepotDownloader QR (server-only -filelist by default)',
     )
     downloading.add_argument('--dir', type=Path, default=None, help='Target directory for downloaded depot files')
     downloading.add_argument('--full', action='store_true', help='Download the full ~20.8 GB depot instead of server-only ~1 GB')

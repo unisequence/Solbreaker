@@ -30,6 +30,71 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.addCleanup(self.window.close)
 
+    def test_previous_client_offers_upgrade_before_play_or_setup(self):
+        import json
+        from unittest.mock import patch
+        from solbreaker import steam_depot
+        from solbreaker.desktop_i18n import tr
+
+        lab = Path(self.window.manager.settings.client)
+        (lab/'client').mkdir(parents=True)
+        (lab/'client/wotblitz.exe').touch()
+        (lab/'manifest.json').write_text(json.dumps(dict(
+            client_only=True, resource_policy='copy', client=str(lab/'client'),
+            game=str(self.root/'former-game'), version=steam_depot.PREVIOUS_VERSION,
+            exe_sha256=steam_depot.PREVIOUS_SHA256)))
+        self.window.refresh_status()
+        self.assertFalse(self.window.launch_requirements()[1])
+        self.assertEqual(self.window.play_button.text(), tr('Обновить до 11.22'))
+        with (patch.object(self.window, 'upgrade_client') as upgrade,
+              patch.object(self.window, 'enter_onboarding') as onboarding):
+            self.window.maybe_start_first_run_wizard()
+            self.window.play_button.click()
+            upgrade.assert_called_once()
+            onboarding.assert_not_called()
+
+    def test_upgrade_worker_propagates_cancel_and_retryable_errors(self):
+        from unittest.mock import patch
+        from solbreaker.desktop_depot import UpgradeWorker
+
+        for error in (InterruptedError(), ValueError('bad catalog')):
+            worker = UpgradeWorker(self.window, self.window.manager.settings, self.root/'receipt')
+            with patch('solbreaker.client_upgrade.upgrade', side_effect=error):
+                worker.run()
+            self.assertIsNone(worker.result)
+            self.assertEqual(worker.cancelled, isinstance(error, InterruptedError))
+            self.assertEqual(worker.error, str(error))
+
+    def test_local_upgrade_only_contacts_steam_after_opt_in_and_only_for_missing_files(self):
+        from unittest.mock import patch
+        from solbreaker.desktop_depot import UpgradeWorker
+
+        filelist = self.root/'delta.txt'
+        for missing, accept in (([], False), (['Data/voice'], False), (['Data/voice'], True)):
+            filelist.write_text('Data/stock\nData/voice\n')
+            worker = UpgradeWorker(self.window, self.window.manager.settings,
+                                   self.root/'receipt', self.root/'local')
+            prompts = []
+            def choose(count, name):
+                prompts.append((count, name))
+                if accept:
+                    worker.allow_steam.set()
+            worker.local_incomplete.connect(choose)
+            with (patch('solbreaker.steam_depot.local_delta', return_value=missing),
+                  patch.object(worker, 'fetch_steam') as download,
+                  patch.object(worker, 'isInterruptionRequested', return_value=not accept)):
+                if missing and not accept:
+                    with self.assertRaises(InterruptedError):
+                        worker.fetch(self.root, filelist)
+                else:
+                    worker.fetch(self.root, filelist)
+                self.assertEqual(prompts, [(1, 'Data/voice')] if missing else [])
+                if accept:
+                    download.assert_called_once_with(self.root, filelist)
+                    self.assertEqual(filelist.read_text().splitlines(), missing)
+                else:
+                    download.assert_not_called()
+
     def test_benchmark_settings_reach_the_managed_command(self):
         from dataclasses import replace
         from unittest.mock import patch
@@ -91,7 +156,7 @@ class DesktopTests(unittest.TestCase):
             self.window.poll()
             self.window.poll()
             opened.assert_called_once()
-            self.assertEqual(opened.call_args.args[0].toLocalFile(), str(report))
+            self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), report)
 
             self.window.benchmark_report_button.click()
             self.assertEqual(opened.call_count, 2)
@@ -127,12 +192,12 @@ class DesktopTests(unittest.TestCase):
     def test_exact_build_compatibility_caption_in_both_languages(self):
         from PySide6.QtWidgets import QLabel
         from solbreaker.build_info import COMPATIBILITY
-        self.assertEqual(COMPATIBILITY, 'Compatible with build 11.21.0.1235_7376187')
+        self.assertEqual(COMPATIBILITY, 'Compatible with build 11.22.0.1379_7407169')
         for language in (0, 1):
             self.window.language_picker.setCurrentIndex(language)
             self.app.processEvents()
             captions = [item for item in self.window.findChildren(QLabel)
-                        if item.text() == '11.21.0.1235' or item.text() == COMPATIBILITY]
+                        if item.text() == '11.22.0.1379' or item.text() == COMPATIBILITY]
             self.assertGreaterEqual(len(captions), 1)
     def test_preparation_stage_updates_activity(self):
         import json
@@ -259,7 +324,7 @@ class DesktopTests(unittest.TestCase):
             self.window.replay_folder_button.click()
         run.assert_called_once_with('play', replay=str(replay))
         self.assertTrue(replays.is_dir())
-        self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(replays))
+        self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), replays)
 
     def test_play_runs_without_wot_pc_and_optional_dialog_installs_on_demand(self):
         from unittest.mock import patch
@@ -490,6 +555,27 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.window.heading.text(), 'С друзьями')
         self.assertEqual(Settings.load(self.config).gui_language, 'ru')
+
+    def test_download_cleanup_failure_releases_the_lock_and_restores_controls(self):
+        from unittest.mock import Mock
+        from PySide6.QtCore import QProcess
+        from solbreaker.desktop_depot import DepotDialog
+
+        dialog = DepotDialog(self.window)
+        self.addCleanup(dialog.deleteLater)
+        dialog.downloader = Mock()
+        dialog.downloader.readAllStandardOutput.return_value = b''
+        dialog.downloader_session = Mock()
+        dialog.downloader_session.cleanup.side_effect = PermissionError('still busy')
+        lock = dialog.download_lock = Mock()
+        dialog.set_working(True)
+        dialog.download_finished(0, QProcess.NormalExit)
+        lock.unlock.assert_called_once()
+        self.assertIsNone(dialog.downloader)
+        self.assertIsNone(dialog.downloader_session)
+        self.assertTrue(dialog.browse.isEnabled())
+        self.assertIn('DepotDownloader', dialog.status.text())
+        self.assertEqual(dialog.status.toolTip(), 'still busy')
 
     def test_english_first_run_wizard_and_download_dialog(self):
         import json

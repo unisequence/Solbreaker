@@ -1,4 +1,4 @@
-"""Configure TLS CA bundle environment for the pinned 11.21 client.
+"""Configure TLS CA bundle environment for the pinned Blitz client.
 
 Certificate-chain verification hooks live in solbreaker/native/client_dll/core_patches.c.
 """

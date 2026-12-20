@@ -7,7 +7,7 @@
 /*
  * Visual wheel steering for wheeled vehicles (4x4, 6x6, 8x8).
  *
- * Hooks the single call site (0x00876311) to TankChassis::UpdateWheels
+ * Hooks the single call site (0x0086A4A1) to TankChassis::UpdateWheels
  * (0x007C4E20). After the native code computes each wheel's X-axis spin
  * quaternion in its runtime SkeletonComponent, we detect wheeled vehicles
  * by wheel count per side (2..4; tracked tanks have >= 5) and left-multiply
@@ -366,7 +366,7 @@ typedef void (__attribute__((thiscall)) *DavaSoundStopFn)(void *event, int force
 typedef int (__attribute__((cdecl)) *AkSetRtpcFn)(
     const char *name, float value, uint64_t game_object, int transition_ms, int curve, int bypass);
 
-/* 11.21 wraps the player event in WwiseHybridSoundEvent. Its Wwise child
+/* The client wraps the player event in WwiseHybridSoundEvent. Its Wwise child
  * (+0x28) holds the normalized event name at +0x34. Never keep a borrowed
  * event pointer between updates, or act on another vehicle's engine. */
 static uint8_t __attribute__((thiscall)) sb_engine_playing_hook(void *sound_ev) {
@@ -412,14 +412,15 @@ static uint8_t __attribute__((thiscall)) sb_engine_playing_hook(void *sound_ev) 
 }
 
 void sb_wheel_steer_install(void) {
-    static const uint8_t k_expected[5] = { 0xE8u, 0x0Au, 0xEBu, 0xF4u, 0xFFu };
+    int32_t rel_w = (int32_t)(SB_SYM_WHEELS_UPDATE_FN - (SB_SYM_WHEELS_UPDATE_CALL + 5u));
+    uint8_t k_expected[5] = { 0xE8u, (uint8_t)rel_w, (uint8_t)(rel_w >> 8), (uint8_t)(rel_w >> 16), (uint8_t)(rel_w >> 24) };
     uint32_t call_rva = SB_SYM_WHEELS_UPDATE_CALL - SB_LINKED_IMAGE_BASE;
     if (!sb_verify_bytes(call_rva, k_expected, sizeof(k_expected))) {
         sb_log_str("[wheel_steer] call site bytes mismatch, skipping hook");
         return;
     }
     if (sb_hook_call(call_rva, (const void *)&sb_wheels_update_hook)) {
-        sb_log_str("[wheel_steer] hooked wheel update call at 0x00876311");
+        sb_log_str("[wheel_steer] hooked wheel update call at 0x0086A4A1");
     } else {
         sb_log_str("[wheel_steer] failed to hook wheel update call");
     }
@@ -433,14 +434,15 @@ void sb_wheel_steer_install(void) {
         sb_log_str("[wheel_steer] chassis process hook unavailable");
     }
 
-    static const uint8_t k_playing_expected[5] = { 0xE8u, 0x92u, 0xBCu, 0xFEu, 0xFFu };
-    static const uint8_t k_set_rtpc_expected[] = { 0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8, 0x65, 0xA3, 0xFF, 0xFF };
+    int32_t rel_p = (int32_t)(SB_SYM_SOUND_IS_PLAYING_FN - (SB_SYM_ENGINE_PLAYING_CALL + 5u));
+    uint8_t k_playing_expected[5] = { 0xE8u, (uint8_t)rel_p, (uint8_t)(rel_p >> 8), (uint8_t)(rel_p >> 16), (uint8_t)(rel_p >> 24) };
+    static const uint8_t k_set_rtpc_expected[7] = { 0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8 };
     uint32_t playing_rva = SB_SYM_ENGINE_PLAYING_CALL - SB_LINKED_IMAGE_BASE;
     if (sb_verify_bytes(playing_rva, k_playing_expected, sizeof(k_playing_expected)) &&
         sb_verify_bytes(SB_SYM_AK_SET_RTPC_VALUE - SB_LINKED_IMAGE_BASE,
                         k_set_rtpc_expected, sizeof(k_set_rtpc_expected)) &&
         sb_hook_call(playing_rva, (const void *)&sb_engine_playing_hook)) {
-        sb_log_str("[flight_audio] hooked engine playback check at 0x007D3019");
+        sb_log_str("[flight_audio] hooked engine playback check at 0x0086E719");
     } else {
         sb_log_str("[flight_audio] engine playback hook unavailable");
     }

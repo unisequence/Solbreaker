@@ -3,14 +3,26 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import subprocess
 import sys
 
-from package_source import GAME_CATALOG, SECRET, source_name
+from package_source import SECRET, source_name
 
 
 def git(*args):
     return subprocess.check_output(('git', *args))
+
+
+def game_catalog(revision):
+    # A client port renames the catalog. Resolve it in the tree being audited
+    # so both the old and new client hashes are checked across the transition.
+    assets = git('ls-tree', '-z', '--name-only', f'{revision}:solbreaker/assets')
+    catalogs = [name for name in assets.decode().split('\0')
+                if re.fullmatch(r'build-[0-9._]+-files\.json\.gz', name)]
+    if len(catalogs) != 1:
+        raise ValueError(f'Expected exactly one game integrity catalog in {revision}')
+    return f'solbreaker/assets/{catalogs[0]}'
 
 
 def audit(revision, base):
@@ -18,7 +30,7 @@ def audit(revision, base):
     catalog_versions = {revision, base} - {None}
     game_hashes = {
         row[2] for rev in catalog_versions
-        for row in json.loads(gzip.decompress(git('show', f'{rev}:{GAME_CATALOG}')))
+        for row in json.loads(gzip.decompress(git('show', f'{rev}:{game_catalog(rev)}')))
     }
     revisions = [revision]
     if base:

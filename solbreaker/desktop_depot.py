@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
-from tempfile import TemporaryDirectory
+from threading import Event
 import time
 
 from PySide6.QtCore import QLockFile, QProcess, QThread, QTimer, Qt, QUrl, Signal
@@ -17,6 +17,7 @@ from .build_info import STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
 from .desktop import button, document, label
 from .desktop_i18n import tr
 from .management import friendly_error
+from .staging import ProcessDirectory
 from .steam_depot import DEPOT_FOLDER, DOWNLOAD_COMMAND, bundled_downloader, find_depots, verify_depot
 
 DEPOT_PROGRESS = re.compile(r'^\s*(\d{1,3}[.,]\d{2})%\s')
@@ -170,7 +171,7 @@ class DepotDialog(QDialog):
         self.closing = False
         self.selected_game = ''
         self._manual_expanded = False
-        self.setWindowTitle(tr('Скачать WoT Blitz 11.21 — Solbreaker'))
+        self.setWindowTitle(tr('Скачать WoT Blitz 11.22 — Solbreaker'))
         self.resize(720, 520)
         self.setMinimumSize(680, 480)
         outer = QVBoxLayout(self)
@@ -186,12 +187,12 @@ class DepotDialog(QDialog):
         layout.setSpacing(14)
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
-        layout.addWidget(label(tr('Скачать WoT Blitz 11.21 из Steam'), 'heading'))
+        layout.addWidget(label(tr('Скачать WoT Blitz 11.22 из Steam'), 'heading'))
         self.intro_box = QWidget()
         intro = QVBoxLayout(self.intro_box)
         intro.setContentsMargins(0, 0, 0, 0)
         intro.setSpacing(12)
-        intro.addWidget(label(tr('Сборка WoT Blitz 11.21 занимает около 21 ГБ (~23 ГБ на одном диске вместе с клиентом). '
+        intro.addWidget(label(tr('Сборка WoT Blitz 11.22 занимает около 21 ГБ (~23 ГБ на одном диске вместе с клиентом). '
                                  'Классические текстуры T49 П (~4 МБ) докачаются автоматически.'), 'muted'))
         intro.addWidget(label(tr(
             'Файлы скачиваются напрямую с серверов Valve через открытую утилиту SteamRE/DepotDownloader. '
@@ -391,7 +392,7 @@ class DepotDialog(QDialog):
             self.status.setText(tr('Папка недоступна для записи или в неё уже скачивается сборка.'))
             return
         try:
-            self.downloader_session = TemporaryDirectory(prefix='solbreaker-depot-')
+            self.downloader_session = ProcessDirectory(prefix='solbreaker-depot-')
             resuming = download_directory(parent, self.resume_file)
             self.resume_parent = parent
         except (OSError, ValueError) as error:
@@ -578,7 +579,11 @@ class DepotDialog(QDialog):
             self.log_file = None
         self.download_lock.unlock()
         self.download_lock = None
-        self.downloader_session.cleanup()
+        cleanup_error = None
+        try:
+            self.downloader_session.cleanup()
+        except OSError as error:
+            cleanup_error = str(error)
         self.downloader_session = None
         self.stop.hide()
         self.qr.clear()
@@ -589,6 +594,10 @@ class DepotDialog(QDialog):
         self.set_working(False)
         if self.closing:
             super().reject()
+        elif cleanup_error is not None:
+            self.progress.hide()
+            self.status.setText(tr('Не удалось очистить временную папку Steam. Закрой DepotDownloader и повтори попытку.'))
+            self.status.setToolTip(cleanup_error)
         elif self.download_cancelled:
             self.progress.hide()
             self.status.setText(tr('Загрузка остановлена.'))
@@ -711,6 +720,222 @@ class DepotDialog(QDialog):
 
     def closeEvent(self, event):
         if self.downloader is not None or (self.worker and self.worker.isRunning()):
+            event.ignore()
+            self.reject()
+        else:
+            super().closeEvent(event)
+
+
+class UpgradeWorker(QThread):
+    """Run verification, QR sign-in and the final transaction off the GUI thread."""
+    progress = Signal(str, object, object)
+    qr_ready = Signal(object)
+    local_incomplete = Signal(int, str)
+
+    def __init__(self, parent, settings, receipt, local=None):
+        super().__init__(parent)
+        self.settings, self.receipt, self.local = settings, receipt, local
+        self.result = None
+        self.error = ''
+        self.cancelled = False
+        self.allow_steam = Event()
+
+    def run(self):
+        from .client_upgrade import upgrade
+        try:
+            self.result = upgrade(self.settings, self.receipt, self.fetch,
+                                  progress=self.progress.emit, cancelled=self.isInterruptionRequested)
+        except InterruptedError:
+            self.cancelled = True
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+
+    def fetch(self, target, filelist):
+        from .steam_depot import local_delta
+        if self.local:
+            missing = local_delta(self.local, target, filelist, progress=self.progress.emit,
+                                  cancelled=self.isInterruptionRequested)
+            if not missing:
+                return
+            # Keep the verified local files in this transaction. Never contact
+            # Steam during a local upgrade unless the user opts in.
+            self.local_incomplete.emit(len(missing), missing[0])
+            while not self.allow_steam.wait(.2):
+                if self.isInterruptionRequested():
+                    raise InterruptedError('Обновление остановлено.')
+            filelist.write_text('\n'.join(missing)+'\n', encoding='utf-8')
+        if self.isInterruptionRequested():
+            raise InterruptedError('Обновление остановлено.')
+        self.fetch_steam(target, filelist)
+
+    def fetch_steam(self, target, filelist):
+        from .steam_depot import delta_command
+        executable = bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
+        if not executable:
+            raise ValueError('DepotDownloader не найден. Укажи локальную сборку 11.22.')
+        self.progress.emit('Подключаемся к Steam…', 0, 0)
+        process = QProcess()
+        process.setWorkingDirectory(str(target.parent))
+        process.setProcessChannelMode(QProcess.MergedChannels)
+        process.setStandardInputFile(QProcess.nullDevice())
+        arguments = delta_command(executable, target, filelist)
+        process.start(arguments[0], arguments[1:])
+        if not process.waitForStarted():
+            raise ValueError('Не удалось запустить DepotDownloader.')
+        rows, tail, hint, percent = None, b'', '', -1
+        try:
+            while True:
+                if self.isInterruptionRequested():
+                    raise InterruptedError('Обновление остановлено.')
+                process.waitForReadyRead(200)
+                finished = process.state() == QProcess.NotRunning
+                lines = (tail + bytes(process.readAllStandardOutput())).split(b'\n')
+                tail = b'' if finished else lines.pop()[-8192:]
+                for raw in lines:
+                    line = raw.decode('utf-8', errors='replace').rstrip('\r')
+                    if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
+                        rows = []
+                        self.progress.emit('Отсканируй QR-код в мобильном приложении Steam.', 0, 0)
+                        continue
+                    if rows is not None:
+                        if b'\xdb' in raw:
+                            line = raw.decode('cp437').rstrip('\r')
+                        if QR_ROW.fullmatch(line) and (not rows or len(line) == len(rows[0])):
+                            rows.append(line)
+                            if len(rows)*2 == len(line):
+                                self.qr_ready.emit(qr_image(rows))
+                                rows = None
+                            continue
+                        rows = None
+                    if match := DEPOT_PROGRESS.match(line):
+                        value = int(float(match[1].replace(',', '.'))*10)
+                        if percent < value <= 1000:
+                            percent = value
+                            self.progress.emit('Загружаем изменения 11.22…', percent, 1000)
+                    elif line.startswith(('Downloading depot ', 'Processing depot ')):
+                        self.progress.emit('Получаем список файлов сборки…', 0, 0)
+                    elif any(token in line.lower() for token in DEPOT_ERROR_TOKENS):
+                        hint = friendly_depot_error(line) or hint
+                if finished:
+                    break
+            if process.exitCode() or process.exitStatus() != QProcess.NormalExit:
+                raise ValueError(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку.')
+        finally:
+            if process.state() != QProcess.NotRunning:
+                process.kill()
+                process.waitForFinished(-1)
+            self.qr_ready.emit(None)
+
+
+class UpgradeDialog(QDialog):
+    def __init__(self, parent, settings, receipt):
+        super().__init__(parent)
+        self.settings, self.receipt = settings, receipt
+        self.worker = self.result_data = None
+        self.setWindowTitle(tr('Обновление Blitz до 11.22'))
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+        layout.addWidget(label(tr('Blitz 11.21 → 11.22'), 'title'))
+        layout.addWidget(label(tr('Повторно используем файлы 11.21 и загрузим только изменения. '
+                                  'Закрой игру и останови локальный сервер. Профиль и установленные моды сохранятся.')))
+        self.status = label('')
+        layout.addWidget(self.status)
+        self.qr = QLabel()
+        self.qr.setAlignment(Qt.AlignCenter)
+        self.qr.hide()
+        layout.addWidget(self.qr)
+        self.bar = QProgressBar()
+        self.bar.hide()
+        layout.addWidget(self.bar)
+        self.steam = button(tr('Обновить через Steam QR'), self.start_steam, True)
+        self.existing = button(tr('Использовать локальную сборку 11.22'), self.choose_local)
+        self.stop = button(tr('Отмена'), self.reject)
+        layout.addWidget(self.steam)
+        layout.addWidget(self.existing)
+        layout.addWidget(self.stop)
+
+    def start_steam(self):
+        if self.worker:
+            self.steam.hide()
+            self.worker.allow_steam.set()
+            return
+        self.start(None)
+
+    def offer_missing(self, count, name):
+        if self.worker and not self.worker.isInterruptionRequested():
+            self.bar.hide()
+            self.status.setText(tr('В локальной сборке отсутствуют или изменены файлы ({count}). '
+                                   'Первый файл — {name}. Можно докачать только недостающее или отменить обновление.')
+                                .format(count=count, name=name))
+            self.steam.setText(tr('Докачать недостающее через Steam QR'))
+            self.steam.show()
+
+    def choose_local(self):
+        path = QFileDialog.getExistingDirectory(self, tr('Выбери папку Blitz 11.22'), self.settings.game)
+        if path:
+            self.start(Path(path))
+
+    def start(self, local):
+        if self.worker:
+            return
+        self.steam.hide()
+        self.existing.hide()
+        self.update_status('Сверяем файлы 11.21 и 11.22…', 0, 0)
+        self.worker = UpgradeWorker(self, self.settings, self.receipt, local)
+        self.worker.progress.connect(self.update_status)
+        self.worker.qr_ready.connect(self.show_qr)
+        self.worker.local_incomplete.connect(self.offer_missing)
+        self.worker.finished.connect(self.finished_upgrade)
+        self.worker.start()
+
+    def update_status(self, message, done, total):
+        self.qr.hide()
+        self.status.setText(tr(message))
+        self.bar.setRange(0, 1000 if total else 0)
+        if total:
+            self.bar.setValue(done*1000//total)
+        self.bar.show()
+        if message == 'Сохраняем обновлённый клиент…':
+            self.stop.setEnabled(False)
+
+    def show_qr(self, image):
+        if image is None:
+            self.qr.hide()
+            self.qr.clear()
+        else:
+            self.qr.setPixmap(QPixmap.fromImage(image))
+            self.qr.show()
+
+    def finished_upgrade(self):
+        worker, self.worker = self.worker, None
+        worker.deleteLater()
+        self.show_qr(None)
+        if worker.result:
+            self.result_data = worker.result
+            super().accept()
+        elif worker.cancelled:
+            super().reject()
+        else:
+            self.status.setText(tr(friendly_error(worker.error) or worker.error))
+            self.steam.setText(tr('Обновить через Steam QR'))
+            self.steam.show()
+            self.existing.show()
+            self.stop.setEnabled(True)
+            self.bar.hide()
+
+    def reject(self):
+        if self.worker:
+            if self.stop.isEnabled():
+                self.worker.requestInterruption()
+                self.stop.setEnabled(False)
+                self.status.setText(tr('Останавливаем обновление…'))
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.worker:
             event.ignore()
             self.reject()
         else:

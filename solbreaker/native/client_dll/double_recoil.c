@@ -7,7 +7,7 @@
  * Alternating left/right barrel recoil for imported Soviet twin-barrel heavy tanks
  * (IS-2-II, IS-3-II, ST-II).
  *
- * Hooks GunRecoilSystem::Process via vtable slot 9 (0x03719DA4 -> 0x0082BD00).
+ * Hooks GunRecoilSystem::Process via vtable slot 9 (0x037991DC -> 0x00822C60).
  * Twin-barrel vehicles split their gun mesh into:
  *   - gun_XX      (TankPartsComponent +0x20): LEFT barrel (child of gun_XX_mask)
  *   - gun_XX_mask (TankPartsComponent +0x1C): RIGHT barrel (pitched in turret space)
@@ -266,7 +266,7 @@ void sb_double_recoil_install(void) {
         return;
     }
     if (sb_patch_u32(slot_rva, (uint32_t)(uintptr_t)&sb_gun_recoil_process_hook)) {
-        sb_log_str("[double_recoil] hooked GunRecoilSystem::Process vtable slot 9 at 0x03719DA4");
+        sb_log_str("[double_recoil] hooked GunRecoilSystem::Process vtable slot 9 at 0x037991DC");
     } else {
         sb_log_str("[double_recoil] failed to patch GunRecoilSystem::Process vtable slot");
     }

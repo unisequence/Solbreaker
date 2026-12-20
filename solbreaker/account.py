@@ -1,4 +1,4 @@
-"""Account messages recovered from the installed compatible build 11.21 client."""
+"""Account messages for the pinned Blitz 11.22 client."""
 import struct
 import time
 import json
@@ -147,7 +147,7 @@ def pack_client_options(options):
 
 
 def client_options_loaded(compressed):
-    # Account method 41 (dispatch at 0x177d638): i16 result, error and data.
+    # Account method 41 (dispatch at 0x16a6bf8): i16 result, error and data.
     # The load callback iterates dictionaries by device and option name.
     # Only the save request uses three parallel lists inside each group.
     options = unpack_client_options(compressed) if compressed is not None else {}
@@ -242,7 +242,7 @@ def _bounded_profile_messages(snapshot, first_encoder):
     while True:
         # Prefix sizes increase monotonically because records are disjoint.
         # Search for the largest fitting prefix instead of serializing an
-        # almost-full 758-vehicle profile once for every preference record.
+        # almost-full garage profile once for every preference record.
         low, high = 0, len(parts) - offset
         encoded = encoder(current)
         while low < high:
@@ -275,7 +275,7 @@ def _bounded_profile_messages(snapshot, first_encoder):
 def account_update(snapshot):
     """One Account40 update, or ordered same-revision Account40 chunks.
 
-    Native 0x1471e30 accepts equal revisions and merges maps recursively.
+    Native 0x14689e0 accepts equal revisions and merges maps recursively.
     Each chunk notifies observers separately; this is not a wire transaction.
     """
     return _bounded_profile_messages(snapshot, _profile_update_message)
@@ -325,7 +325,7 @@ def resource_response(request_id, value):
 
 
 def balance_update(previous_revision, progress, *, garage=None):
-    # AccountGameLogic::update (0x1845fa0) unpickles method 40. A present
+    # AccountGameLogic::update (0x173bb50) unpickles method 40. A present
     # prevRev selects a delta; unrelated cache/inventory fields stay intact.
     delta = dict(prevRev=previous_revision,rev=progress['revision'],
                  stats=dict(credits=progress['credits'], gold=progress.get('gold', 0)))

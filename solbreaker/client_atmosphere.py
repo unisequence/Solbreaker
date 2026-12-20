@@ -17,11 +17,11 @@ SUMMER_SCENES = frozenset({MINES, '05_amigosville_am', '22_italy_it'})
 # fog end and the stock sunlight intensity.
 SCENES = {
     MINES: (
-        '9426da20cdd7d6cb6b589c3840c98ca49aa1cc138a88978ebfad043be7b38f5a',
-        0x73385A, 0x733E3D, 0x73418A, 0x7341E4, 8.0),
+        '18becb214f2500ed5e19750efaa0f5f2b61695309bb10fe0ca3472787d5e24e5',
+        0x73A527, 0x73AB0A, 0x73AE57, 0x73AEB1, 8.0),
     '05_amigosville_am': (
-        '981b889f0273c57cbb7606bda59db0cdb9c9bf81ac64b39db7d17f16b3ff300f',
-        0x7D0D93, 0x7D0F0F, 0x7D07D7, 0x7D0831, 7.0),
+        'f64c0ed6538e67b45be4796a06bcf91abdc7dd4f8a0bb349af298ba82b47396c',
+        0x7D935A, 0x7D94D6, 0x7D8D9E, 0x7D8DF8, 7.0),
     '22_italy_it': (
         '9af79331349ebee3afb56525f72f7520ae92a2bc6baf7102b393e2fed82b35ba',
         0x496335, 0x4964B1, 0x495D79, 0x495DD3, 8.0),

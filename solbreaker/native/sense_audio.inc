@@ -1,4 +1,4 @@
-/* Wwise integration for the pinned 11.21 PE32 client. Wwise calls below are
+/* Wwise integration for the pinned 11.22 PE32 client. Wwise calls below are
  * public SoundEngine/Query exports with their PE link-time addresses. */
 #define SENSE_AUDIO_CODE __attribute__((section(".sense_effects"), noinline))
 #define SENSE_AUDIO_SOURCES 128u
@@ -46,10 +46,10 @@ static uint64_t sense_audio_object(uint32_t id) {
 static SENSE_AUDIO_CODE void sense_audio_stop(uint32_t delta, SenseAudioSource *row) {
     typedef void (*StopPlaying)(uint32_t, int32_t, uint32_t);
     typedef uint32_t (*Unregister)(uint64_t);
-    if (row->registered && ((SenseAudioInitialized)(0x2622a50u + delta))()) {
+    if (row->registered && ((SenseAudioInitialized)(0x265e5a0u + delta))()) {
         if (row->playing)
-            ((StopPlaying)(0x2628670u + delta))(row->playing, 0, 4);
-        ((Unregister)(0x2629000u + delta))(sense_audio_object(row->id));
+            ((StopPlaying)(0x26641e0u + delta))(row->playing, 0, 4);
+        ((Unregister)(0x2664b70u + delta))(sense_audio_object(row->id));
     }
     row->playing = row->registered = row->posed = 0;
 }
@@ -68,14 +68,14 @@ static SENSE_AUDIO_CODE void sense_audio_clear(uint32_t delta, Sandbox *s) {
     SenseAudio *audio = s->sense_audio;
     if (!audio) return;
     sense_audio_stop_all(delta, audio);
-    if (((SenseAudioInitialized)(0x2622a50u + delta))()) {
+    if (((SenseAudioInitialized)(0x265e5a0u + delta))()) {
         for (unsigned i = 0; i < SENSE_AUDIO_BANKS; ++i) {
             SenseAudioBank *bank = &audio->banks[i];
             if (bank->loaded)
-                ((SenseAudioReleaseBank)(0x2628be0u + delta))(bank->id, 0);
+                ((SenseAudioReleaseBank)(0x2664750u + delta))(bank->id, 0);
         }
     }
-    (*(SenseAudioFree *)(0x036ef220u + delta))(audio, 0, 0x8000);
+    (*(SenseAudioFree *)(0x0376f274u + delta))(audio, 0, 0x8000);
     s->sense_audio = 0;
 }
 
@@ -101,22 +101,22 @@ static SENSE_AUDIO_CODE unsigned sense_audio_open_bank(uint32_t delta, uint32_t 
     void *file = open_binding_file(delta, path, 0x80000000u, 3);
     if (file == (void *)UINT32_MAX) return 0;
     uint32_t high = 0;
-    uint32_t length = (*(Size *)(0x036ef148u + delta))(file, &high);
+    uint32_t length = (*(Size *)(0x0376f148u + delta))(file, &high);
     uint32_t *buffer = 0;
     if (!high && length >= 20u && length <= SENSE_AUDIO_BANK_BYTES)
-        buffer = (*(Allocate *)(0x036ef224u + delta))(0, length, 0x3000, 4);
+        buffer = (*(Allocate *)(0x0376f278u + delta))(0, length, 0x3000, 4);
     uint32_t count = 0;
-    int read = buffer && (*(Read *)(0x036ef194u + delta))(file, buffer, length, &count, 0);
-    (*(Close *)(0x036ef320u + delta))(file);
+    int read = buffer && (*(Read *)(0x0376f210u + delta))(file, buffer, length, &count, 0);
+    (*(Close *)(0x0376f328u + delta))(file);
     if (!buffer) return 0;
     uint32_t loaded_id = 0;
     unsigned loaded = read && count == length &&
         buffer[0] == 0x44484b42u && buffer[1] >= 12u && buffer[1] <= length - 8u &&
         buffer[2] == SENSE_AUDIO_BANK_FORMAT && buffer[3] == id &&
-        ((LoadBank)(0x2622e50u + delta))(buffer, length, &loaded_id) == 1u;
-    (*(SenseAudioFree *)(0x036ef220u + delta))(buffer, 0, 0x8000);
+        ((LoadBank)(0x265e9a0u + delta))(buffer, length, &loaded_id) == 1u;
+    (*(SenseAudioFree *)(0x0376f274u + delta))(buffer, 0, 0x8000);
     if (loaded && id != loaded_id) {
-        ((SenseAudioReleaseBank)(0x2628be0u + delta))(loaded_id, 0);
+        ((SenseAudioReleaseBank)(0x2664750u + delta))(loaded_id, 0);
         return 0;
     }
     return loaded;
@@ -179,7 +179,7 @@ static SENSE_AUDIO_CODE void sense_audio_state(uint32_t delta, Sandbox *s,
         return;
     if (!audio) {
         typedef void *(STDCALL *Allocate)(void *, uint32_t, uint32_t, uint32_t);
-        audio = (*(Allocate *)(0x036ef224u + delta))(0, sizeof(*audio), 0x3000, 4);
+        audio = (*(Allocate *)(0x0376f278u + delta))(0, sizeof(*audio), 0x3000, 4);
         if (!audio) return;
         audio->volume[0] = audio->volume[1] = 1.f;
         s->sense_audio = audio;
@@ -214,7 +214,7 @@ static SENSE_AUDIO_CODE float sense_audio_slider(uint32_t delta, uint32_t parame
     typedef uint32_t (*GetRtpc)(uint32_t, uint64_t, uint32_t, float *, uint32_t *);
     float value = 1.f;
     uint32_t scope = 1; /* RTPCValue_Global */
-    if (((GetRtpc)(0x2629f70u + delta))(parameter, UINT64_MAX, 0, &value, &scope) != 1u ||
+    if (((GetRtpc)(0x2665af0u + delta))(parameter, UINT64_MAX, 0, &value, &scope) != 1u ||
             !(value >= 0.f && value <= 1.f))
         return 1.f;
     return value;
@@ -223,7 +223,7 @@ static SENSE_AUDIO_CODE float sense_audio_slider(uint32_t delta, uint32_t parame
 static SENSE_AUDIO_CODE void sense_audio_parameters(uint32_t delta, const SenseAudio *audio,
         SenseAudioSource *row) {
     typedef uint32_t (*SetRtpc)(uint32_t, float, uint64_t, int32_t, uint32_t, uint8_t);
-    SetRtpc set = (SetRtpc)(0x2627980u + delta);
+    SetRtpc set = (SetRtpc)(0x26634e0u + delta);
     uint64_t object = sense_audio_object(row->id);
     float gain = row->gain * audio->volume[!!(row->flags & SENSE_AUDIO_MUSIC)];
     float db = -96.f;
@@ -250,8 +250,8 @@ static SENSE_AUDIO_CODE unsigned sense_audio_pose(uint32_t delta, Sandbox *s,
          * centering it on the default listener suppresses positional offsets. */
         uint64_t listener = 0;
         uint32_t count = 1;
-        if (((Listeners)(0x2629b90u + delta))(object, &listener, &count) == 1u && count)
-            ((ListenerPosition)(0x2629ab0u + delta))(listener, &pose);
+        if (((Listeners)(0x2665710u + delta))(object, &listener, &count) == 1u && count)
+            ((ListenerPosition)(0x2665630u + delta))(listener, &pose);
     } else {
         Vector position = row->offset;
         if (row->mount) {
@@ -266,7 +266,7 @@ static SENSE_AUDIO_CODE unsigned sense_audio_pose(uint32_t delta, Sandbox *s,
                    pose.position.y - row->last_position.y,
                    pose.position.z - row->last_position.z};
     if (!row->posed || step.x*step.x + step.y*step.y + step.z*step.z >= .0001f) {
-        ((SetPosition)(0x26277b0u + delta))(object, &pose);
+        ((SetPosition)(0x2663310u + delta))(object, &pose);
         row->last_position = pose.position;
         row->posed = 1;
     }
@@ -280,7 +280,7 @@ static SENSE_AUDIO_CODE void sense_audio_frame(uint32_t delta, Sandbox *s, uint3
     SenseAudio *audio = s->sense_audio;
     if (!audio || !audio->active || !s->avatar || !s->scene ||
             (audio->next_frame && (int32_t)(now - audio->next_frame) < 0) ||
-            !((SenseAudioInitialized)(0x2622a50u + delta))())
+            !((SenseAudioInitialized)(0x265e5a0u + delta))())
         return;
     audio->next_frame = now + 33u;
     if (!audio->next_volume || (int32_t)(now - audio->next_volume) >= 0) {
@@ -310,7 +310,7 @@ static SENSE_AUDIO_CODE void sense_audio_frame(uint32_t delta, Sandbox *s, uint3
                 sense_audio_remove(delta, audio, row);
                 continue;
             }
-            if (((Register)(0x2625630u + delta))(object) != 1u) {
+            if (((Register)(0x2661190u + delta))(object) != 1u) {
                 row->retry = now + 200u;
                 continue;
             }
@@ -329,7 +329,7 @@ static SENSE_AUDIO_CODE void sense_audio_frame(uint32_t delta, Sandbox *s, uint3
         }
         if (row->dirty) sense_audio_parameters(delta, audio, row);
         if (row->playing) continue;
-        row->playing = ((Post)(0x2623660u + delta))(row->event, object, 0, 0, 0, 0, 0, 0);
+        row->playing = ((Post)(0x265f1b0u + delta))(row->event, object, 0, 0, 0, 0, 0, 0);
         if (!row->playing) {
             sense_audio_remove(delta, audio, row);
             continue;
@@ -337,7 +337,7 @@ static SENSE_AUDIO_CODE void sense_audio_frame(uint32_t delta, Sandbox *s, uint3
         if ((row->flags & SENSE_AUDIO_LOOP) && row->clip_duration) {
             uint32_t clip_position = elapsed % row->clip_duration;
             if (clip_position)
-                ((Seek)(0x26260f0u + delta))(row->event, object, clip_position, 0, row->playing);
+                ((Seek)(0x2661c50u + delta))(row->event, object, clip_position, 0, row->playing);
         }
     }
 }

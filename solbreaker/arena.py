@@ -1172,7 +1172,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         """Immutable common-extra snapshots; module HP remains authoritative.
 
         Public crew state is preserved for observers and entity creation.
-        The owner's private Health/UI additionally needs Avatar16; a vector
+        The owner's private Health/UI additionally needs Avatar15; a vector
         alone does not enable the Medkit in the pinned client.
         """
         critical, destroyed = [], []
@@ -1245,14 +1245,14 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             else:
                 self._track_repair_hud_extra[vehicle.entity_id] = next_repair
         if part in _TRACK_EXTRAS and not track_broken and sync_track_modifiers:
-            # DeviceHealth vectors/Avatar16 own HUD markers, while property7
+            # DeviceHealth vectors/Avatar15 own HUD markers, while property7
             # starts and stops the actual TrackHealthEntityExtra animation.
             # Finish the repair notification before stopping the extra; the
             # complete snapshot preserves fire and any other torn belt.
             self._publish_state_modifiers(vehicle)
 
     def _crew_changed(self, vehicle, person, reason, now):
-        """Owner Avatar16 for one person, with the full unchanged module snapshot."""
+        """Owner Avatar15 for one person, with the full unchanged module snapshot."""
         # Ballistics may discover a contact inside an already advanced 60Hz
         # step. Effects start at the current effect clock, never rewind work.
         self._consumables(vehicle, max(vehicle.consumable_clock, now))

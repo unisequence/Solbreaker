@@ -1,4 +1,5 @@
 #include "patcher.h"
+#include "log.h"
 
 static uintptr_t g_base = 0;
 
@@ -51,8 +52,22 @@ int sb_is_wotblitz_process(char *client_dir_out, size_t dir_cap) {
 }
 
 int sb_verify_bytes(uint32_t rva, const void *expected, size_t len) {
+    uint32_t size = sb_image_size();
+    if (rva >= size || len > size - rva) return 0;
     uintptr_t addr = sb_image_base() + (uintptr_t)rva;
     return sb_memcmp((const void *)addr, expected, len) == 0;
+}
+
+int sb_verify_jumps(const SbJumpHook *hooks, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const SbJumpHook *site = &hooks[i];
+        if (site->site_len < 5 || site->site_len > 32 ||
+            !sb_verify_bytes(site->va - SB_LINKED_IMAGE_BASE, site->before, site->site_len)) {
+            sb_log_kv_hex("[patcher] inline hook mismatch at VA=", site->va);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int sb_patch_bytes(uint32_t rva, const void *data, size_t len) {

@@ -2,7 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from solbreaker.base import BaseEndpoint, Client
 
@@ -31,6 +31,34 @@ class AccountSyncTests(unittest.IsolatedAsyncioTestCase):
         self.started.set()
         await self.ready.wait()
         return self.garage
+
+    def test_command_100_preserves_the_native_revision_after_a_battle(self):
+        endpoint = self.endpoint
+        endpoint.server.accounts.get = Mock(return_value=SimpleNamespace(
+            progress={'revision': 18, 'credits': 10}))
+        endpoint.send = Mock()
+        endpoint.choosing_training_tank = Mock(return_value=False)
+        endpoint.garage_bot_rules = Mock(return_value=None)
+        endpoint.locked_vehicle_ids = Mock(return_value=set())
+        inventory = {'descriptor': '01', 'shells': []}
+        for previous, training, expected in ((0, False, None), (17, False, 17),
+                                             (18, False, 18), (0, True, 0)):
+            with self.subTest(previous=previous, training=training):
+                client = Client(key=b'key', session=1, training_hangar_sync=training)
+                client.vehicle_locks = {42}
+                with patch('solbreaker.base.account_sync_response', return_value=b'') as response:
+                    BaseEndpoint._send_account_sync(endpoint, self.address, client, 222,
+                                                    previous, inventory, None)
+                snapshot = response.call_args.args[1]
+                self.assertEqual(snapshot['rev'], 18)
+                if expected is None:
+                    self.assertNotIn('prevRev', snapshot)
+                    self.assertEqual(snapshot['cache']['vehsLock'], {})
+                else:
+                    self.assertEqual(snapshot['prevRev'], expected)
+                    self.assertEqual(snapshot['cache']['vehsLock'], {42: None})
+                self.assertEqual(client.account_revision, 18)
+                self.assertFalse(client.training_hangar_sync)
 
     async def test_duplicate_request_waits_for_one_preparation(self):
         self.endpoint._handle_account_sync(self.address, self.client, 222, 0)

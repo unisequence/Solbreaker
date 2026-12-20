@@ -2,7 +2,6 @@
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import threading
 
 from PySide6.QtCore import QThread, Qt, Signal
@@ -16,6 +15,7 @@ from .desktop_depot import (
     DEPOT_ERROR_TOKENS, DEPOT_PROGRESS, QR_ROW, DepotLogPanel, friendly_depot_error, qr_image,
 )
 from .desktop_i18n import tr
+from .staging import ProcessDirectory
 from .wot_pc.required import (
     clear_package_cache, current_cache_dir, disk_free_bytes, install_required, package_cache_size,
 )
@@ -49,7 +49,7 @@ class AssetInstall(QThread):
             log_file = log_path.open('wb')
         except OSError:
             log_file = None
-        with TemporaryDirectory(prefix='solbreaker-wot-steam-') as session:
+        with ProcessDirectory(prefix='solbreaker-wot-steam-') as session:
             with self.process_lock:
                 if self.isInterruptionRequested():
                     if log_file is not None:
@@ -102,7 +102,7 @@ class RequiredAssetsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(label(tr('Дополнительные танки World of Tanks'), 'heading'))
         layout.addWidget(label(tr('Опциональное дополнение (6 веток из World of Tanks, первая загрузка ~22 ГБ). '
-                                  'Без него игра запустится на базовых танках Blitz 11.21, но при подключении к серверам '
+                                  'Без него игра запустится на базовых танках Blitz 11.22, но при подключении к серверам '
                                   'с танками WoT или открытии таких реплеев возможна несовместимость.\n'
                                   'Если у тебя уже установлен World of Tanks, можно выбрать его папку res/packages.'), 'muted'))
         cache_row = QHBoxLayout()
@@ -389,7 +389,7 @@ class StockExeRestoreWorker(QThread):
                     raw = self.source_exe.read_bytes()
                     if hashlib.sha256(raw).hexdigest() != client_patch.BUILD_SHA256:
                         raise ValueError(
-                            'Выбранный wotblitz.exe не совпадает со стоковой сборкой 11.21.'
+                            'Выбранный wotblitz.exe не совпадает со стоковой сборкой 11.22.'
                         )
                     client_patch._write_client(target, raw)
                     updated = dict(manifest, client_exe_sha256=client_patch.BUILD_SHA256)
@@ -413,9 +413,9 @@ class RestoreStockExeDialog(QDialog):
         self.setWindowTitle(tr('Восстановить wotblitz.exe — Solbreaker'))
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
-        layout.addWidget(label(tr('Восстановить стоковый wotblitz.exe (11.21)'), 'heading'))
+        layout.addWidget(label(tr('Восстановить стоковый wotblitz.exe (11.22)'), 'heading'))
         layout.addWidget(label(tr(
-            'Текущий wotblitz.exe не совпадает со стоковой сборкой 11.21. '
+            'Текущий wotblitz.exe не совпадает со стоковой сборкой 11.22. '
             'Докачай один файл (~74 МБ) через QR в приложении Steam или выбери готовый стоковый wotblitz.exe.'
         ), 'muted'))
         self.status = label('', 'muted')

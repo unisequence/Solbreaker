@@ -144,6 +144,16 @@ class UpdateTests(unittest.TestCase):
             updates.unpack(archive, self.stage, 'source')
         self.assertFalse(self.stage.exists())
 
+    def test_incomplete_zip_or_inconsistent_index_is_rejected_before_extraction(self):
+        archive = self.root/'update.zip'
+        zip_package(archive, self.next)
+        body = archive.read_bytes()
+        for bad in (body[:-3], body[:-12] + bytes(2) + body[-10:]):
+            archive.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                updates.unpack(archive, self.stage, 'source')
+            self.assertFalse(self.stage.exists())
+
     @unittest.skipIf(os.name == 'nt', 'Linux executable permissions')
     def test_unpack_makes_bundled_depot_downloader_executable(self):
         archive = self.root/'update.zip'
@@ -157,6 +167,55 @@ class UpdateTests(unittest.TestCase):
         zip_package(archive, self.next)
         self.stage.mkdir()
         updates.unpack(archive, self.stage/'payload', 'source')
+
+    def test_rejects_case_collisions_reserved_names_and_size_limits_before_writing(self):
+        archive = self.root/'update.zip'
+        for name in ('solbreaker/__INIT__.py', 'tools/aux.txt', 'tools/trailing. ', 'tools/a:b'):
+            zip_package(archive, {**self.next, name: b'x'})
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                updates.unpack(archive, self.stage, 'source')
+            self.assertFalse(self.stage.exists())
+        zip_package(archive, self.next)
+        for limit in ('MAX_DOWNLOAD', 'MAX_ENTRIES', 'MAX_UNPACKED'):
+            with self.subTest(limit=limit), patch.object(updates, limit, 2), self.assertRaises(ValueError):
+                updates.unpack(archive, self.stage, 'source')
+            self.assertFalse(self.stage.exists())
+
+    def test_unexpected_staged_content_is_refused_before_any_file_moves(self):
+        self.stage_update()
+        extra = self.stage/'payload/tools/unlisted.py'
+        extra.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            updates.replace_release(self.root, self.stage, portable=False)
+        extra.unlink()
+        (self.stage/'payload/tools/install_dependencies.py').write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            updates.replace_release(self.root, self.stage, portable=False)
+        self.assertEqual((self.root/'pyproject.toml').read_bytes(), b'old')
+        self.assertFalse((self.stage/'previous').exists())
+
+    @unittest.skipIf(os.name == 'nt', 'requires unprivileged symlinks')
+    def test_rejects_redirected_payload_and_target_directories(self):
+        self.stage_update()
+        for parent in (self.stage/'payload', self.root):
+            target = parent/'tools'
+            target.rename(parent/'tools-real')
+            target.symlink_to(parent/'tools-real', target_is_directory=True)
+            with self.subTest(parent=parent), self.assertRaises(ValueError):
+                updates.replace_release(self.root, self.stage, portable=False)
+            target.unlink()
+            (parent/'tools-real').rename(target)
+            self.assertEqual((self.root/'tools/obsolete.py').read_bytes(), b'old')
+            self.assertFalse((self.stage/'previous').exists())
+
+    def test_shared_stage_file_rejected_even_with_matching_digest(self):
+        self.stage_update()
+        outside = self.root/'outside'
+        os.link(self.stage/'payload/pyproject.toml', outside)
+        with self.assertRaises(ValueError):
+            updates.replace_release(self.root, self.stage, portable=False)
+        self.assertEqual(outside.read_bytes(), b'new')
+        self.assertEqual((self.root/'pyproject.toml').read_bytes(), b'old')
 
     def test_replaces_managed_files_and_keeps_user_data(self):
         self.stage_update()

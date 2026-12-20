@@ -85,7 +85,7 @@ BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
             sb_log_str("[solbreaker] d3d11.dll proxy loaded into wotblitz.exe");
             sb_log_kv_hex("[solbreaker] image_base=", (uint32_t)sb_image_base());
             sb_log_kv_hex("[solbreaker] image_delta=", sb_image_delta());
-            if (sb_sandbox_bridge_install()) {
+            if (sb_recon_bridge_verify() && sb_sandbox_bridge_install()) {
                 sb_core_patches_install();
                 sb_recon_bridge_install();
                 sb_battle_settings_install();

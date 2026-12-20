@@ -907,6 +907,7 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         if shot is None or source is None:
             raise ValueError('Incomplete shell definition')
         source = overlay(source,local_shot.find('shell')) if local_shot.find('shell') is not None else source
+        shot = overlay(source, shot)
         kind = source.findtext('kind')
         if kind not in ('ARMOR_PIERCING','ARMOR_PIERCING_CR','HOLLOW_CHARGE','HIGH_EXPLOSIVE'):
             raise ValueError('Unsupported shell kind')
@@ -1176,6 +1177,7 @@ def _load_ammunition(game: Path, nation, name, configuration):
             raise ValueError('Incomplete shell definition')
         if local_shot.find('shell') is not None:
             source = overlay(source,local_shot.find('shell'))
+        shot = overlay(source, shot)
         price = source.find('price')
         if price is None:
             raise ValueError('Missing shell price')

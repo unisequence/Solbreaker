@@ -2,6 +2,24 @@
 
 [Быстрый запуск](../README.ru.md)
 
+## Переход с 0.7.4
+
+Перед обновлением останови сервер и сделай полную резервную копию его данных.
+Лаунчер при обновлении клиента оставляет базу игроков на месте. Когда сервер
+0.8.0 впервые открывает старый ангар, он сохраняет один снимок
+`private/accounts-before-11.22.sqlite3` с учётом журнала SQLite. При первом
+входе каждого игрока сервер переносит его двигатели, исследования и боекомплект
+в действующей базе `private/accounts.sqlite3`. Выдавать технику заново не нужно.
+На сетевом сервере это делает хост. Клиентам копия базы не нужна.
+
+Снимок содержит приватные данные. Храни его вместе с резервной копией сервера
+и никому не отправляй. При возврате на 0.7.4 восстанови всю совместимую
+установку 11.21 с остановленным сервером. Чтобы отдельно вернуть базу,
+сначала перемести текущие `accounts.sqlite3`, `accounts.sqlite3-wal` и
+`accounts.sqlite3-shm`, если они есть, в безопасное место. Скопируй снимок
+под именем `private/accounts.sqlite3`. Прогресс после создания снимка останется
+только в базе версии 0.8.0.
+
 ## Комплект выделенного сервера
 
 Для выделенного сервера Windows x64 есть готовый архив
@@ -25,7 +43,7 @@
 
 ```powershell
 .\runtime\python\python.exe tools\server_depot.py filelist --output server-files.txt
-.\tools\depotdownloader\DepotDownloader.exe -app 444200 -depot 444202 -manifest 7369903689024228557 -filelist server-files.txt -dir server-resources -username ТВОЙ_ЛОГИН
+.\tools\depotdownloader\DepotDownloader.exe -app 444200 -depot 444202 -manifest 7030987145872185581 -filelist server-files.txt -dir server-resources -username ТВОЙ_ЛОГИН
 .\runtime\python\python.exe tools\server_depot.py verify server-resources
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Game .\server-resources
 .\tools\start-server.cmd

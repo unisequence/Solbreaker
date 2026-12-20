@@ -2,7 +2,7 @@
 
 Reads BigWorld PackedSection (0x62a14e45) XML/visual files and BinSection
 (0x42a14e65) .primitives_processed geometry from local WoT PC .pkg archives,
-converting them into Blitz 11.21 SC2/SCG models, DVPL textures, and XML
+converting them into Blitz SC2/SCG models, DVPL textures, and XML
 vehicle definitions.
 """
 from __future__ import annotations
@@ -89,7 +89,7 @@ from .blitz_xml import (
 
 
 # ---------------------------------------------------------------------------
-# Blitz 11.21 SC2 / SCG tank model & collision mesh builder
+# Blitz SC2 / SCG tank model & collision mesh builder
 # ---------------------------------------------------------------------------
 
 

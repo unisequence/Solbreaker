@@ -46,6 +46,7 @@ BATTLE_LOADING = "UI/Screens/Battle/BattleLoadingScreen.yaml.dvpl"
 BATTLE_LOADING_STYLES = "UI/Screens/Battle/Styles/BattleLoadingScreenStyles.yaml.dvpl"
 BATTLE_LOADING_RESOURCES = (BATTLE_LOADING, BATTLE_LOADING_STYLES)
 RESULTS_ROOT = 'UI/Screens3/Lobby/BattleResults/'
+GUN_MARK = 'UI/Screens3/Lobby/Common/GunMarks/GunMarkLobby.yaml.dvpl'
 RESULTS_FOOTER = RESULTS_ROOT + 'Common/BattleResultsFooter.yaml.dvpl'
 RESULTS_LABEL = RESULTS_ROOT + 'Common/InfoLabel.yaml.dvpl'
 RESULTS_TABLE = RESULTS_ROOT + 'TeamEffectiveness/TeamEffectivenessTable.yaml.dvpl'
@@ -87,13 +88,13 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL, INVENTORY,
                 SIDEBAR, COMMUNITY_LIST, ACCOUNT_OPTIONS, KEYBOARD_OPTIONS, GAME_TYPES, GAME_TYPE_CARD,
                 AVATAR_RATING, CALIBRATION_POPUP, NOTIFICATION_7X7, *SETTINGS_CASE_RESOURCES,
-                *CAMO_UI_RESOURCES, *PROFILE_UI_RESOURCES,
+                *CAMO_UI_RESOURCES, *PROFILE_UI_RESOURCES, GUN_MARK,
                 LOGIN_ENTRY, SERVER_SELECTION, SERVER_MAP_ELEMENT, *BATTLE_LOADING_RESOURCES, *RESULTS_RESOURCES,
                 client_battle_settings.FORM, client_battle_settings.ROOM,
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 63
+SANDBOX_BINDINGS_VERSION = 64
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -844,6 +845,17 @@ action SolbreakerSettingsSaved(int arg1)
         _battle_loading_labels(document)
     elif relative == BATTLE_LOADING_STYLES:
         _battle_loading_styles(document)
+    elif relative == GUN_MARK:
+        # A training result has level zero. Only the small icon set includes
+        # that level, even though the results page requests the large variant.
+        root, = (p for p in document['Prototypes'] if p.get('name') == 'GunMark')
+        data = root['components']['UIDataLocalBindingsComponent']['data']
+        path, = (row for row in data if row[:2] == ['string', 'iconPath'])
+        before = 'when gunMarkSize == eGunMarkSize.Small ->'
+        after = 'when gunMarkSize == eGunMarkSize.Small or index == 0 ->'
+        if not path[2].startswith((before, after)) or 'GunMarks/gunMarker_' not in path[2]:
+            raise ValueError('Unsupported gun mark sprite binding')
+        path[2] = path[2].replace(before, after, 1)
     elif relative in RESULTS_RESOURCES:
         _sense_result_widgets(document, relative)
     elif relative == BASE_LOBBY:
@@ -1309,6 +1321,8 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
     }
     patches.update(sense_card_patches())
     patches.update(client_garage.patches(source / 'Data'))
+    if (source/'Data'/GUN_MARK).is_file():
+        patches[GUN_MARK] = patched_resource(source/'Data'/GUN_MARK, GUN_MARK)
     if use_external_source:
         patches[INVENTORY_PANEL] = patched_resource(source/'Data'/INVENTORY_PANEL, INVENTORY_PANEL)
         for relative in (GAME_TYPES, HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL,

@@ -37,9 +37,9 @@ EBR_BRANCH_SPECS: dict[str, WheeledSpec] = {
         tree_row=6, wheel_pairs=3, tex_stem='Hotchkiss_EBR', icon_pad=0.70,
         next_unlock=('F110_Lynx_6x6', 92000),
         custom_shells=(
-            ShellOverride('_75mm_AP_Hotchkiss_EBR', 301, 170, 145),
-            ShellOverride('_75mm_APCR_Hotchkiss_EBR', 302, 145, 195),
-            ShellOverride('_75mm_HE_Hotchkiss_EBR', 303, 210, 38, 38),
+            ShellOverride('_75mm_AP_Hotchkiss_EBR', 601, 170, 145),
+            ShellOverride('_75mm_APCR_Hotchkiss_EBR', 602, 145, 195),
+            ShellOverride('_75mm_HE_Hotchkiss_EBR', 603, 210, 38, 38),
         ),
         stock=StockSpec(
             chassis_id=222, chassis_xp=8500,
@@ -76,9 +76,9 @@ EBR_BRANCH_SPECS: dict[str, WheeledSpec] = {
         tree_row=None, wheel_pairs=4, tex_stem='Panhard_EBR_75_Mle1954', premium=True, icon_pad=0.74,
         clip=(3, 30),
         custom_shells=(
-            ShellOverride('_75mm_AP_EBR75', 304, 170, 185),
-            ShellOverride('_75mm_APCR_EBR75', 305, 145, 235),
-            ShellOverride('_75mm_HE_EBR75', 306, 210, 40, 40),
+            ShellOverride('_75mm_AP_EBR75', 604, 170, 185),
+            ShellOverride('_75mm_APCR_EBR75', 605, 145, 235),
+            ShellOverride('_75mm_HE_EBR75', 606, 210, 40, 40),
         ),
     ),
     'F100_Panhard_EBR_90': WheeledSpec(
@@ -106,9 +106,9 @@ EBR_BRANCH_SPECS: dict[str, WheeledSpec] = {
         reload_s=8.4, aim_s=1.3, disp=0.34, vision_m=255, price=6100000,
         tree_row=6, wheel_pairs=4, tex_stem='Panhard_EBR_105', icon_pad=0.75,
         custom_shells=(
-            ShellOverride('_105mm_APCR_EBR105', 307, 330, 250),
-            ShellOverride('_105mm_HEAT_EBR105', 308, 280, 295, 295),
-            ShellOverride('_105mm_HE_EBR105', 309, 400, 53, 53),
+            ShellOverride('_105mm_APCR_EBR105', 607, 330, 250),
+            ShellOverride('_105mm_HEAT_EBR105', 608, 280, 295, 295),
+            ShellOverride('_105mm_HE_EBR105', 609, 400, 53, 53),
         ),
     ),
 }

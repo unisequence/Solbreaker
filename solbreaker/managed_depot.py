@@ -336,3 +336,115 @@ def cleanup(record, destination, client, state=None):
             if state is not None:
                 _bind_local_server(state, client, manifest, game, source, destination)
             _retire_download(record, source)
+
+
+def previous_installation(client, game='', receipt=None):
+    """Locate a prepared 11.21 lab or a download we own, never adopt Steam."""
+    from .steam_depot import PREVIOUS_MANIFEST, PREVIOUS_SHA256, PREVIOUS_VERSION
+    from .platform_io import read_regular_file
+
+    client = Path(client).expanduser().absolute()
+    if os.path.lexists(client/'manifest.json'):
+        try:
+            manifest = json.loads(read_regular_file(client/'manifest.json', 4 << 20))
+            if (isinstance(manifest, dict) and manifest.get('client_only') is True
+                    and manifest.get('resource_policy') in ('links', 'copy')
+                    and manifest.get('version') == PREVIOUS_VERSION
+                    and manifest.get('exe_sha256') == PREVIOUS_SHA256
+                    and Path(manifest['client']) == client/'client'
+                    and Path(manifest['game']).is_absolute()):
+                return client, Path(manifest.get('source_game') or manifest['game'])
+        except (ValueError, KeyError, TypeError, OSError):
+            pass
+        return None
+
+    record = _read_metadata(receipt) if receipt else {}
+    candidates = [Path(game).expanduser()] if game else []
+    if candidates and is_managed_source(candidates[0]):
+        # A previous download receipt may still point at an older installation.
+        return None
+    if isinstance(record.get('source'), str):
+        candidates.append(Path(record['source']))
+    for path in candidates:
+        try:
+            if not path.is_absolute() or not directory_identity(path):
+                continue
+            marker = _marker(path)
+            managed = (path.parent.name == '.solbreaker-resources'
+                       and re.fullmatch(r'[a-f0-9]{64}', str(marker.get('fingerprint', '')))
+                       and path.name == f'{PREVIOUS_MANIFEST}-{marker["fingerprint"][:16]}')
+            owned = (path.name == f'Solbreaker-depot-{PREVIOUS_MANIFEST}'
+                     and record.get('source') == str(path)
+                     and directory_identity(path) == record.get('directory'))
+            if (managed or owned) and (path/'wotblitz.exe').is_file():
+                return None, path
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def delta_sources(client, source, receipt=None):
+    """Find usable old files even when a standalone copy lost its original depot."""
+    from .steam_depot import PREVIOUS_MANIFEST
+    sources = []
+    if client:
+        root = client/'client'
+        directory_identity(root/'Data')
+        _separate(client, source.resolve())
+        sources.append((root, True))
+    if (source/'Data').is_dir() and (source/'wotblitz.exe').is_file():
+        source = source.resolve(strict=True)
+        marker = _marker(source)
+        shared = (source.parent.name == '.solbreaker-resources'
+                  and bool(re.fullmatch(r'[a-f0-9]{64}', str(marker.get('fingerprint', ''))))
+                  and source.name == f'{PREVIOUS_MANIFEST}-{marker["fingerprint"][:16]}')
+        record = _read_metadata(receipt) if receipt else {}
+        owned = (source.name == f'Solbreaker-depot-{PREVIOUS_MANIFEST}'
+                 and record.get('source') == str(source) and _valid_identity(record.get('directory'))
+                 and directory_identity(source) == record['directory'])
+        sources.append((source, shared or owned))
+    if not sources:
+        raise ValueError('Не найдены пригодные файлы 11.21. Используй обычную установку.')
+    return sources
+
+
+def delta_resources(client, sources, fetch, *, progress, cancelled, before_publish):
+    """Journal the new tree before its atomic activation, never modify the seed."""
+    from .steam_depot import build_delta
+    from .staging import temporary_build
+
+    parent = client.parent/'.solbreaker-resources'
+    parent.mkdir(exist_ok=True, parents=True)
+    directory_identity(parent)
+    with temporary_build(parent/str(STEAM_MANIFEST), 'delta') as folder:
+        folder.mkdir(mode=0o700)
+        facts = build_delta(folder, sources, fetch, progress=progress, cancelled=cancelled)
+        fingerprint = facts['tree_fingerprint']
+        destination = parent/f'{STEAM_MANIFEST}-{fingerprint[:16]}'
+        record = dict(source=str(sources[0][0]), fingerprint=fingerprint,
+                      manifest=STEAM_MANIFEST, upgrade=True)
+        built = folder/'resources'
+        atomic_write(built/MARKER, (json.dumps(record)+'\n').encode())
+        identity = directory_identity(built)
+        before_publish(dict(identity=identity, record=record))
+        activate_no_replace(built, destination)
+        return dict(facts, game=str(destination))
+
+
+def discard_delta(client, resource):
+    """Remove only this transaction's new tree, after all live paths rolled back."""
+    from .staging import only_files
+
+    record = resource['record']
+    if (record.get('manifest') != STEAM_MANIFEST or record.get('upgrade') is not True
+            or not re.fullmatch(r'[a-f0-9]{64}', record['fingerprint'])):
+        raise ValueError('Некорректная запись обновления ресурсов.')
+    parent = client.parent/'.solbreaker-resources'
+    destination = parent/f'{STEAM_MANIFEST}-{record["fingerprint"][:16]}'
+    identity = resource['identity']
+    if (not _valid_identity(identity) or not os.path.lexists(destination)
+            or directory_identity(destination) != identity or _marker(destination) != record):
+        return
+    names = {name for name, _, _ in json.loads(gzip.decompress(CATALOG.read_bytes()))}
+    if only_files(destination, names | {MARKER}) and directory_identity(destination) == identity:
+        shutil.rmtree(destination)

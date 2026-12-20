@@ -490,10 +490,10 @@ class SetupWizard(QDialog):
         layout.addWidget(self.pages, 1)
         settings = window.manager.settings
         first = self.add_page()
-        first.addWidget(label(tr('Скачай WoT Blitz 11.21 для Solbreaker'), 'heading'))
-        first.addWidget(label(tr('Solbreaker работает на отдельной сборке WoT Blitz 11.21 (~21 ГБ). '
+        first.addWidget(label(tr('Скачай WoT Blitz 11.22 для Solbreaker'), 'heading'))
+        first.addWidget(label(tr('Solbreaker работает на отдельной сборке WoT Blitz 11.22 (~21 ГБ). '
                                   'Обычный обновлённый Blitz или Lesta не подойдут — скачай нужную сборку прямо через Steam.'), 'muted'))
-        self.download_depot_btn = button(tr('Скачать WoT Blitz 11.21 через Steam'), self.download_depot, True)
+        self.download_depot_btn = button(tr('Скачать WoT Blitz 11.22 через Steam'), self.download_depot, True)
         self.download_depot_btn.setMinimumHeight(40)
         first.addWidget(self.download_depot_btn)
         form = QFormLayout()
@@ -504,7 +504,7 @@ class SetupWizard(QDialog):
             rec = read_record(self.window.config.parent/RECEIPT)
             if rec and Path(rec['source']).is_dir():
                 initial_game = rec['source']
-        self.path_field(form, 'game', tr('Папка WoT Blitz 11.21'), initial_game)
+        self.path_field(form, 'game', tr('Папка WoT Blitz 11.22'), initial_game)
         self.path_field(form, 'client', tr('Папка игровой копии Solbreaker'), settings.client)
         self.fields['game'].textChanged.connect(self._update_step1_next)
         self.fields['client'].textChanged.connect(self._update_step1_next)
@@ -1274,12 +1274,12 @@ class Window(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(14)
 
-        title = label(tr('Скачаем WoT Blitz 11.21'))
+        title = label(tr('Скачаем WoT Blitz 11.22'))
         title.setStyleSheet('color: #ffffff; font-size: 34px; font-weight: 700; letter-spacing: -0.5px;')
         col.addWidget(title)
 
         desc = label(tr(
-            'Для игры нужна отдельная сборка Blitz 11.21 (~21 ГБ). '
+            'Для игры нужна отдельная сборка Blitz 11.22 (~21 ГБ). '
             'Обычный Blitz останется без изменений, а классические текстуры T49 П докачаются автоматически.'
         ))
         desc.setStyleSheet('color: #c9c5da; font-size: 14px;')
@@ -1326,7 +1326,7 @@ class Window(QMainWindow):
 
         links_row = QHBoxLayout()
         links_row.setSpacing(18)
-        existing_btn = button(tr('У меня уже есть файлы 11.21'), self.onboarding_use_existing)
+        existing_btn = button(tr('У меня уже есть файлы 11.22'), self.onboarding_use_existing)
         existing_btn.setObjectName('linkBtn')
         existing_btn.setStyleSheet('color: #c8b8f4; font-size: 13px;')
         remote_btn = button(tr('Подключиться к серверу друга'), self.onboarding_connect_remote)
@@ -1865,7 +1865,7 @@ class Window(QMainWindow):
         form = QFormLayout()
         form.setVerticalSpacing(8)
         form.setHorizontalSpacing(14)
-        for key, title in (('game', tr('Сборка WoT Blitz 11.21')), ('client', tr('Клиент Solbreaker')), ('state', tr('Данные сервера'))):
+        for key, title in (('game', tr('Сборка WoT Blitz 11.22')), ('client', tr('Клиент Solbreaker')), ('state', tr('Данные сервера'))):
             self.path_field(form, key, title)
         if sys.platform != 'win32':
             self.path_field(form, 'proton', tr('Файл Proton'), 'file')
@@ -2600,6 +2600,8 @@ class Window(QMainWindow):
     def maybe_start_first_run_wizard(self):
         if os.environ.get('SOLBREAKER_NO_AUTO_WIZARD'):
             return
+        if self.upgrade_available():
+            return
         game, client, server = self.launch_requirements()
         if not (game and client) and self.wizard is None and not self.manager.busy:
             self.enter_onboarding()
@@ -2655,7 +2657,37 @@ class Window(QMainWindow):
             return True
         return False
 
+    def upgrade_available(self):
+        from .managed_depot import RECEIPT, previous_installation
+        settings = self.manager.settings
+        client = Path(settings.client).expanduser()
+        return ((client/'private/upgrade-11.22/transaction.json').is_file()
+                or (settings.state and (Path(settings.state).expanduser()/
+                                        'private/upgrade-11.22/transaction.json').is_file())
+                or previous_installation(client, settings.game, self.config.parent/RECEIPT) is not None)
+
+    def upgrade_client(self):
+        from .desktop_depot import UpgradeDialog
+        from .managed_depot import RECEIPT
+        if self.manager.busy or not self.save():
+            return
+        dialog = UpgradeDialog(self, self.manager.settings, self.config.parent/RECEIPT)
+        if dialog.exec() == QDialog.Accepted and dialog.result_data:
+            result = dialog.result_data
+            self.fields['game'].setText(result['game'])
+            if self.save(game=result['game']):
+                self.manager.notice = tr('Файлы Blitz обновлены до 11.22.')
+                if not result['upgraded']:
+                    self.start_wizard(reuse_client=False)
+                    if self.wizard is not None:
+                        self.wizard.show_step(1)
+        dialog.deleteLater()
+        self.refresh_status()
+
     def primary_action(self):
+        if self.upgrade_available():
+            self.upgrade_client()
+            return
         game, client, server = self.launch_requirements()
         if game and client and server:
             self.play()
@@ -2663,6 +2695,9 @@ class Window(QMainWindow):
             self.start_wizard(reuse_client=game and client)
 
     def require_stock_exe(self):
+        if self.upgrade_available():
+            self.upgrade_client()
+            return False
         settings = self.manager.settings
         if not prepared_client(settings):
             return True
@@ -2816,7 +2851,7 @@ class Window(QMainWindow):
         server = (prepared_server(settings) if self.own.isChecked() else
                   bool(settings.server_url.strip() or document(remote_profile(settings)).get('server_id')))
         return (has_prepared_copy(settings.client) or (game/'wotblitz.exe').is_file(),
-                prepared_client(settings), server)
+                prepared_client(settings) and not self.upgrade_available(), server)
 
     def submit_benchmark(self):
         path = self.manager.benchmark_report
@@ -3127,7 +3162,11 @@ class Window(QMainWindow):
             text.setText(description)
         self.mode_help.setText(tr('Для боёв с ботами свой сервер запускается автоматически вместе с игрой.') if local
                                else tr('Для боёв с ботами используется выбранный сервер. Здесь запускается клиент.'))
-        if ready:
+        if self.upgrade_available():
+            title, action = 'Установлена версия Blitz 11.21', 'Обновить до 11.22'
+            help_text = 'Загрузим только изменения. Профиль и установленные моды сохранятся.'
+            self.checks[1][1].setText(tr('Для игры нужно обновить клиент до 11.22'))
+        elif ready:
             title, action = 'Можно начинать', 'Играть'
             help_text = ('Сервер запустится автоматически, затем откроется игра.' if local
                          else 'Откроется клиент с выбранным подключением.')

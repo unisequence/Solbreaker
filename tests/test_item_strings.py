@@ -1,4 +1,4 @@
-"""Localization of stock and modded 11.21 item catalogs."""
+"""Localization of stock and modded item catalogs and battle results."""
 from pathlib import Path
 import json
 from tempfile import TemporaryDirectory
@@ -32,6 +32,8 @@ class ItemStringTests(unittest.TestCase):
                 result = yaml.load(dvpl.decode(output), Loader=client_ui._StringsLoader)
                 self.assertEqual(result['#artefacts:tungstentip/name'], tungsten)
                 self.assertEqual(result['provisions/headOfCheese/Name'], cheese)
+                self.assertIn('очков победы' if locale == 'ru' else 'victory points',
+                              result['#battle_results:Reason_BiggerScore_Tie'])
                 self.assertIn('105', result['#artefacts:tungstentip/descr'])
                 self.assertIn('10%', result['provisions/headOfCheese/Description'])
                 self.assertIn('30%', result['#artefacts:railgunCharger/descr'])

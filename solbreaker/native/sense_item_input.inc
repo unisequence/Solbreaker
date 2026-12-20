@@ -35,7 +35,7 @@ __asm__(
     "1: pushl %ebp\n"
     "movl %esp, %ebp\n"
     "subl $12, %esp\n"
-    SB_JMP_ATT(0x182c056)
+    SB_JMP_ATT(0x171ca96)
 );
 #else
 __asm__(
@@ -53,7 +53,7 @@ __asm__(
     "1: pushl %ebp\n"
     "movl %esp, %ebp\n"
     "subl $12, %esp\n"
-    "jmp 0x182c056\n"
+    "jmp 0x171ca96\n"
     ".text\n"
 );
 #endif

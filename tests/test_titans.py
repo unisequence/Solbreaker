@@ -1,4 +1,4 @@
-"""Integration with the private 11.21 vehicle definitions and collision assets."""
+"""Integration with the private vehicle definitions and collision assets."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

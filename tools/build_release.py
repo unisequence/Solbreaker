@@ -137,6 +137,9 @@ def release_version(tag):
     project = tomllib.loads((ROOT/'pyproject.toml').read_text(encoding='utf-8'))['project']
     if project['version'] != expected or __version__ != expected:
         raise ValueError(f'{tag} requires version {expected} in pyproject.toml and solbreaker/__init__.py')
+    launcher = tomllib.loads((ROOT/'solbreaker/native/launcher/Cargo.toml').read_text(encoding='utf-8'))
+    if launcher['package']['version'] != tag[1:]:
+        raise ValueError(f'{tag} requires the matching Windows installer version in launcher/Cargo.toml')
     return tag[1:]
 
 

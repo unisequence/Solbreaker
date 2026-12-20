@@ -1,18 +1,23 @@
 """Persistent local identities, inventories and exactly-once battle results."""
 from dataclasses import asdict, dataclass
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import hmac
+from itertools import zip_longest
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 
 from .garage import battle_ammo_settlement, settle_battle_ammo
 from .economy import STARTING_CREDITS, STARTING_GOLD
+
+PRE_1122_BACKUP = 'accounts-before-11.22.sqlite3'
 
 
 @contextmanager
@@ -101,8 +106,44 @@ class AccountStore:
                 PRIMARY KEY (first, second));
             CREATE INDEX IF NOT EXISTS friendships_second ON friendships(second);
         ''')
+        self._legacy_inventory = (not self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='garage_migrations'").fetchone()
+            and bool(self.db.execute("SELECT 1 FROM accounts WHERE inventory != '{}' LIMIT 1").fetchone()))
         if not self.db.execute('SELECT 1 FROM accounts LIMIT 1').fetchone():
             self._migrate(private)
+
+    def backup_before_catalog_upgrade(self):
+        """Take one private, standalone snapshot of the old accounts, including WAL data."""
+        from .resource_copy import activate_no_replace
+
+        if not self._legacy_inventory:
+            return
+        backup = self.path.with_name(PRE_1122_BACKUP)
+        if os.path.lexists(backup):
+            # A previous launch may have published the snapshot before the
+            # new schema was installed. Never replace an existing backup.
+            if not backup.is_file() or backup.is_symlink() or backup.samefile(self.path):
+                raise ValueError(f'Invalid pre-upgrade database backup: {backup.name}')
+            uri = backup.resolve().as_uri()+'?mode=ro&immutable=1'
+            with closing(sqlite3.connect(uri, uri=True)) as existing:
+                # Do not silently adopt a file from a different server.
+                owners = 'SELECT id,username,inventory FROM accounts ORDER BY id'
+                current = map(tuple, self.db.execute(owners))
+                if (existing.execute('PRAGMA quick_check(1)').fetchone() != ('ok',)
+                        or any(a != b for a, b in zip_longest(current, existing.execute(owners)))):
+                    raise ValueError(f'Invalid pre-upgrade database backup: {backup.name}')
+            self._legacy_inventory = False
+            return
+        with tempfile.TemporaryDirectory(dir=self.path.parent, prefix='.garage-upgrade-') as tmp:
+            snapshot = Path(tmp)/backup.name
+            with closing(sqlite3.connect(snapshot)) as target:
+                os.chmod(snapshot, 0o600)
+                self.db.backup(target)
+                target.execute('PRAGMA journal_mode=DELETE')
+                if target.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+                    raise ValueError('Database backup did not pass the integrity check')
+            activate_no_replace(snapshot, backup)
+        self._legacy_inventory = False
 
     @staticmethod
     def password_hash(password, salt):

@@ -198,6 +198,7 @@ class ManagementTests(unittest.TestCase):
             database.execute('CREATE TABLE accounts (id INTEGER)')
             database.execute('INSERT INTO accounts VALUES (1)')
             database.commit()
+            (private/'accounts-before-11.22.sqlite3').write_bytes(b'old migration backup')
             with patch('solbreaker.management_tasks.ensure_lab', return_value=(state, {})):
                 result = backup_state(state, root/'backups')
             database.close()
@@ -209,6 +210,7 @@ class ManagementTests(unittest.TestCase):
                 restored = root/'restored.sqlite3'
                 restored.write_bytes(bundle.read('private/accounts.sqlite3'))
                 self.assertNotIn('private/accounts.sqlite3-wal', bundle.namelist())
+                self.assertNotIn('private/accounts-before-11.22.sqlite3', bundle.namelist())
             copied = sqlite3.connect(restored)
             try:
                 self.assertEqual(copied.execute('SELECT id FROM accounts').fetchone(), (1,))

@@ -31,8 +31,9 @@ def single_file(path):
 
 
 def _file_identity(info):
-    # Reading a log's signature may advance atime, even on a relatime mount.
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    # Windows 3.12 may report creation time in one API and change time in
+    # the other. Compare ctime only between two lstat calls on the path.
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def _prune(folder, pattern, limit, budget, *, active=(), signature=None):
@@ -56,8 +57,9 @@ def _prune(folder, pattern, limit, budget, *, active=(), signature=None):
             budget -= info.st_size
             if index >= limit or budget < 0:
                 with suppress(OSError, ValueError):
-                    if (directory_identity(folder) == identity
-                            and _file_identity(single_file(path)) == _file_identity(info)):
+                    current = single_file(path)
+                    if (directory_identity(folder) == identity and current.st_ctime_ns == info.st_ctime_ns
+                            and _file_identity(current) == _file_identity(info)):
                         path.unlink()
 
 

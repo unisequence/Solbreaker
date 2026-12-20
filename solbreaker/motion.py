@@ -1,4 +1,4 @@
-"""Detailed movement wire format for the pinned compatible build 11.21 client."""
+"""Detailed movement wire format for the pinned Blitz client."""
 import math
 import struct
 

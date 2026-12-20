@@ -3,14 +3,22 @@
 
 use std::path::{Path, PathBuf};
 
-const RELEASES_API_URL: &str = "https://api.github.com/repos/unisequence/Solbreaker/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/unisequence/Solbreaker/releases";
+const DOWNLOADS: &str = "https://github.com/unisequence/Solbreaker/releases/download/v";
+
+fn release_api_url(version: &str) -> String {
+    if version.contains('-') {
+        format!("{RELEASES}/tags/v{version}")
+    } else {
+        format!("{RELEASES}/latest")
+    }
+}
 
 /// Extract the `browser_download_url` for the Windows x64 GUI archive and SHA256SUMS.txt
 /// from a GitHub Releases JSON response without external dependencies.
-fn parse_release_assets(json: &str) -> Option<(String, String, Option<String>)> {
-    let mut zip_url: Option<String> = None;
-    let mut zip_name: Option<String> = None;
-    let mut sums_url: Option<String> = None;
+fn parse_release_assets(json: &str, version: &str) -> Option<(String, String, String)> {
+    let mut archive = None;
+    let mut sums = None;
 
     let needle = "\"browser_download_url\"";
     let mut cursor = json;
@@ -26,19 +34,22 @@ fn parse_release_assets(json: &str) -> Option<(String, String, Option<String>)> 
         let url = &cursor[..end];
         cursor = &cursor[end + 1..];
 
-        let file_name = url.rsplit('/').next().unwrap_or("");
-        if file_name.starts_with("Solbreaker-")
-            && file_name.ends_with("-windows-x64.zip")
-            && !file_name.contains("-server-")
-        {
-            zip_url = Some(url.to_string());
-            zip_name = Some(file_name.to_string());
+        let Some((tag, file_name)) = url.strip_prefix(DOWNLOADS).and_then(|s| s.split_once('/'))
+            else { continue };
+        if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            || (version.contains('-') && tag != version)
+            || (!version.contains('-') && tag.contains('-')) {
+            continue;
+        }
+        if file_name == format!("Solbreaker-{tag}-windows-x64.zip") {
+            archive = Some((tag, url, file_name));
         } else if file_name == "SHA256SUMS" || file_name == "SHA256SUMS.txt" {
-            sums_url = Some(url.to_string());
+            sums = Some((tag, url));
         }
     }
-
-    Some((zip_url?, zip_name?, sums_url))
+    let (tag, url, name) = archive?;
+    let (sums_tag, sums_url) = sums?;
+    (tag == sums_tag).then(|| (url.to_string(), name.to_string(), sums_url.to_string()))
 }
 
 /// Extract expected lowercase SHA-256 hex digest for `target_file` from SHA256SUMS.txt.
@@ -559,7 +570,10 @@ mod win {
 
     fn http_get_text(url: &str) -> Result<String, String> {
         let mut data = Vec::new();
-        http_get(url, |chunk, _, _| {
+        http_get(url, |chunk, recv, _| {
+            if recv > 4 << 20 {
+                return Err("Слишком большой ответ сервера обновлений.".into());
+            }
             data.extend_from_slice(chunk);
             Ok(())
         })?;
@@ -827,7 +841,7 @@ mod win {
         let body_font = make_font(-14, 400);
         let static_cls = wide("STATIC");
         let head_text = wide("Устанавливаем Solbreaker");
-        let init_text = wide("Ищем последнюю версию Solbreaker на GitHub…");
+        let init_text = wide("Ищем сборку Solbreaker на GitHub…");
         let head_lbl = unsafe {
             CreateWindowExW(
                 0, static_cls.as_ptr(), head_text.as_ptr(),
@@ -859,7 +873,7 @@ mod win {
         }
 
         let state = Arc::new(Mutex::new(UiState {
-            status: "Ищем последнюю версию Solbreaker на GitHub…".into(),
+            status: "Ищем сборку Solbreaker на GitHub…".into(),
             percent: -1,
             error: None,
         }));
@@ -884,20 +898,17 @@ mod win {
                 if CANCELLED.load(Ordering::SeqCst) {
                     return Err("Установка отменена.".into());
                 }
-                let json = http_get_text(RELEASES_API_URL).map_err(|e| {
+                let version = env!("CARGO_PKG_VERSION");
+                let json = http_get_text(&release_api_url(version)).map_err(|e| {
                     format!(
                         "{e}\n\nЕсли GitHub временно недоступен, скачай архив Solbreaker-*-windows-x64.zip вручную со страницы релизов."
                     )
                 })?;
-                let (zip_url, zip_name, sums_url) = parse_release_assets(&json)
-                    .ok_or_else(|| "В последнем релизе не найден архив Solbreaker для Windows.".to_string())?;
-
-                let expected_hash = if let Some(ref url) = sums_url {
-                    set_ui("Загружаем контрольные суммы…", -1);
-                    http_get_text(url).ok().and_then(|t| parse_sha256_for(&t, &zip_name))
-                } else {
-                    None
-                };
+                let (zip_url, zip_name, sums_url) = parse_release_assets(&json, version)
+                    .ok_or_else(|| "В релизе нет архива для Windows или контрольных сумм.".to_string())?;
+                set_ui("Загружаем контрольные суммы…", -1);
+                let expected_hash = parse_sha256_for(&http_get_text(&sums_url)?, &zip_name)
+                    .ok_or_else(|| "Не найдена контрольная сумма архива.".to_string())?;
 
                 fs::create_dir_all(&target_bg)
                     .map_err(|e| format!("Не удалось создать папку {}: {e}", target_bg.display()))?;
@@ -909,6 +920,9 @@ mod win {
 
                 let mut last_pct: i32 = -2;
                 http_get(&zip_url, |chunk, recv, total| {
+                    if recv > 512 << 20 || total > 512 << 20 {
+                        return Err("Архив превышает допустимый размер.".into());
+                    }
                     if CANCELLED.load(Ordering::SeqCst) {
                         return Err("Установка отменена.".into());
                     }
@@ -929,12 +943,9 @@ mod win {
                 })?;
                 drop(out);
 
-                if let Some(expected) = expected_hash {
-                    set_ui("Проверяем целостность файлов…", -1);
-                    let actual = sha256_file(&zip_path)?;
-                    if actual != expected {
-                        return Err("Файлы архива повреждены. Попробуй запустить ещё раз.".into());
-                    }
+                set_ui("Проверяем целостность файлов…", -1);
+                if sha256_file(&zip_path)? != expected_hash {
+                    return Err("Файлы архива повреждены. Попробуй запустить ещё раз.".into());
                 }
 
                 set_ui("Распаковываем Solbreaker…", -1);
@@ -1302,10 +1313,26 @@ mod tests {
                 {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/unisequence/Solbreaker/releases/download/v0.7.0/SHA256SUMS.txt"}
             ]
         }"#;
-        let (url, name, sums) = parse_release_assets(sample).unwrap();
+        let (url, name, sums) = parse_release_assets(sample, "0.6.1").unwrap();
         assert_eq!(name, "Solbreaker-0.7.0-windows-x64.zip");
         assert!(url.ends_with("/Solbreaker-0.7.0-windows-x64.zip"));
-        assert!(sums.unwrap().ends_with("/SHA256SUMS.txt"));
+        assert!(sums.ends_with("/SHA256SUMS.txt"));
+        assert!(parse_release_assets(sample, "0.8.0-alpha.1").is_none());
+    }
+
+    #[test]
+    fn preview_installer_needs_its_own_archive_and_checksum() {
+        let v = "0.8.0-alpha.1";
+        assert_eq!(release_api_url(v), format!("{RELEASES}/tags/v{v}"));
+        assert_eq!(release_api_url("0.7.4"), format!("{RELEASES}/latest"));
+        let url = format!("{DOWNLOADS}{v}/Solbreaker-{v}-windows-x64.zip");
+        let sums = format!("{DOWNLOADS}{v}/SHA256SUMS");
+        let json = format!(r#"[{{"browser_download_url":"{url}"}},{{"browser_download_url":"{sums}"}}]"#);
+        assert_eq!(parse_release_assets(&json, v).unwrap().0, url);
+        for bad in [json.replace(&sums, ""), json.replace(&sums, &format!("{DOWNLOADS}0.7.4/SHA256SUMS")),
+                    json.replace("github.com", "example.org"), json.replace("windows-x64", "server-windows-x64")] {
+            assert!(parse_release_assets(&bad, v).is_none());
+        }
     }
 
     #[test]

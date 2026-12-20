@@ -14,12 +14,18 @@ cleanly restores originals and replays remaining packs in order.
 """
 from __future__ import annotations
 
-from hashlib import sha256
+from contextlib import contextmanager
+from hashlib import file_digest, sha256
+import os
+import shutil
+from tempfile import TemporaryDirectory
 import json
 from pathlib import Path, PurePosixPath
 import re
 import xml.etree.ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
+
+from .archives import checked_zip, portable_name
 
 from . import dvpl
 from .connection import atomic_write
@@ -28,33 +34,49 @@ PACK_SCHEMA = 1
 PACK_SCOPES = ('client', 'shared')
 _PACK_ID_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
 _BANK_NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
-_UNSAFE_CHARS_RE = re.compile(r'[\\:\x00-\x1f<>"|?*]')
+MAX_ARCHIVE = 1 << 30
+MAX_UNPACKED = 2 << 30
+MAX_MEMBER = 256 << 20
+MAX_MANIFEST = 4 << 20
+MAX_ENTRIES = 32768
 
 
 class PackError(ValueError):
     """Raised when a .sbpack archive is invalid or cannot be applied."""
 
 
+def _valid_pack_id(value):
+    return (isinstance(value, str) and _PACK_ID_RE.fullmatch(value)
+            and portable_name(value + '.sbpack'))
+
+
+def _plain(path):
+    """Private pack data must never be reached via a link or junction."""
+    if path.resolve() != path or (os.path.lexists(path)
+                                    and getattr(path.lstat(), 'st_file_attributes', 0) & 0x400):
+        raise PackError(f'Linked pack storage is not allowed: {path}')
+    return path
+
+
 def _resolve_paths(lab_or_client: Path) -> tuple[Path, Path]:
-    """Return ``(client_dir, packs_root)`` from either a lab root or client dir."""
-    root = Path(lab_or_client).expanduser().resolve()
+    """Return (client_dir, packs_root) from either a lab root or client dir."""
+    root = Path(lab_or_client).expanduser().absolute()
     if (root / 'client' / 'Data').is_dir():
-        return root / 'client', root / 'private' / 'packs'
-    if (root / 'Data').is_dir():
-        return root, root.parent / 'private' / 'packs'
-    raise PackError(f'Not a prepared Solbreaker client or lab directory: {root}')
+        client = root/'client'
+    elif (root / 'Data').is_dir():
+        client = root
+    else:
+        raise PackError(f'Not a prepared Solbreaker client or lab directory: {root}')
+    _plain(client/'Data')
+    packs = _plain(client.parent/'private/packs')
+    for name in ('archives', 'installed.json', 'backups'):
+        _plain(packs/name)
+    return client, packs
 
 
 def _safe_archive_path(raw: str) -> str:
-    if not isinstance(raw, str) or not raw:
-        raise PackError(f'Invalid archive path: {raw!r}')
-    if raw.startswith('/') or '\\' in raw or _UNSAFE_CHARS_RE.search(raw):
+    if not portable_name(raw) or raw.casefold() == 'manifest.json':
         raise PackError(f'Unsafe archive path: {raw!r}')
-    p = PurePosixPath(raw)
-    if p.as_posix() != raw or any(part in ('', '.', '..') for part in p.parts):
-        raise PackError(f'Unsafe archive path: {raw!r}')
-    if raw == 'manifest.json':
-        raise PackError('Archive path cannot overwrite manifest.json')
     return raw
 
 
@@ -66,11 +88,31 @@ def _safe_rel_path(raw: str) -> str:
     return raw
 
 
+def _checked_target(client_dir, rel):
+    """Allow only the launcher's exact read-only mappings into a linked game."""
+    path = client_dir/_safe_rel_path(rel)
+    if path.resolve() != path:
+        from .platform_io import read_regular_file
+        try:
+            manifest = json.loads(read_regular_file(client_dir.parent/'manifest.json', 4 << 20))
+            game = Path(manifest['game']).resolve(strict=True)
+            if (manifest.get('resource_policy') != 'links'
+                    or Path(manifest['client']) != client_dir
+                    or path.resolve() != game/rel):
+                raise ValueError
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise PackError(f'Unexpected resource link: {rel}') from error
+    return path
+
+
 def _materialize_parents(client_dir: Path, rel: str) -> Path:
     """Break any symlinked parent directory inside client_dir so writes stay local."""
+    _checked_target(client_dir, rel)
     cur = client_dir
     for part in PurePosixPath(rel).parts[:-1]:
         cur = cur / part
+        if os.path.lexists(cur) and getattr(cur.lstat(), 'st_file_attributes', 0) & 0x400:
+            raise PackError(f'Unexpected reparse point: {rel}')
         if cur.is_symlink():
             target = cur.resolve()
             cur.unlink()
@@ -89,7 +131,7 @@ def _validate_manifest(manifest: object) -> dict:
     if manifest.get('schema') != PACK_SCHEMA:
         raise PackError(f'Unsupported pack schema: {manifest.get("schema")!r}')
     pack_id = manifest.get('id')
-    if not isinstance(pack_id, str) or not _PACK_ID_RE.fullmatch(pack_id):
+    if not _valid_pack_id(pack_id):
         raise PackError(f'Invalid pack id: {pack_id!r}')
     name = manifest.get('name')
     if not isinstance(name, str) or not name.strip():
@@ -107,19 +149,23 @@ def _validate_manifest(manifest: object) -> dict:
         _safe_rel_path(rel)
         if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
             raise PackError(f'Invalid sha256 digest for {rel!r}')
+    for field in ('xml_patches', 'tech_tree', 'wwise_patches'):
+        if field in manifest and not isinstance(manifest[field], list):
+            raise PackError(f'Expected an array for {field}')
     for patch in manifest.get('xml_patches', ()):
         if not isinstance(patch, dict):
             raise PackError('xml_patches entries must be objects')
         _safe_rel_path(patch.get('target', ''))
         if patch.get('op', 'upsert_child') != 'upsert_child':
             raise PackError(f'Unsupported xml_patch op: {patch.get("op")!r}')
-        if not isinstance(patch.get('tag'), str) or not isinstance(patch.get('xml'), str):
+        if (not isinstance(patch.get('tag'), str) or not isinstance(patch.get('xml'), str)
+                or not isinstance(patch.get('parent', '.'), str)):
             raise PackError('xml_patch requires string "tag" and "xml"')
     for entry in manifest.get('tech_tree', ()):
         if not isinstance(entry, dict):
             raise PackError('tech_tree entries must be objects')
         for key in ('nation', 'tag'):
-            if not isinstance(entry.get(key), str) or not entry[key]:
+            if not isinstance(entry.get(key), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', entry[key]):
                 raise PackError(f'tech_tree entry missing {key!r}')
         for key in ('tier', 'row'):
             if not isinstance(entry.get(key), int):
@@ -129,7 +175,7 @@ def _validate_manifest(manifest: object) -> dict:
         raise PackError('Pack manifest "strings" must be an object')
     for rel, mapping in strings.items():
         _safe_rel_path(rel)
-        if not isinstance(mapping, dict):
+        if not isinstance(mapping, dict) or not all(isinstance(v, str) for v in mapping.values()):
             raise PackError(f'strings[{rel!r}] must be an object')
     for entry in manifest.get('wwise_patches', ()):
         if not isinstance(entry, dict):
@@ -154,23 +200,57 @@ def _validate_manifest(manifest: object) -> dict:
     return manifest
 
 
+@contextmanager
+def _archive(path):
+    try:
+        if not 0 < path.stat().st_size <= MAX_ARCHIVE:
+            raise PackError('Invalid pack archive size')
+        with checked_zip(path, max_total=MAX_UNPACKED, max_file=MAX_MEMBER,
+                         max_entries=MAX_ENTRIES) as (zf, _):
+            for entry in zf.infolist():
+                if entry.filename != 'manifest.json':
+                    _safe_archive_path(entry.filename)
+            if 'manifest.json' not in zf.namelist() or zf.getinfo('manifest.json').file_size > MAX_MANIFEST:
+                raise PackError('Missing or oversized pack manifest')
+            yield zf
+    except PackError:
+        raise
+    except (OSError, ValueError, BadZipFile, NotImplementedError, RecursionError) as exc:
+        raise PackError(f'Invalid pack archive: {exc}') from exc
+
+
 def inspect_pack(pack_path: Path) -> dict:
-    """Read and validate ``manifest.json`` from a ``.sbpack`` archive."""
-    pack_path = Path(pack_path)
-    if not pack_path.is_file():
-        raise PackError(f'Pack archive not found: {pack_path}')
-    with ZipFile(pack_path, 'r') as zf:
-        if 'manifest.json' not in zf.namelist():
-            raise PackError('Pack archive is missing manifest.json')
-        manifest = json.loads(zf.read('manifest.json').decode('utf-8'))
-    return _validate_manifest(manifest)
+    """Check all archive paths and bounds before reading the manifest."""
+    with _archive(Path(pack_path)) as zf:
+        return _validate_manifest(json.loads(zf.read('manifest.json').decode('utf-8')))
 
 
 def _load_state(packs_root: Path) -> dict:
-    state_path = packs_root / 'installed.json'
+    from .platform_io import read_regular_file
+    state_path = _plain(packs_root/'installed.json')
     if not state_path.is_file():
         return {'schema': PACK_SCHEMA, 'packs': []}
-    return json.loads(state_path.read_text(encoding='utf-8'))
+    try:
+        state = json.loads(read_regular_file(state_path, 16 << 20))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise PackError('Invalid pack registry') from exc
+    if (not isinstance(state, dict) or state.get('schema') != PACK_SCHEMA
+            or not isinstance(state.get('packs'), list)):
+        raise PackError('Invalid pack registry')
+    ids = set()
+    for rec in state['packs']:
+        if (not isinstance(rec, dict) or not _valid_pack_id(rec.get('id')) or rec['id'] in ids
+                or not isinstance(rec.get('sha256'), str)
+                or not re.fullmatch(r'[0-9a-f]{64}', rec['sha256'])):
+            raise PackError('Invalid installed pack identifier')
+        ids.add(rec['id'])
+        for key in ('created_files', 'modified_files'):
+            if not isinstance(rec.get(key), list):
+                raise PackError('Invalid installed pack file list')
+            for rel in rec[key]:
+                _safe_rel_path(rel)
+                _plain(packs_root/'backups'/rel)
+    return state
 
 
 def _save_state(packs_root: Path, state: dict) -> None:
@@ -217,13 +297,12 @@ def _apply_strings_patch(client_dir: Path, rel: str, mapping: dict[str, str]) ->
         if m and not line[0].isspace():
             key = m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))
             if key in remaining:
-                val = str(remaining.pop(key)).replace('\\', '\\\\').replace('"', '\\"')
-                out_lines.append(f'"{key}": "{val}"')
+                out_lines.append(json.dumps(key, ensure_ascii=False) + ': ' +
+                                 json.dumps(remaining.pop(key), ensure_ascii=False))
                 continue
         out_lines.append(line)
     for key, val in remaining.items():
-        esc = str(val).replace('\\', '\\\\').replace('"', '\\"')
-        out_lines.append(f'"{key}": "{esc}"')
+        out_lines.append(json.dumps(key, ensure_ascii=False) + ': ' + json.dumps(val, ensure_ascii=False))
     out_bytes = ('\n'.join(out_lines) + '\n').encode('utf-8')
     atomic_write(
         path,
@@ -232,31 +311,30 @@ def _apply_strings_patch(client_dir: Path, rel: str, mapping: dict[str, str]) ->
     )
 
 
-def _validate_archive_files(pack_path: Path, manifest: dict) -> list[tuple[str, bytes]]:
+def _validate_archive_files(pack_path: Path, manifest: dict) -> None:
     """Read and verify all declared files from the archive before mutating the client."""
-    validated_files: list[tuple[str, bytes]] = []
-    with ZipFile(pack_path, 'r') as zf:
+    with _archive(pack_path) as zf:
+        wem_total = sum(zf.getinfo(name).file_size for item in manifest.get('wwise_patches', ())
+                        for name in item['wems'] if name in zf.NameToInfo)
+        if wem_total > MAX_MEMBER:
+            raise PackError('Wwise media references exceed pack size limit')
         for rel, expected_sha in manifest.get('files', {}).items():
             try:
-                data = zf.read(rel)
+                with zf.open(rel) as stream:
+                    actual_sha = file_digest(stream, 'sha256').hexdigest()
             except KeyError as exc:
                 raise PackError(f'Archive missing declared file: {rel}') from exc
-            actual_sha = sha256(data).hexdigest()
             if actual_sha != expected_sha:
                 raise PackError(f'Checksum mismatch for {rel}: expected {expected_sha[:12]}, got {actual_sha[:12]}')
-            validated_files.append((rel, data))
         names = set(zf.namelist())
         for entry in manifest.get('wwise_patches', ()):
             for wem_path in entry['wems']:
                 if wem_path not in names:
                     raise PackError(f'Archive missing declared Wwise media: {wem_path}')
-    return validated_files
 
 
 def _apply_wwise_patches(
     client_dir: Path,
-    snapshot_and_backup,
-    modified: list[str],
     pack_path: Path,
     wwise_patches: list[dict],
 ) -> None:
@@ -269,14 +347,12 @@ def _apply_wwise_patches(
         by_bank.setdefault(entry['bank'], []).append(entry)
 
     info_additions: list[tuple[str, str, str]] = []
-    with ZipFile(pack_path, 'r') as zf:
+    with _archive(pack_path) as zf:
         for bank_name, entries in by_bank.items():
             rel = f'Data/WwiseSound/{bank_name}.bnk.dvpl'
             bank_path = client_dir / rel
             if not bank_path.exists() and not bank_path.is_symlink():
                 raise PackError(f'Wwise soundbank not found in client: {rel}')
-            if snapshot_and_backup(rel) and rel not in modified:
-                modified.append(rel)
             target = _materialize_parents(client_dir, rel)
             bank_bytes = dvpl.read(target)
             for entry in entries:
@@ -297,104 +373,178 @@ def _apply_wwise_patches(
     info_rel = 'Data/WwiseSound/SoundbanksInfo.json.dvpl'
     info_path = client_dir / info_rel
     if info_additions and (info_path.exists() or info_path.is_symlink()):
-        if snapshot_and_backup(info_rel) and info_rel not in modified:
-            modified.append(info_rel)
         info_target = _materialize_parents(client_dir, info_rel)
         if info_target.is_symlink():
             atomic_write(info_target, info_target.resolve().read_bytes(), replace_symlink=True)
         _register_events_in_soundbanks_info(info_target, info_additions)
 
 
-def _rollback_snapshots(client_dir: Path, snapshots: dict[str, bytes | None], new_backups) -> None:
-    """Restore exact pre-install file contents if installing a pack fails partway through."""
-    for rel, original_bytes in reversed(list(snapshots.items())):
-        target = client_dir / rel
-        try:
-            if original_bytes is None:
-                if target.exists() or target.is_symlink():
-                    target.unlink()
-            else:
-                target = _materialize_parents(client_dir, rel)
-                atomic_write(target, original_bytes, replace_symlink=True)
-                # Only release a backup made by this failed attempt, after
-                # restoring the original. Other installed packs may share it.
-                if rel in new_backups:
-                    path, info = new_backups[rel]
-                    if path.lstat() == info and path.resolve() == path:
-                        path.unlink()
-        except OSError:
-            pass
+def _targets(manifest):
+    names = set(manifest.get('files', ())) | set(manifest.get('strings', ()))
+    names.update(entry['target'] for entry in manifest.get('xml_patches', ()))
+    for entry in manifest.get('tech_tree', ()):
+        names.add(f'Data/Configs/TechTree/{entry["nation"]}_tree.yaml.dvpl')
+    for entry in manifest.get('wwise_patches', ()):
+        names.add(f'Data/WwiseSound/{entry["bank"]}.bnk.dvpl')
+        names.add('Data/WwiseSound/SoundbanksInfo.json.dvpl')
+    return names
 
 
-def _apply_pack_archive(
-    client_dir: Path,
-    backups_dir: Path,
-    pack_path: Path,
-    manifest: dict,
-    *,
-    validated_files: list[tuple[str, bytes]] | None = None,
-) -> tuple[list[str], list[str]]:
-    """Apply files and declarative patches, returning ``(created, modified)``."""
-    created: list[str] = []
-    modified: list[str] = []
-    snapshots: dict[str, bytes | None] = {}
-
-    new_backups = {}
-
-    def snapshot_and_backup(rel):
-        if rel not in snapshots:
-            target = client_dir/rel
-            original = target.read_bytes() if target.exists() or target.is_symlink() else None
-            snapshots[rel] = original
-            backup = backups_dir/rel
-            if original is not None and not backup.exists():
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write(backup, original)
-                new_backups[rel] = backup, backup.lstat()
-        return snapshots[rel] is not None
-
-    if validated_files is None:
-        validated_files = _validate_archive_files(pack_path, manifest)
-
-    try:
-        for rel, data in validated_files:
-            existed = snapshot_and_backup(rel)
+def _apply_pack_archive(client_dir, pack_path, manifest):
+    """Apply validated files and patches to a disposable view of the affected files."""
+    with _archive(pack_path) as bundle:
+        for rel in manifest.get('files', {}):
             target = _materialize_parents(client_dir, rel)
-            atomic_write(target, data, replace_symlink=True)
-            (modified if existed else created).append(rel)
-
+            with bundle.open(rel) as source, target.open('wb') as output:
+                shutil.copyfileobj(source, output, length=1 << 20)
+    try:
         for patch in manifest.get('xml_patches', ()):
-            rel = patch['target']
-            if snapshot_and_backup(rel) and rel not in modified:
-                modified.append(rel)
             _apply_xml_patch(client_dir, patch)
-
-        tech_tree_entries = manifest.get('tech_tree', ())
-        if tech_tree_entries:
+        if manifest.get('tech_tree'):
             from .wot_pc.blitz_xml import register_tech_tree_entries
-            by_nation: dict[str, dict[str, tuple[int, int]]] = {}
-            for entry in tech_tree_entries:
-                nation = entry['nation']
-                rel = f'Data/Configs/TechTree/{nation}_tree.yaml.dvpl'
-                if snapshot_and_backup(rel) and rel not in modified:
-                    modified.append(rel)
-                by_nation.setdefault(nation, {})[entry['tag']] = (int(entry['tier']), int(entry['row']))
+            by_nation = {}
+            for entry in manifest['tech_tree']:
+                by_nation.setdefault(entry['nation'], {})[entry['tag']] = (entry['tier'], entry['row'])
             for nation, positions in by_nation.items():
                 register_tech_tree_entries(client_dir, nation, positions, shift_if_occupied=False)
-
         for rel, mapping in manifest.get('strings', {}).items():
-            if snapshot_and_backup(rel) and rel not in modified:
-                modified.append(rel)
             _apply_strings_patch(client_dir, rel, mapping)
-
-        wwise_patches = manifest.get('wwise_patches', ())
-        if wwise_patches:
-            _apply_wwise_patches(client_dir, snapshot_and_backup, modified, pack_path, list(wwise_patches))
-    except Exception:
-        _rollback_snapshots(client_dir, snapshots, new_backups)
+        if manifest.get('wwise_patches'):
+            _apply_wwise_patches(client_dir, pack_path, manifest['wwise_patches'])
+    except PackError:
         raise
+    except (ET.ParseError, SyntaxError, RecursionError, OverflowError, ValueError, KeyError) as exc:
+        raise PackError('Invalid declarative patch') from exc
 
-    return sorted(set(created)), sorted(set(modified))
+
+def _first_use(records):
+    """Only the first writer can tell whether a resource existed before any mods."""
+    existing = {}
+    for record in records:
+        for key, value in (('created_files', False), ('modified_files', True)):
+            for name in record[key]:
+                existing.setdefault(name, value)
+    return existing
+
+
+def _publish_changes(root, replacements, state):
+    """Keep rollback copies on the same volume until the registry is saved."""
+    from tempfile import mkdtemp
+    previous = Path(mkdtemp(dir=root, prefix='.pack-previous-'))
+    moved = []
+    try:
+        for target, new in replacements:
+            original = None
+            if os.path.lexists(target):
+                if not target.is_file() and not target.is_symlink():
+                    raise PackError(f'Invalid pack destination: {target}')
+                original = previous/str(len(moved))
+                os.replace(target, original)
+            moved.append((target, original))
+            if new is not None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(new, target)
+        _save_state(root, state)
+    except BaseException:
+        # Keep previous/ if the OS itself prevents a rollback.
+        for target, original in reversed(moved):
+            if original is None:
+                target.unlink(missing_ok=True)
+            else:
+                os.replace(original, target)
+        previous.rmdir()
+        raise
+    shutil.rmtree(previous)
+
+
+def _edit_packs(client, root, scratch, pack_id, incoming=None):
+    """Replace in place in the load order, or remove, without disabling a working pack first."""
+    state = _load_state(root)
+    records = state['packs']
+    old = next((p for p in records if p['id'] == pack_id), None)
+    if not old and not incoming:
+        raise PackError(f'Pack is not installed: {pack_id!r}')
+    stored = _plain(root/'archives'/f'{pack_id}.sbpack')
+    if not old and os.path.lexists(stored):
+        raise PackError(f'Unregistered archive already exists: {pack_id}')
+    # A new overlay only needs its own targets. For replacement or removal,
+    # rebuild from originals in the original order, including shared XML.
+    originals = _first_use(records)
+    plan, names = [], set(originals) if old else set()
+    if old:
+        for record in records:
+            if record is old:
+                if incoming:
+                    plan.append(incoming)
+                continue
+            archive = _plain(root/'archives'/f'{record["id"]}.sbpack')
+            if not archive.is_file() or archive.stat().st_size > MAX_ARCHIVE:
+                raise PackError(f'Missing or oversized stored archive: {record["id"]}')
+            with archive.open('rb') as stream:
+                if file_digest(stream, 'sha256').hexdigest() != record['sha256']:
+                    raise PackError(f'Stored archive checksum mismatch: {record["id"]}')
+            manifest = inspect_pack(archive)
+            if manifest['id'] != record['id']:
+                raise PackError('Stored archive identifier mismatch')
+            _validate_archive_files(archive, manifest)
+            plan.append((archive, manifest, record))
+    else:
+        plan.append(incoming)
+    for _, manifest, _ in plan:
+        names.update(_targets(manifest))
+    if len({n.casefold() for n in names}) != len(names):
+        raise PackError('Conflicting pack targets')
+
+    view = scratch/'client'
+    (view/'Data').mkdir(parents=True)
+    total = 0
+    changes = []
+    for rel in sorted(names):
+        source = _checked_target(client, rel)
+        backup = _plain(root/'backups'/rel)
+        if old and rel in originals:
+            if not originals[rel]:
+                continue
+            if not backup.is_file():
+                raise PackError(f'Missing original resource: {rel}')
+            source = backup
+        if not source.exists():
+            continue
+        size = source.stat().st_size
+        total += size
+        if not source.is_file() or size > MAX_MEMBER or total > MAX_UNPACKED * max(1, len(plan)):
+            raise PackError(f'Invalid resource type or size: {rel}')
+        target = view/rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        if rel not in originals:
+            if os.path.lexists(backup):
+                raise PackError(f'Unexpected existing backup: {rel}')
+            saved = scratch/'original'/rel
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(target, saved)
+            changes.append((backup, saved))
+
+    next_records = [] if old else list(records)
+    for archive, manifest, record in plan:
+        targets = _targets(manifest)
+        existed = {name for name in targets if (view/name).is_file()}
+        _apply_pack_archive(view, archive, manifest)
+        applied = {name for name in targets if (view/name).is_file()}
+        record.update(created_files=sorted(applied - existed), modified_files=sorted(applied & existed))
+        next_records.append(record)
+    used = _first_use(next_records)
+    for rel in sorted(names):
+        target = _materialize_parents(client, rel)
+        changes.append((target, view/rel if (view/rel).is_file() else None))
+        if rel in originals and not used.get(rel):
+            backup = _plain(root/'backups'/rel)
+            if backup.exists():
+                changes.append((backup, None))
+    changes.append((stored, incoming[0] if incoming else None))
+    state['packs'] = next_records
+    _publish_changes(root, changes, state)
+    return incoming[2] if incoming else old
 
 
 def list_packs(lab_or_client: Path) -> list[dict]:
@@ -407,104 +557,36 @@ def install_pack(lab_or_client: Path, pack_path: Path) -> dict:
     """Validate and install a ``.sbpack`` archive into a prepared lab/client."""
     client_dir, packs_root = _resolve_paths(lab_or_client)
     pack_path = Path(pack_path).expanduser().resolve()
-    manifest = inspect_pack(pack_path)
-    validated_files = _validate_archive_files(pack_path, manifest)
-    pack_id = manifest['id']
-
-    state = _load_state(packs_root)
-    if any(p['id'] == pack_id for p in state['packs']):
-        uninstall_pack(lab_or_client, pack_id)
-        state = _load_state(packs_root)
-
-    backups_dir = packs_root / 'backups'
-    archives_dir = packs_root / 'archives'
-    archives_dir.mkdir(parents=True, exist_ok=True)
-    archive_bytes = pack_path.read_bytes()
-    archive_sha = sha256(archive_bytes).hexdigest()
-
-    created, modified = _apply_pack_archive(
-        client_dir, backups_dir, pack_path, manifest, validated_files=validated_files
-    )
-
-    stored_archive = archives_dir / f'{pack_id}.sbpack'
-    atomic_write(stored_archive, archive_bytes)
-    record = {
-        'id': pack_id,
-        'name': manifest['name'],
-        'version': manifest['version'],
-        'scope': manifest.get('scope', 'client'),
-        'description': manifest.get('description', ''),
-        'sha256': archive_sha,
-        'created_files': created,
-        'modified_files': modified,
-    }
-    state['packs'].append(record)
-    _save_state(packs_root, state)
-    return record
+    if not pack_path.is_file() or not 0 < pack_path.stat().st_size <= MAX_ARCHIVE:
+        raise PackError('Invalid pack archive size or type')
+    packs_root.mkdir(parents=True, exist_ok=True)
+    # Validate and apply the same private snapshot, even if the user replaces
+    # a file in Downloads. Never hold the expanded archive in memory.
+    with TemporaryDirectory(dir=packs_root, prefix='.pack-') as scratch:
+        archive = Path(scratch)/'incoming.sbpack'
+        with pack_path.open('rb') as src, archive.open('xb') as dst:
+            digest = sha256()
+            while chunk := src.read(1 << 20):
+                if dst.tell() + len(chunk) > MAX_ARCHIVE:
+                    raise PackError('Archive grew beyond the supported size')
+                digest.update(chunk)
+                dst.write(chunk)
+        archive_sha = digest.hexdigest()
+        manifest = inspect_pack(archive)
+        _validate_archive_files(archive, manifest)
+        record = {key: manifest[key] for key in ('id', 'name', 'version')}
+        record.update(scope=manifest.get('scope', 'client'), description=manifest.get('description', ''),
+                      sha256=archive_sha)
+        return _edit_packs(client_dir, packs_root, Path(scratch), record['id'], (archive, manifest, record))
 
 
 def uninstall_pack(lab_or_client: Path, pack_id: str) -> dict:
     """Remove an installed pack, restoring backups and replaying remaining packs."""
     client_dir, packs_root = _resolve_paths(lab_or_client)
-    state = _load_state(packs_root)
-    removed = next((p for p in state['packs'] if p['id'] == pack_id), None)
-    if removed is None:
+    if not _valid_pack_id(pack_id) or not packs_root.is_dir():
         raise PackError(f'Pack is not installed: {pack_id!r}')
-
-    remaining = [p for p in state['packs'] if p['id'] != pack_id]
-    backups_dir = packs_root / 'backups'
-    archives_dir = packs_root / 'archives'
-
-    # Collect every file touched by any installed pack so we can restore cleanly
-    all_created = set(removed.get('created_files', ()))
-    all_modified = set(removed.get('modified_files', ()))
-    for other in remaining:
-        all_created.update(other.get('created_files', ()))
-        all_modified.update(other.get('modified_files', ()))
-
-    # 1. Remove created files that have no backup
-    for rel in all_created:
-        if rel in all_modified:
-            continue
-        p = client_dir / rel
-        if p.exists() or p.is_symlink():
-            p.unlink()
-
-    # 2. Restore original backups for all modified files
-    for rel in all_modified:
-        bkp = backups_dir / rel
-        if bkp.is_file():
-            target = _materialize_parents(client_dir, rel)
-            atomic_write(target, bkp.read_bytes(), replace_symlink=True)
-
-    # 3. Remove deleted pack's stored archive
-    stored = archives_dir / f'{pack_id}.sbpack'
-    if stored.exists():
-        stored.unlink()
-
-    # 4. Replay remaining packs in order so shared files (list.xml, TechTree, etc.) stay consistent
-    replayed_records: list[dict] = []
-    for other in remaining:
-        other_archive = archives_dir / f'{other["id"]}.sbpack'
-        if not other_archive.is_file():
-            raise PackError(f'Missing stored archive for remaining pack: {other["id"]}')
-        other_manifest = inspect_pack(other_archive)
-        created, modified = _apply_pack_archive(client_dir, backups_dir, other_archive, other_manifest)
-        updated = dict(other)
-        updated['created_files'] = created
-        updated['modified_files'] = modified
-        replayed_records.append(updated)
-
-    # 5. Clean up obsolete backups if no remaining pack touches them
-    still_modified = {rel for rec in replayed_records for rel in rec.get('modified_files', ())}
-    for rel in all_modified - still_modified:
-        bkp = backups_dir / rel
-        if bkp.exists():
-            bkp.unlink()
-
-    state['packs'] = replayed_records
-    _save_state(packs_root, state)
-    return removed
+    with TemporaryDirectory(dir=packs_root, prefix='.pack-') as scratch:
+        return _edit_packs(client_dir, packs_root, Path(scratch), pack_id)
 
 
 def build_pack(

@@ -23,8 +23,8 @@ DESCRIPTOR = 'private/proving-ground.json'
 BUNDLE = Path(__file__).with_name('assets')/'proving-ground.json.gz'
 TEAM_SPAWNS = [[[x,z] for x in range(-30,31,10)] for z in (-14,14)]
 COMPILER_VERSION = 22
-SOURCE_HASHES = {'sc2': '9426da20cdd7d6cb6b589c3840c98ca49aa1cc138a88978ebfad043be7b38f5a',
-                 'scg': 'd340e5b0598e52ff055ca9bfd8de7fda27994e72eb09ff003459643a9df4d0d2'}
+SOURCE_HASHES = {'sc2': '18becb214f2500ed5e19750efaa0f5f2b61695309bb10fe0ca3472787d5e24e5',
+                 'scg': '6c02f58c0856d487fc4da499a8a3dc165a20a34504263ff409915122c447f309'}
 
 
 @dataclass(frozen=True)

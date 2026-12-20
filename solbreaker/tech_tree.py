@@ -130,8 +130,9 @@ def _ammo_layout(game: Path, nation: str, nation_id: int, key: str, vehicle, con
         if shot.find('shell') is not None:
             shell = overlay(shell, shot.find('shell'))
         ids.append((int(shell.findtext('id'))<<8)|(nation_id<<4)|10)
-        merged_shot = gun.find('shots/'+shot.tag)
-        portion = merged_shot.findtext('defaultPortion') if merged_shot is not None else None
+        # 11.22 stores defaultPortion on the shell. Explicit shot overrides
+        # still take precedence in custom content, as in load_ammunition.
+        portion = shot.findtext('defaultPortion', shell.findtext('defaultPortion'))
         portions.append(float(portion) if portion is not None else None)
         if shot is default:selected_cd = ids[-1]
     capacity = int(float(gun.findtext('maxAmmo')))

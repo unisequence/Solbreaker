@@ -70,7 +70,7 @@ def inspect_game(game):
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     version = dvpl.read(game / 'Data/version.txt.dvpl').decode().strip()
     if digest != BUILD_SHA256 or version != VERSION:
-        raise ValueError('Solbreaker requires compatible resource build 11.21.0.1235_7376187')
+        raise ValueError(f'Solbreaker requires compatible resource build {VERSION.split()[0]}')
     validate_vehicle_catalog(game)
     return dict(game=str(game), version=version, exe_sha256=digest)
 

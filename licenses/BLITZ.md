@@ -2,7 +2,7 @@
 
 World of Tanks Blitz is a Wargaming product. The official EULA identifies Wargaming Group Limited or its affiliated entities as the contracting party and lists World of Tanks Blitz and Blitz among Wargaming's trademarks. The applicable agreement depends on the product and user's region. Consult the current official documents when obtaining and using the client. [Wargaming EULA](https://legal.wargaming.net/en/user-documents/eula/end-user-license-agreement).
 
-Solbreaker targets the separately obtained Steam client 11.21.0.1235_7376187, app 444200, depot 444202. Steam distribution, account access and downloads remain subject to Valve's agreement. [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/).
+Solbreaker targets the separately obtained Steam client 11.22.0.1379_7407169, app 444200, depot 444202. Steam distribution, account access and downloads remain subject to Valve's agreement. [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/).
 
 The separate Tanks Blitz service publishes its own regional legal documents. Historical internal-module investigations used viewer data identified as transferred Tanks Blitz data. Those materials require their own provenance review. [Tanks Blitz legal documents](https://legal.tanksblitz.info/).
 

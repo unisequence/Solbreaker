@@ -95,7 +95,7 @@ class Activate:
 def _frame(branch):
     views = []
     for slot in branch.consumables.values():
-        view = slot.state_at(branch.time, cooldown_multiplier=branch.level.cooldown_multiplier)
+        view = slot.state_at(branch.time, cooldown_multiplier=branch.level.cooldown_rate(slot.spec))
         views.append((slot.spec.compact_id, view.state, view.remaining, view.total, slot.uses))
     shot_ends = tuple(branch.shot_ends)
     branch.shot_ends.clear()

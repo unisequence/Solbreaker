@@ -18,7 +18,7 @@ from .connection import (CONNECTION_PROFILE_MAX_BYTES, apply_client_profile, ato
                          connection_profile, ensure_lab, read_connection_profile, validate_connection_profile)
 from .client_lock import client_configuration_access
 from .platform_runtime import require_executable_idle
-from .storage import account_access
+from .storage import PRE_1122_BACKUP, account_access
 
 
 def _forward_replay_arguments(script):
@@ -372,7 +372,7 @@ def backup_state(state, output):
                     target.close()
                     source.close()
             archive = work/'state.zip'
-            excluded = {'server.lock', 'client-config.lock', 'accounts.sqlite3',
+            excluded = {'server.lock', 'client-config.lock', 'accounts.sqlite3', PRE_1122_BACKUP,
                         'accounts.sqlite3-wal', 'accounts.sqlite3-shm'}
             with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
                 for root, directories, filenames in os.walk(state, followlinks=False):

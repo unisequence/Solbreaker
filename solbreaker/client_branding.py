@@ -33,7 +33,8 @@ SCENES = {
 
 
 def replace_texture_names(data, replacements, *, version):
-    if data[:8] != b'SFV2' + struct.pack('<I', version):
+    versions = (version,) if isinstance(version, int) else tuple(version)
+    if len(data) < 8 or data[:4] != b'SFV2' or struct.unpack_from('<I', data, 4)[0] not in versions:
         raise ValueError('Unsupported SC2 scene version')
     for old, new in replacements.items():
         old, new = old.encode(), new.encode()
@@ -46,7 +47,7 @@ def replace_texture_names(data, replacements, *, version):
 
 
 def scene_patch(source, replacements):
-    return dvpl.encode(replace_texture_names(dvpl.read(source), replacements, version=48))
+    return dvpl.encode(replace_texture_names(dvpl.read(source), replacements, version=(48, 49)))
 
 
 def scene_patches(game):

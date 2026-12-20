@@ -572,6 +572,66 @@ class SandboxTests(TestCase):
         self.assertFalse(arena.practice_gunners)
         self.assertNotIn(1, arena._sandbox_inputs)
 
+    def test_recon_7v7_excludes_reserved_targets_and_tracks_the_current_model(self):
+        from solbreaker.base import ClientSession
+        from solbreaker.recon_binding import ReconBindings
+
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1.,
+                      training=TrainingConfig(mode='bots', allies=6, enemies=7),
+                      sandbox_enabled=True, recon_enabled=True)
+        self.addCleanup(arena.close)
+        self.assertEqual(len(arena.vehicles), 14 + arena.SCENARIO_TARGET_SLOTS)
+        arena.started = 1.
+        arena.players[1].loaded = True
+        addr = ('127.0.0.1', 20000)
+        client = ClientSession(b'', 1, account_created=True, account_id=1,
+                               arena_id=arena.result_id, phase='battle', battle_spawned=True)
+        endpoint = SimpleNamespace(clients={addr: client}, arenas={arena.result_id: arena})
+        bindings = ReconBindings(endpoint, clock=lambda: 2.)
+        token = bindings.issue_trusted(addr, client)
+        handler = GameArenaHandler(arena, None)
+
+        def markers():
+            local = decode_recon(bindings.snapshot(token))
+            command = Command('recon_snapshot', 2., 1, struct.pack('<I', local.sequence))
+            self.assertEqual(local, decode_recon(handler.apply(command).recon))
+            return local.markers
+
+        self.assertEqual(markers(), ())
+        observer = arena.vehicle_for(1)
+        enemy = next(v for v in arena._mode_vehicles() if v.team != observer.team)
+        target = min(arena.practice_slots)
+        arena.practice_spawned.add(target)
+        arena.practice_active.add(target)
+        arena.vehicles[target].health = 100
+        self.assertEqual(markers(), ())
+        for now, entity in ((2., enemy.entity_id), (4., target)):
+            arena.recon.aim(observer.entity_id, entity, now)
+            arena.recon.aim(observer.entity_id, entity, now + 2.)
+            arena.simulation_time = now + 2.
+            if entity == enemy.entity_id:
+                self.assertEqual(markers(), (entity,))
+        self.assertEqual(markers(), (enemy.entity_id, target))
+        arena.practice_client_ids[target] = sandbox.PRACTICE_ENTITY_BASE
+        self.assertEqual(markers(), (enemy.entity_id, sandbox.PRACTICE_ENTITY_BASE))
+        arena.practice_active.clear()
+        self.assertEqual(markers(), (enemy.entity_id,))
+
+    def test_recon_large_rosters_keep_standard_and_large_limits_separate(self):
+        from solbreaker.recon import ReconState
+        from solbreaker.recon_snapshot import RosterVehicle, build_recon_snapshot
+
+        roster = [RosterVehicle(i, 1 if i == 1 else 2, True) for i in range(1, 31)]
+        kwargs = dict(battle_id=UUID(int=1), sequence=1, now=2.)
+        with self.assertRaises(ValueError):
+            build_recon_snapshot(ReconState(), roster, 1, **kwargs)
+        view = build_recon_snapshot(ReconState(), roster, 1, large_teams=True, **kwargs)
+        self.assertEqual(view.markers, ())
+        with self.assertRaises(ValueError):
+            build_recon_snapshot(ReconState(), roster + [RosterVehicle(31, 1, True)], 1,
+                                 large_teams=True, **kwargs)
+
     def test_practice_target_is_spotted_under_its_current_client_id(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)
         arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)
@@ -671,6 +731,32 @@ class SandboxTests(TestCase):
         self.assertIn(fx, event_messages(arena, arena.players[1], arena.drain_events()))
         lunar = pb_blob(5, b'gravitizing') + pb_blob(7, b'lunar') + pb_blob(8, b'lunar')
         self.assertIn(lunar, initial_messages(arena, arena.players[1]))
+
+    def test_gravity_defender_burst_keeps_momentum_and_only_lifts_on_takeoff(self):
+        # FVE Defender 11.22, ten shots. Keep both integration paths real,
+        # replacing only the native body's velocity setter and collision query.
+        pose = Pose((0., 0., 0.), 0.)
+        vehicle = SimpleNamespace(entity_id=1, definition=SimpleNamespace(mass=60400.), pose=pose)
+        world = CollisionWorld.__new__(CollisionWorld)
+        motion = Motion(velocity=(2., 0., -3.))
+        world.poses, world.motion, world._synced = {1: pose}, {1: motion}, {}
+        angular = {}
+        def set_velocity(entity, velocity, spin, **options):
+            angular[entity] = spin
+        world._unified_physics = SimpleNamespace(angular_velocities=angular, _synced_kinematics={},
+            pose_clear=lambda *_: True, set_velocity=Mock(side_effect=set_velocity))
+        arena = SimpleNamespace(world=world)
+        scale = math.sqrt(40000. / 60400.) * 100. / 120.
+        for shots in range(1, 11):
+            Arena._gravity_shell_impulse(arena, vehicle, SimpleNamespace(caliber=100.),
+                                         (1., 0., 0.), recoil=True)
+            self.assertFalse(motion.grounded)
+            x, y, z = motion.velocity
+            self.assertAlmostEqual(x, 2. - shots * 4.5 * scale)
+            self.assertAlmostEqual(y, scale * 1.25)
+            self.assertEqual(z, -3.)
+            self.assertAlmostEqual(world.flight_spin(1)[2], shots * .45 * 4.5 * scale)
+        self.assertEqual(world._unified_physics.set_velocity.call_count, 10)
 
     def test_gravity_collisions_do_not_damage_hp_or_tracks(self):
         arena = Arena([dict(id=1, nickname='Pilot'), dict(id=2, nickname='Peer')], b'',
@@ -911,7 +997,7 @@ class SandboxTests(TestCase):
         self.assertTrue(arena.select_shell(1, 0, other_shell, now=1.25))
         self.assertEqual((vehicle.shell_id, vehicle.clip, vehicle.pump_at), (other_shell, 0, 1.5))
         body = event_messages(arena, arena.players[1], arena.drain_events())
-        self.assertIn(avatar_method(13, struct.pack('<IBf', vehicle.entity_id, 6, .25)), body)
+        self.assertIn(avatar_method(12, struct.pack('<IBf', vehicle.entity_id, 6, .25)), body)
         arena.step(1.5)
         self.assertEqual((vehicle.clip, vehicle.ammo, vehicle.pump_at), (1, 6, 2.))
         self.assertTrue(any(event.kind == 'reload' and event.data['delay'] == 0.
@@ -1359,7 +1445,7 @@ class SandboxTests(TestCase):
         arena._damage_health(player, player.max_health, None, 1., shell_hit=False)
         lives_event, = (event for event in arena.events
                         if event.kind == 'boss_lives' and event.actor == player.entity_id)
-        self.assertEqual(event_messages(arena, arena.players[1], (lives_event,)), b'\x13\xb1\x01')
+        self.assertEqual(event_messages(arena, arena.players[1], (lives_event,)), b'\x13\xb2\x01')
         for _ in range(14):
             regular.health = regular.max_health
             arena._damage_health(regular, regular.max_health, player.entity_id, 1., shell_hit=False)

@@ -109,7 +109,7 @@ def _handle_time_stop(w, ctx, event, actor, own, client_actor, d, media):
                 result += b''.join(w._pump_reload_parts(event.actor, pump[1], remaining,
                                                         d['refill'], d['clip']))
             else:
-                result += w.avatar_method(13, struct.pack('<IBf', event.actor,
+                result += w.avatar_method(12, struct.pack('<IBf', event.actor,
                                                           4 if remaining else 0, remaining or d['total']))
     elif kind == 'time_stop_shot_end' and own:
         shot = BRANCH_SHOT_BASE + d['shot']
@@ -334,7 +334,7 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
             arena, 'applied_ammo_reload_factors', {}).get(actor.entity_id, 1.) * getattr(
             arena, 'applied_crew_reload_factors', {}).get(actor.entity_id, 1.)
         result += w.gun_reload_configuration(actor, full_reload_factor=full_factor)
-        result += w.avatar_method(13, struct.pack('<IBf', actor.entity_id, 0, actor.reload_total))
+        result += w.avatar_method(12, struct.pack('<IBf', actor.entity_id, 0, actor.reload_total))
         result += w.marker_message(arena, actor)
     elif kind in ('training_reentry', 'sense_join') and not own:
         entity = event.actor
@@ -366,7 +366,7 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
     elif kind == 'targeting' and own:
         result += w.targeting_info(actor, d['yaw_rate'], d.get('pitch_rate'))
     elif kind == 'autoaim_lost' and own:
-        # Avatar client method 0, decoder 0x177dcec: one bool byte.
+        # Avatar client method 0, decoder 0x16a72ac: one bool byte.
         result += w.avatar_method(0, b'\0')
     elif kind in ('auto_recovered', 'orientation_rebased', 'sandbox_teleport') and actor is not None:
         if mad_games.concealed(actor, player.team):
@@ -448,15 +448,15 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         if d['delay'] and w.gun_reload_configuration(actor, full_reload_factor=full_factor):
             # Native 6->4 does not clear the pump flag or partial progress;
             # a known 0->4 does. Send state0 (nominal interval B) first.
-            result += w.avatar_method(13, struct.pack('<IBf', event.actor, 0,
+            result += w.avatar_method(12, struct.pack('<IBf', event.actor, 0,
                 reload_limit(actor) if actor.sandbox_fast_reload else
                 actor.definition.weapon.interval / actor.reload_speed_factor * actor.interval_factor))
-        result += w.avatar_method(13, struct.pack('<IBf', event.actor, 4 if d['delay'] else 0,
+        result += w.avatar_method(12, struct.pack('<IBf', event.actor, 4 if d['delay'] else 0,
                                                   d['delay'] or d.get('total', 0.)))
     elif kind == 'pump_reload' and own:
         # remaining>0 is checked first: a nonempty refill may also have
         # readyGun=True and must start the state6 secondary timer.
-        # Ready (remaining0) sends Avatar13 state0 with nominal B, but
+        # Ready (remaining0) sends Avatar12 state0 with nominal B, but
         # UpdateArena time_left 0. A waiting intershot (remaining0, not
         # ready) sends nothing so it cannot override the reload gate.
         full_factor = actor.reload_speed_factor * getattr(
@@ -474,7 +474,7 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         else:
             return
         result += config
-        result += w.avatar_method(13, struct.pack('<IBf', event.actor, state, nominal))
+        result += w.avatar_method(12, struct.pack('<IBf', event.actor, state, nominal))
         result += w.arena_update(15, w.pb_blob(14, w.pb_blob(1, w.pb_int(1, event.actor) + w.pb_int(2, state)
             + w.varint((3 << 3) | 5) + struct.pack('<f', value) + w.pb_int(4, d['clip']))))
     elif kind == 'module_state':
@@ -505,7 +505,7 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
     elif kind == 'ram_turret_removed':
         result += variable16(12, struct.pack('<I', d['turret_id']))
     elif kind == 'explosion' and not (own and d.get('skip_owner')):
-        # Avatar27 / decoder0x177eab3: shot, shell CD, material, position,
+        # Avatar27 / decoder0x16a8073: shot, shell CD, material, position,
         # shot direction (not surface normal), unused byte. Keep stopTracer.
         result += w.avatar_method(27, struct.pack('<IIB6fB', d['shot'], d['shell_id'], d['material'],
                                                   *d['point'], *d['direction'], 0))
@@ -555,14 +555,14 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
                 elif victim is not None and victim.team != player.team:
                     result += w.crew_voice_message(w.VOICE_ENEMY_FIRE_STARTED)
     elif kind == 'damage_statistics' and own:
-        # Avatar cell property 10 (+0x118): cumulative damage dealt.
-        result += b'\x13\xa8' + struct.pack('<I', d['damage'])
-    elif kind == 'blocked_statistics' and own:
-        # Property 11 (+0x11c): cumulative damage blocked by armor.
+        # Avatar cell property 11 (+0x11c): cumulative damage dealt.
         result += b'\x13\xa9' + struct.pack('<I', d['damage'])
-    elif kind == 'assisted_statistics' and own:
-        # Property 12 (+0x120): damage assisted by immobilisation.
+    elif kind == 'blocked_statistics' and own:
+        # Property 12 (+0x120): cumulative damage blocked by armor.
         result += b'\x13\xaa' + struct.pack('<I', d['damage'])
+    elif kind == 'assisted_statistics' and own:
+        # Property 13 (+0x124): damage assisted by immobilisation.
+        result += b'\x13\xab' + struct.pack('<I', d['damage'])
     elif kind == 'health':
         victim = arena.vehicles.get(event.target)
         hidden = _event_target_hidden(d, victim, player.team)
@@ -675,8 +675,8 @@ def _handle_boss_and_sense(w, ctx, event, actor, own, client_actor, d):
     elif kind in ('boss_role', 'boss_role_progress'):
         result += w.boss_role_message(event.actor, d['role'], d['level'], d['progress'])
         if own and kind == 'boss_role':
-            # Avatar property 20 uses the same card array as cell creation.
-            result += b'\x13' + variable8(158 + 20, w.boss_ability_cards(d['abilities']))
+            # Avatar property 21 uses the same card array as cell creation.
+            result += w.uprising_offers_message(d['abilities'])
             for compact_id in reversed(d['previous']):
                 # Native equipment state 255 removes its indexed slot. State 0
                 # leaves its icon in the slot and only clears its activity.
@@ -884,7 +884,7 @@ def _handle_uprising_and_mad(w, ctx, event, actor, own, client_actor, d, media):
             ctx.allied_reload.add(event.actor)
     elif kind == 'uprising_curse_fx':
         if not d['active'] or not mad_games.concealed(actor, player.team):
-            # CurseEffectHandler (0x1db2d50) starts with argument zero.
+            # CurseEffectHandler starts with argument zero.
             result += w.provision_effect_message(event.actor, uprising.CURSE.compact_id,
                                                  argument=int(not d['active']))
     elif kind == 'uprising_tornado_fx':

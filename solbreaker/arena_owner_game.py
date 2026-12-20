@@ -13,7 +13,7 @@ from .training_config import RoomBattleSettings
 from .arena_commands import apply_at_tick, decode_input
 from .arena_owner import (AddressedPayload, Command, CommandRejected, HandlerOutput,
                           MotionPayload, SettlementData, SettlementRecord, SpawnData)
-from .battle import (event_messages, initial_messages, motion_messages, present_vehicles,
+from .battle import (event_messages, initial_messages, motion_messages,
                      spawn_batches, reconnect_batches, world_motion_by_team, world_motion_messages)
 from .collision import CollisionScene
 from .map_catalog import load_map_spec
@@ -258,7 +258,7 @@ class GameArenaHandler:
             return HandlerOutput(self.arena.result_id, self._observation(command), ())
         if command.op == 'recon_snapshot':
             import uuid
-            from .recon_snapshot import (RosterVehicle, build_recon_snapshot, build_team_spotting_snapshot,
+            from .recon_snapshot import (build_personal_snapshot, build_team_spotting_snapshot,
                                          encode_arena_recon_snapshot, uses_team_spotting_snapshots)
             sequence = struct.unpack('<I', command.payload)[0]
             player = self.arena.players[command.account_id]
@@ -269,12 +269,8 @@ class GameArenaHandler:
                 view = build_team_spotting_snapshot(
                     self.arena, player.vehicle_id, battle_id=battle_id, sequence=sequence)
             if view is None:
-                roster = tuple(RosterVehicle(vehicle.entity_id, vehicle.team, vehicle.alive)
-                               for _, vehicle in present_vehicles(self.arena, player)
-                               if getattr(player, 'observer_mode', 0) == 2 or not mad_games.concealed(vehicle, player.team))
-                view = build_recon_snapshot(
-                    self.arena.recon, roster, player.vehicle_id,
-                    battle_id=battle_id, sequence=sequence, now=self.arena.simulation_time)
+                view = build_personal_snapshot(
+                    self.arena, player.vehicle_id, battle_id=battle_id, sequence=sequence)
             payload = encode_arena_recon_snapshot(self.arena, view, player.vehicle_id)
             return HandlerOutput(self.arena.result_id, snapshot(self.arena), (), recon=payload)
         if command.op == 'step':

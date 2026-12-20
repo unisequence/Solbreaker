@@ -99,7 +99,7 @@ def device_vector(devices):
 def hit_marks_vector(marks):
     """Vehicle property6 hitMarks: varlen count + 16-byte <QBIBBB entries.
 
-    Decoded by 0x177bd40 -> VehicleGameLogic::set_hitMarks (0x1841f60).
+    Decoded by VehicleGameLogic::set_hitMarks.
     Fields: (segment u64, shot_result u8, shell_cd u32, armor_mm u8, angle u8, mat_kind u8).
     """
     marks = tuple(marks)
@@ -120,12 +120,12 @@ def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_
                    alias=0, direction=(0.,0.,0.), max_health=None, optional_devices=(),
                    critical_devices=(), destroyed_devices=(), gun_angles=None, state_modifiers=(),
                    hit_marks=()):
-    # Vehicle type 2, readCellProperties 0x177b710; publicInfo reader
-    # 0x174a210 contains name, descriptor, team and prebattle ID.
+    # Vehicle type 2, readCellProperties 0x16a3c80; publicInfo reader
+    # 0x1672520 contains name, descriptor, team and prebattle ID.
     # VehicleGameLogic::MakeConfigFromVehicleCompactDescr reads +0x98.
     public_info = (packed_blob(account["nickname"].encode()) + packed_blob(descriptor)
                    + struct.pack("<BI", team, 0))
-    # BWEntity::initOtherEntity (0x2809ff0) reads a count and indexed
+    # BWEntity::initOtherEntity reads a count and indexed
     # properties. readCellProperties is only used for the player entity.
     # Property4 is engineMode (2×u8), never a module critical mask.
     if gun_angles is None:
@@ -139,7 +139,7 @@ def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_
              + b"\x04\0\0" + b"\x05" + public_info
              + b"\x0d" + struct.pack("<h", health if max_health is None else max_health))
     if optional_devices:
-        # Vehicle property11 -> +0x104, vector<uint8>, reader0x13c5b50.
+        # Vehicle property11 -> +0x104, vector<uint8>.
         # These are raw XML device IDs, unlike full provision/consumable CDs.
         props += b'\x0b' + bytes([len(optional_devices)]) + bytes(optional_devices)
     # Property8 criticalDevices / property9 destroyedDevices, vector<uint8>.
@@ -157,7 +157,7 @@ def create_vehicle(account, descriptor, position, health=280, entity_id=VEHICLE_
 
 
 def create_avatar(account, avatar_id=AVATAR_ID, arena_id=1, map_id=6, *, game_mode=2, observer_mode=0):
-    # Avatar::readBaseProperties, 0x177b1f0. arenaTypeID combines the
+    # Avatar::readBaseProperties, 0x16a3750. arenaTypeID combines the
     # map in its low word and gameplay in its high word.
     properties = (packed_blob(account["nickname"].encode())
                   + struct.pack("<QI", arena_id, map_id)
@@ -177,15 +177,17 @@ def boss_ability_cards(abilities):
 
 
 def create_avatar_cell(space_id=SPACE_ID, team=1, respawns_left=0, abilities=(), *, enemy_reload=False):
-    # Client ServerConnection::createCellPlayer 0x2818240 uses the vanilla
+    # Client ServerConnection::createCellPlayer uses the vanilla
     # header, unlike current desktop WoT: space, vehicle, position, scale, dir.
     header = struct.pack("<II7f", space_id, 0, 0, 0, 0, 0.0076444, 0, 0, 0)
-    # Avatar::readCellProperties 0x177b450. Player vehicle remains unset
+    # Avatar::readCellProperties 0x16a39b0. Player vehicle remains unset
     # until the arena vehicle roster and Vehicle entity have been delivered.
-    # First cell property is Avatar +0xda, the player's team. Native
-    # 0x180d4a1 compares it with Vehicle.publicInfo.team at +0xb0.
-    # Avatar +0xec: array of (item compact descriptor, ability grade).
-    props = (struct.pack("<BIBBfHB", team, 0, 0, 0, 0.0, 0, respawns_left)
+    # First cell property is Avatar +0xda, the player's team. Native code
+    # compares it with Vehicle.publicInfo.team at +0xb0.
+    # Avatar +0xf0: array of (item compact descriptor, ability grade).
+    # 11.22 Avatar::readCellProperties (0x16a39b0) inserts one u8 at +0xe8
+    # between float +0xe4 and u16 +0xea.
+    props = (struct.pack("<BIBBfBHB", team, 0, 0, 0, 0.0, 0, 0, respawns_left)
              + boss_ability_cards(abilities) + struct.pack("<fB", 0.0, enemy_reload)
              + b"\0\0" + struct.pack("<4I", 0, 0, 0, 0))
     return variable16(6, header + props)
@@ -199,7 +201,7 @@ def avatar_method(method, payload=b""):
 
 
 def missile_message(shooter, shot, effect, position, velocity):
-    # Avatar30 / 0x177f175, moveATGM. TracerManager at 0x1bb9440 reads
+    # Avatar30 / 0x16a8735, moveATGM. TracerManager reads
     # the shooter, shot, first/third vectors and the effect. The other
     # fields are unused by the pinned client's tracer and player listeners.
     return avatar_method(30,struct.pack('<II10fBf',shooter,shot,
@@ -277,7 +279,7 @@ def _gravity_trap_effect(trap):
 
 
 def gravity_traps_message(traps):
-    # Avatar property 24 diffs effects by entry. Reuse each trap's wire
+    # Avatar property 25 diffs effects by entry. Reuse each trap's wire
     # representation across both successive snapshots and recipients.
     return _avatar_effects_message(tuple(map(_gravity_trap_effect, traps)))
 
@@ -285,7 +287,7 @@ def gravity_traps_message(traps):
 def _avatar_effects_message(entries):
     count = len(entries)
     size = bytes([count]) if count < 255 else b'\xff' + count.to_bytes(3, 'little')
-    return b'\x13' + variable8(182, size + b''.join(entries))
+    return b'\x13' + variable8(158 + 25, size + b''.join(entries))
 
 
 @lru_cache(maxsize=512)
@@ -350,7 +352,7 @@ def vehicle_property(entity_id, number, payload):
 
 
 def health_changed(entity_id, health, attacker=VEHICLE_ID, *, healing_marker=False):
-    # Vehicle method 1 / 0x177fcdc: i16 new HP, u32 attacker, u8 reason.
+    # Vehicle method 1 / 0x16a929c: i16 new HP, u32 attacker, u8 reason.
     # Send after property3: set_health caches old HP for the UI damage delta.
     # The remote VehicleUIObject displays a positive delta only for reason 6 or 7.
     return b'\x12'+struct.pack('<IBhIB',entity_id,60,health,attacker,6 if healing_marker else 0)
@@ -360,7 +362,7 @@ def received_damage_message(entity_id, attacker, damage, *, outcome=None, blocke
                             hit_effect=None, reflector_hit=False):
     """Vehicle8: own incoming-hit feedback, including the native screen flash.
 
-    Pinned decoder 0x177fe39: u32, u32, packed u64[], u8, u16, u8.
+    Pinned decoder 0x16a93f9: u32, u32, packed u64[], u8, u16, u8.
     hit_effect is the immutable (shell effect index, packed local ray) captured
     at impact. A real segment also reaches the native first-person hit sounds.
     Without geometry, retain the typed zero-length screen-feedback fallback.
@@ -392,7 +394,7 @@ def received_damage_message(entity_id, attacker, damage, *, outcome=None, blocke
 
 
 def shooting_message(entity_id, shot_count=1, *, unpredicted=False):
-    # Vehicle method0, decoder0x177fd41 -> showShooting0x1845180: one u8.
+    # Vehicle method 0, decoder 0x16a9301 -> showShooting: one u8.
     # Avatar29 creates the tracer; this separate RPC starts muzzle FX/audio.
     # The u8 is the whole muzzle/audio group size. Own-vehicle burst partners
     # cannot restart it after the native prediction flag has been consumed.
@@ -432,7 +434,7 @@ def shot_feedback(entity_id, outcome, *, damage=None, direct_he=False):
 
 
 def targeting_info(vehicle=None, yaw_rate=None, pitch_rate=None):
-    """Avatar36. Native 0x1e229a0 refreshes an active rotator's rates only.
+    """Avatar36. Native 0x1e31b20 refreshes an active rotator's rates only.
 
     yaw_rate/pitch_rate are the event's snapshots of GunAim.yaw_rate and
     GunAim.pitch_rate, the same effective rates (base times the timed
@@ -608,7 +610,12 @@ def battle_chat_config():
 
 # The loading screen styles distinguish the pinned client's regular,
 # training, and gravitizing modes. Supremacy uses the map's gameplay flag.
-BATTLE_CLIENT_MODES = {'encounter': 1, 'sense_leakage': 21, 'gravity': 42}
+BATTLE_CLIENT_MODES = {
+    'encounter': 1, 'sense_leakage': 21, 'gravity': 42,
+    big_boss.MODE: big_boss.CLIENT_GAME_MODE,
+    mad_games.MODE: mad_games.CLIENT_GAME_MODE,
+    uprising.MODE: uprising.CLIENT_GAME_MODE,
+}
 
 
 def initial_messages(arena, player):
@@ -656,14 +663,14 @@ def initial_messages(arena, player):
                 + pb_int(9, arena.supremacy is not None) + pb_int(12, arena.base_capture is not None))
         result += arena_update(18, pb_blob(17, mode))
     elif arcade:
-        # Native mode table 0x707771 maps arcade to 8. GameModeData's
+        # Native mode table 0x7088a1 maps arcade to 8. GameModeData's
         # gameplayBehaviour and arcadeAbilities identify the effect rules.
         arcade_name = mad_games.CLIENT_GAMEPLAY
         mode = (pb_blob(5, arcade_name) + pb_blob(7, arcade_name) + pb_blob(8, arcade_name)
                 + pb_int(9, arena.supremacy is not None) + pb_int(12, arena.base_capture is not None))
         result += arena_update(18, pb_blob(17, mode))
     elif resurrection is not None:
-        # Native mode table at 0x7077af maps hellgames to enum 23.
+        # Native mode table at 0x7088df maps hellgames to enum 23.
         name = uprising.CLIENT_GAMEPLAY
         mode = (pb_int(4, future_respawns(uprising.STARTING_LIVES)) + pb_blob(5, name) + pb_blob(7, name)
                 + pb_blob(8, name) + pb_int(12, arena.base_capture is not None))
@@ -718,34 +725,34 @@ def future_respawns(lives):
 
 
 def boss_lives_message(lives):
-    # Private Avatar property 19 (respawnsLeft). The native HUD shows one
+    # Private Avatar property 20 (respawnsLeft). The native HUD shows one
     # heart for the current tank, with additional hearts for future spawns.
-    return b'\x13\xb1' + bytes([future_respawns(lives)])
+    return b'\x13\xb2' + bytes([future_respawns(lives)])
 
 
 def uprising_elixir_message(balance):
-    # Private Avatar property 18 dispatches to the uint16 battlePoints slot
-    # at Avatar+0xe8 (0x1780cfc).
-    return b'\x13\xb0' + struct.pack('<H', balance)
+    # Private Avatar property 19 dispatches to the uint16 battlePoints slot
+    # at Avatar+0xea (0x16aa310).
+    return b'\x13\xb1' + struct.pack('<H', balance)
 
 
 def uprising_respawn_time_message(seconds):
-    # Private Avatar property 21, timeRespawnLeft (Avatar+0xf8).
-    return b'\x13\xb3' + struct.pack('<f', seconds)
+    # Private Avatar property 22, timeRespawnLeft (Avatar+0xfc).
+    return b'\x13\xb4' + struct.pack('<f', seconds)
 
 
 def enemy_reload_visibility_message(enabled):
-    # Private Avatar property 22, canSeeEnemyReload (Avatar+0xfc).
-    return b'\x13\xb4' + bytes([enabled])
+    # Private Avatar property 23, canSeeEnemyReload (Avatar+0x100).
+    return b'\x13\xb5' + bytes([enabled])
 
 
 def uprising_offers_message(offers):
-    # Private Avatar property 20, a vector of (compact item ID, status).
-    return b'\x13' + variable8(158 + 20, boss_ability_cards(offers))
+    # Private Avatar property 21, a vector of (compact item ID, status).
+    return b'\x13' + variable8(158 + 21, boss_ability_cards(offers))
 
 
 def uprising_wait_respawn_message(entity, killer):
-    # ClientArena::OnVehicleWaitRespawn 0x1d60840 consumes VehicleKilled,
+    # ClientArena::OnVehicleWaitRespawn 0x161eec0 consumes VehicleKilled,
     # the same pair of vehicle IDs as the regular death update.
     return arena_update(19, pb_blob(6, pb_int(1, entity) + pb_int(2, killer)))
 
@@ -837,7 +844,7 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
         if candidates:
             watch_vid = random.choice(candidates)
     parts = [arena_update(1,pb_blob(1,rows)),arena_update(4,pb_blob(4,stats)),
-             b'\x13\xa6'+struct.pack('<I',player.vehicle_id)]
+             b'\x13\xa7'+struct.pack('<I',player.vehicle_id)]
     boss = getattr(arena, 'big_boss', None)
     if boss is not None:
         parts.extend(team_points_message(team, score) for team, score in enumerate(boss.tickets, 1))
@@ -852,7 +859,7 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
     for parent, turret in getattr(arena, 'ram_turrets', {}).items():
         parts.append(detached_turret_message(turret, vehicle_wire_id(arena, parent), arena.simulation_time))
     if observer_mode == 2 and watch_vid != player.vehicle_id:
-        # Avatar method 6 (0x18400c0) binds the observed VehicleInstance and
+        # Avatar method 6 (decoder 0x16a847f) binds the observed VehicleInstance and
         # sets AvatarGameLogic+0x618. The target must already exist. Keep the
         # observer's own ID and entity for the separate world-ready gate.
         parts.append(avatar_method(6, struct.pack('<I', watch_vid)))
@@ -960,8 +967,8 @@ def _can_view_reload(arena, player, vehicle):
 def allied_reload_message(arena, player, vehicle):
     """Public UpdateArena15 for a visible reload marker.
 
-    Avatar13 updates the recipient's private gun regardless of its entity ID.
-    Pinned opcode table0x4144240:15=RELOAD_TIME,14=PLAYER_NAME.
+    Avatar12 updates the recipient's private gun regardless of its entity ID.
+    UpdateArena opcodes 15=RELOAD_TIME, 14=PLAYER_NAME.
     The protobuf oneof field is14; ReloadTimeUpdate carries vehicle_id1, reload_state2,
     time_left3(float) and clip_size_left4 for team-panel/marker consumers.
     A pump with usable rounds is ready while its spare round is refilling.
@@ -1026,7 +1033,7 @@ def _gun_reload_config(entity, values):
 
 
 def consumable_message(compact_id, state, remaining=0, total=0):
-    # Avatar17 / 0x177dfda -> updateVehicleAmmo. Kind11 is equipment;
+    # Avatar17 / 0x16a759a -> updateVehicleAmmo. Kind11 is equipment;
     # slot state: 1 ready, 2 active, 3 cooldown. Durations are signed seconds.
     return avatar_method(17, struct.pack('<BIHBhh', 11, compact_id, 1 if compact_id else 0,
                                         state, remaining, total))
@@ -1036,7 +1043,7 @@ def provision_messages(vehicle):
     """Owner-only passive equipment slots for the native Tab HUD."""
     # Avatar17 kind13 dispatches to the provision panel. Full CDs use
     # common nation 15. CD0 advances the separate provision slot cursor
-    # (0x184697e), so keep gaps. Raw XML ID0 is a real provision.
+    # (0x173c58e), so keep gaps. Raw XML ID0 is a real provision.
     provisions = tuple(getattr(vehicle.definition, 'provisions', ()))
     messages = []
     for ident in provisions:
@@ -1076,24 +1083,12 @@ def uprising_shot_upgrade_messages(state, entity, now):
 def active_equipment_message(arena, vehicle, equipment=None, *, entity_id=None):
     """Vehicle public property10: timed equipment indicators for every observer.
 
-    Native UI uses BW gameTime (0x175e070 -> 0x28188c0), not the local
-    position-filter clock. UI IDs are distinct from XML/activation IDs:
-    0x53a166/0x53a184/0x53a2a3 map berserk/afterburn/freeburner to 9/10/189;
-    0x53a240/0x53a244 (built at 0x53a2ae) map NewAutoloader script29 to 63
-    (enum NEW_AUTOLOADER 0x868e37, icon new-autoloader case 0x1ba91ff);
-    0x53a26c/0x53a270 map TungstenTip script45 to 105 (enum TUNGSTEN_TIP
-    0x868ef1, icon case 0x1ba9379).
-    0x53a24b/0x53a24f map improvedAfterburning script27 to 61
-    (icon improved-afterburning at 0x1ba91ed).
-    0x53a261/0x53a265 map ShieldKit script33 to public66.
-    0x53a277/0x53a27b map ArmorMover script73 to public169.
-    0x53a235/0x53a239 map FireControlSystem script28 to public62.
-    0x53a1c8/0x53a1cf map High-Octane Fuel script24 to public55.
-    0x53a195/0x53a19c map Accelerator script21 to public49.
-    Vehicle extras index 57 is the Mad Games Moonwalk (script25).
-    Respawn Moonwalk script40 maps to public indicator94 (0x53a21f).
-    The native indicator consumer removes an old indicator before checking
-    for ACTIVE2 (0x1bc3cd3..0x1bc3cde); COOLDOWN3 therefore stops it.
+    The UI uses BW gameTime (0x16863e0 -> 0x2847760). In 11.22 the table at
+    0x53d6d6..0x53d81d pairs a public indicator byte with its script ID.
+    For example, NewAutoloader maps 29 to 63 (0x53d7b0), TungstenTip maps
+    45 to 105 (0x53d7dc) and Respawn Moonwalk maps 40 to 94 (0x53d78f).
+    The indicator consumer removes the previous value before checking for
+    ACTIVE (2) at 0x1cb4f83..0x1cb4f8e, so COOLDOWN (3) stops it.
     """
     public_ids = {18: 9, 14: 10, 80: 189, 29: 63, 45: 105, 27: 61,
                   33: 66, 28: 62, 73: 169, 21: 49, 22: 53, 23: 54, 24: 55, 25: 57, 26: 58,
@@ -1169,9 +1164,9 @@ TRACK_DEVICES = (34, 35)  # left/right; RO mapping proves index == XML type
 ENGINE_DEVICE = 31  # engineHealth
 AMMO_RACK_DEVICE = 32  # ammoBayHealth
 FUEL_TANK_DEVICE = 33  # fuelTankHealth: zero HP still uses the orange marker
-GUN_DEVICE = 36  # gunHealth; native 0x847300/0x847340/0x847590 branches are generic
-# commander/driver/gunner1/2/loader1/2 Health. Native 11.21 probes verified
-# Avatar16 reason0 marker and reason19 healing for every listed extra. Geometry
+GUN_DEVICE = 36  # gunHealth; native 0x83ff90/0x83ffd0/0x840220 branches are generic
+# commander/driver/gunner1/2/loader1/2 Health. Native probes verified the damage
+# info reason0 marker and reason19 healing for every listed extra. Geometry
 # remains the separate authority for whether a person can be hit in simulation.
 CREW_DEVICES = (39, 40, 41, 42, 43, 44)
 MODULE_DEVICES = (ENGINE_DEVICE, AMMO_RACK_DEVICE, FUEL_TANK_DEVICE, *TRACK_DEVICES, GUN_DEVICE,
@@ -1197,7 +1192,7 @@ def _visible_modifiers(arena, player, vehicle, modifiers=None, *, hidden=None):
 def state_modifiers_message(entity_id, modifiers):
     """Full Vehicle publicStateModifiers snapshot (property7), not device HP.
 
-    Native decoder0x178213c -> setter0x1842ab0 starts/stops extras by set
+    The Vehicle state modifiers setter starts/stops extras by set
     difference. Extra4 is Fire; TrackHealthEntityExtra34/35 uses the same
     start/stop path for its left/right 3D torn-track visual. The transport is
     a set though BigWorld encodes a vector<u8>, so redundant IDs are removed.
@@ -1226,20 +1221,20 @@ def module_state_messages(entity_id, critical, destroyed):
 
 
 def module_damage_message(entity_id, reason, extra):
-    """Avatar client method16 (decoder0x177e56e -> showVehicleDamageInfo0x1845870).
+    """Avatar client method 15 (decoder 0x16a7b2e -> showVehicleDamageInfo).
 
     vehicle u32, reason u8, extraIndex u8, unknown u32=0. Reason18 restores
     the motion visual but keeps the critical UI; reason19 removes DeviceHealth.
     """
     if type(reason) is not int or type(extra) is not int or reason not in MODULE_REASONS or extra not in MODULE_DEVICES:
         raise ValueError('Unsupported module damage info')
-    return avatar_method(16, struct.pack('<IBBI', entity_id, reason, extra, 0))
+    return avatar_method(15, struct.pack('<IBBI', entity_id, reason, extra, 0))
 
 
 def module_repair_message(entity_id, extra, progress, duration):
     """Avatar19 / MiscStatus7 natural TrackHealth repair tween.
 
-    Decoder 0x177e0d3 reads ``<u32,u8,u32,f32>``.  Code7 reaches
+    Decoder 0x16a7693 reads ``<u32,u8,u32,f32>``.  Code7 reaches
     DamagedModules::UpdateModuleRepair: packed bits0..7 select the
     TrackHealth EntityExtra, bits8..15 are completed natural-repair percent,
     and the f32 is the remaining native animation duration in seconds.  The
@@ -1405,7 +1400,7 @@ def motion_messages(arena, player, frame=None, *, world_messages=None):
     result = bytearray(world_messages)
     own = arena.vehicles[player.vehicle_id]
     sample = frame.samples[own.entity_id] if frame is not None else None
-    result += b'\x13\xa7'+struct.pack('<f',sample.gun_yaw if sample is not None else own.gun.yaw)
+    result += b'\x13\xa8'+struct.pack('<f',sample.gun_yaw if sample is not None else own.gun.yaw)
     if frame is None or frame.tick % 3 == 0:
         aiming = getattr(getattr(own, 'definition', None), 'aiming', None) if own.alive else None
         from .aiming import aim_time_remaining
@@ -1451,7 +1446,7 @@ def temporal_motion(arena, player, timeline):
         result += vehicle_property(entity, 2, local.gun_packed if live else tank.gun_packed)
         result += vehicle_property(entity, 4, bytes(local.engine_mode if live else (0, 0)))
     if local is not None:
-        result += b'\x13\xa7'+struct.pack('<f', local.aim[0])
+        result += b'\x13\xa8'+struct.pack('<f', local.aim[0])
         if local.marker is not None:
             loadout = timeline.snapshot.gun_loadout
             from .aiming import aim_time_remaining
@@ -1519,13 +1514,13 @@ def stop_trace_message(shot, point, *, guided=False):
 
 def _pump_reload_parts(entity, nominal, remaining, refill, clip):
     if refill is not None:
-        return (avatar_method(13, struct.pack('<IBf', entity, 6, refill)),
+        return (avatar_method(12, struct.pack('<IBf', entity, 6, refill)),
                 arena_update(15, pb_blob(14, pb_blob(1, pb_int(1, entity)
                     + pb_int(2, 6) + varint((3 << 3) | 5) + struct.pack('<f', refill)
                     + pb_int(4, clip)))))
-    ready = avatar_method(13, struct.pack('<IBf', entity, 0, nominal))
+    ready = avatar_method(12, struct.pack('<IBf', entity, 0, nominal))
     if remaining:
-        return ready, avatar_method(13, struct.pack('<IBf', entity, 4, remaining))
+        return ready, avatar_method(12, struct.pack('<IBf', entity, 4, remaining))
     return (ready,)
 
 
@@ -1534,7 +1529,7 @@ def _reconnect_reload_parts(arena, vehicle):
 
     Reload events are edge-triggered in normal play, so a new session cannot
     reconstruct one that started before its transport disappeared.  Reuse the
-    same known Avatar13/UpdateArena forms as ``event_messages`` and calculate
+    same known Avatar12/UpdateArena forms as ``event_messages`` and calculate
     the remaining time from the authoritative simulation clock.
     """
     now = arena.simulation_time
@@ -1551,7 +1546,7 @@ def _reconnect_reload_parts(arena, vehicle):
     # A normal ready gun deliberately receives state0 plus its nominal next
     # reload value, matching the existing ready/reload path.
     return (config,
-            avatar_method(13, struct.pack('<IBf', vehicle.entity_id,
+            avatar_method(12, struct.pack('<IBf', vehicle.entity_id,
                                            4 if remaining else 0,
                                            remaining or vehicle.reload_total)))
 
@@ -1563,9 +1558,9 @@ def reconnect_message_parts(arena, player, *, refresh_period=True, kept_timed_fx
                      for _,v in present_vehicles(arena, player))
     parts = [arena_update(4, pb_blob(4, stats)),
              *base_capture_messages(arena), *supremacy_messages(arena, player),
-             ammo_message(own), *provision_messages(own), b'\x13\xa8'+struct.pack('<I',own.damage),
-             b'\x13\xa9'+struct.pack('<I',own.blocked_damage),
-             b'\x13\xaa'+struct.pack('<I',own.assisted_damage)]
+             ammo_message(own), *provision_messages(own), b'\x13\xa9'+struct.pack('<I',own.damage),
+             b'\x13\xaa'+struct.pack('<I',own.blocked_damage),
+             b'\x13\xab'+struct.pack('<I',own.assisted_damage)]
     if own.hazard_warning is not None:
         parts.append(hazard_warning_messages(vehicle_wire_id(arena, own.entity_id), None, own.hazard_warning))
     if getattr(arena, 'mad_games_mode', False) and own.mad_revenge:

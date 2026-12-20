@@ -1,6 +1,6 @@
 """Transactional install manifest with symlink-aware backup and rollback.
 
-Records every file created or overwritten in a Blitz 11.21 lab client so an
+Records every file created or overwritten in a Blitz lab client so an
 imported vehicle or branch can be rolled back cleanly without leaving stale
 XML, TechTree, SC2, or texture files behind.
 """

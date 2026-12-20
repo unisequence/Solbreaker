@@ -1,4 +1,4 @@
-/* Native DAVA 11.21 item presentation. Include once in sandbox_client.c.
+/* Native DAVA 11.22 item presentation. Include once in sandbox_client.c.
  * Network data can select a numeric local prefab, never an arbitrary path. */
 
 #define SENSE_ATTACHMENT_SLOTS 18u
@@ -24,8 +24,8 @@ typedef struct {
 static ATTACHMENT_CODE void sense_attachment_unload(uint32_t delta, SenseAttachment *row) {
     typedef void (THISCALL *EntityCall)(void *);
     if (row->node) {
-        ((EntityCall)(0xd65d20u + delta))(row->node);  /* Entity::RemoveFromParent */
-        ((EntityCall)(0x93e4c0u + delta))(row->node);  /* Release owned reference */
+        ((EntityCall)(0xdc3370u + delta))(row->node);  /* Entity::RemoveFromParent */
+        ((EntityCall)(0x941a80u + delta))(row->node);  /* Release owned reference */
         row->node = 0;
     }
 }
@@ -84,7 +84,7 @@ static ATTACHMENT_CODE void sense_attachment_state(uint32_t delta, Sandbox *s, u
     if (!attachments) {
         if (!count) return;
         typedef void *(STDCALL *Allocate)(void *, uint32_t, uint32_t, uint32_t);
-        attachments = (*(Allocate *)(0x036ef224u + delta))(0, sizeof(*attachments), 0x3000, 4);
+        attachments = (*(Allocate *)(0x0376f278u + delta))(0, sizeof(*attachments), 0x3000, 4);
         if (!attachments) return;
         s->sense_attachment = attachments;
     }
@@ -129,10 +129,10 @@ static ATTACHMENT_CODE void *sense_attachment_parent(uint32_t delta, void *repos
         const SenseAttachment *row) {
     typedef void *(THISCALL *FindVehicle)(void *, uint32_t);
     typedef void *(THISCALL *Component)(void *, uint32_t, int);
-    void *logic = ((FindVehicle)(0x1804100u + delta))(repository, row->entity);
+    void *logic = ((FindVehicle)(0x16f1d70u + delta))(repository, row->entity);
     void *tank = logic ? (void *)FIELD(logic, 0x74) : 0;
     if (!tank) return 0;
-    void *parts = ((Component)(0xd55cb0u + delta))(tank, FIELD(delta, 0x4671af8), 0);
+    void *parts = ((Component)(0xdb22e0u + delta))(tank, FIELD(delta, 0x4726678), 0);
     if (!parts) return 0;
     /* Same hull/turret entities used by the stock armor/visual setup.
      * The muzzle is the node that parents the native muzzle flash (7be140). */
@@ -160,15 +160,15 @@ static ATTACHMENT_CODE void *sense_attachment_load(uint32_t delta, unsigned mode
     }
     __builtin_memcpy(&path[length], ".sc2", 5);
     uint32_t native_path[8];
-    ((PathConstruct)(0x69c2a0u + delta))(native_path, path);
+    ((PathConstruct)(0x69e940u + delta))(native_path, path);
     void *node = 0;
     /* EntityCache::LoadEntityUnsafe fills an owning native RefPtr. This is
      * the stock path used for small reusable SC2 objects. */
-    ((Load)(0xd637c0u + delta))(0, &node, native_path);
-    ((PathDestroy)(0x6aafb0u + delta))(native_path);
+    ((Load)(0xdc0ae0u + delta))(0, &node, native_path);
+    ((PathDestroy)(0x6ac470u + delta))(native_path);
     if (!node) return 0;
     if (!FIELD(node, 0x3c) || FIELD(node, 8) == FIELD(node, 0xc)) {
-        ((Release)(0x93e4c0u + delta))(node);
+        ((Release)(0x941a80u + delta))(node);
         return 0;
     }
     return node;
@@ -257,7 +257,7 @@ static ATTACHMENT_CODE void sense_attachment_pose(uint32_t delta, SenseAttachmen
             pose.w = w*cosine - x*sine;
         }
     }
-    ((TransformSet)(0xd6c810u + delta))((void *)FIELD(row->node, 0x3c), &pose);
+    ((TransformSet)(0xdc9820u + delta))((void *)FIELD(row->node, 0x3c), &pose);
 }
 
 static ATTACHMENT_CODE void sense_attachment_draw(uint32_t delta, Sandbox *s, uint32_t now) {

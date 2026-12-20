@@ -28,9 +28,11 @@ def _time_stop(ctx):
 
 
 def _bot_wants_time_stop(ctx):
+    from ..arena_time_stop import equipment_blocks_time_stop
     timeline = ctx.arena.time_stop
     return bool(timeline and timeline.ready and timeline.entity is None and timeline.pending is None
-                and not ctx.arena._fire_active(ctx.vehicle) and ctx.distance() < 160.)
+                and not ctx.arena._fire_active(ctx.vehicle) and ctx.distance() < 160.
+                and not equipment_blocks_time_stop(ctx.arena, ctx.vehicle, ctx.now))
 
 
 def _branch_jump(branch):

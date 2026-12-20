@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, parse_qs
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from .mercury import parse_packet, login_elements, encode_reply, packed_blob, read_blob
+from .mercury import MAX_DATAGRAM, parse_packet, login_elements, encode_reply, packed_blob, read_blob
 from .auth import LocalAccounts
 from .resource_source import validate_snapshot
 from .cipher import crypt
@@ -288,7 +288,7 @@ class LocalServer:
         if len(body) < 5:
             raise ValueError("Truncated login request")
         protocol = struct.unpack_from("<I", body)[0]
-        # compatible build 11.21 sends protocol followed directly by RSA blocks. The
+        # The pinned build sends protocol followed directly by RSA blocks. The
         # encryption-indicator byte in modern PC WoT is absent here.
         raw = body[4:]
         encrypted = True
@@ -309,7 +309,10 @@ class LocalServer:
             raise ValueError("Unexpected client login trailer")
         self.event("login_decoded", protocol=protocol, encrypted=bool(encrypted), clear_size=len(raw),
                    data_flags=raw[0], field_sizes=[len(b) for b in blobs], remaining=len(raw)-pos)
-        identity = json.loads(blobs[0])
+        try:
+            identity = json.loads(blobs[0])
+        except (ValueError, RecursionError) as exc:
+            raise ValueError('Invalid login identity') from exc
         if not isinstance(identity, dict):
             raise ValueError("Invalid login identity")
         token = identity.get("token", identity.get("token2"))
@@ -350,7 +353,7 @@ class LoginEndpoint(asyncio.DatagramProtocol):
         if not self.server.network.allows(addr[0]):
             self.server.event('login_address_denied')
             return
-        if len(data) > 4096:
+        if len(data) > MAX_DATAGRAM:
             return
         # The prefix is optional in Mercury. Select only a completely valid
         # off-channel packet; do not infer gameplay framing from a single byte.
@@ -379,8 +382,8 @@ class LoginEndpoint(asyncio.DatagramProtocol):
             elif kind == 0:
                 try:
                     reply = self.server.inspect_login(payload)
-                except ValueError as exc:
-                    self.server.event("login_decode_failed", reason=str(exc))
+                except (ValueError, KeyError, struct.error, OverflowError, RecursionError) as exc:
+                    self.server.event("login_decode_failed", reason=type(exc).__name__)
                     reply = bytes([68]) + packed_blob(b"Local login failed; sign in again")
             else:
                 continue

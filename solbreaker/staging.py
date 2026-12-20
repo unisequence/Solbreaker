@@ -7,12 +7,28 @@ from pathlib import Path
 import shutil
 import stat
 from tempfile import TemporaryDirectory
+import time
 
 from .platform_io import directory_identity, private_lock, read_regular_file
 
-_PREFIX = {'installation': '.solbreaker-client-', 'resources': '.depot-', 'update': '.sb-update-'}
+_PREFIX = {'installation': '.solbreaker-client-', 'resources': '.depot-', 'update': '.sb-update-',
+           'delta': '.delta-'}
 _MARKER = 'solbreaker-stage.json'
 _LOCK = 'staging.lock'
+
+
+class ProcessDirectory(TemporaryDirectory):
+    """A child process can briefly hold its working directory after exit on Windows."""
+
+    def cleanup(self):
+        for delay in (.02, .04, .08, .16):
+            try:
+                return super().cleanup()
+            except PermissionError as exc:
+                if getattr(exc, 'winerror', None) != 32:  # ERROR_SHARING_VIOLATION
+                    raise
+                time.sleep(delay)
+        super().cleanup()
 
 
 def only_files(root, names):
@@ -43,6 +59,19 @@ def _expected_files(stage, kind):
             allowed.update('payload/'+name for name in (*files, CHECKSUMS))
         return allowed
     from .steam_depot import CATALOG
+    if kind == 'delta':
+        from .build_info import STEAM_DEPOT, STEAM_MANIFEST
+        from .managed_depot import MARKER
+        files = json.loads(gzip.decompress(CATALOG.read_bytes()))
+        metadata = 'download/.DepotDownloader'
+        manifest = f'{metadata}/{STEAM_DEPOT}_{STEAM_MANIFEST}.manifest'
+        # DepotDownloader also stores a companion checksum and may leave
+        # partial files under staging. Limit these to actual depot names.
+        allowed = {f'{base}/{name}' for base in ('resources', 'download', metadata+'/staging')
+                   for name, _, _ in files}
+        allowed.update(('delta.txt', 'resources/'+MARKER, metadata+'/depot.config',
+                        manifest, manifest+'.sha'))
+        return allowed
     prefix = 'client/' if kind == 'installation' else ''
     return {prefix+name for name, _, _ in json.loads(gzip.decompress(CATALOG.read_bytes()))}
 
@@ -86,7 +115,7 @@ def temporary_build(destination, kind):
         for old in destination.parent.glob(prefix+'????????'):
             with suppress(OSError, ValueError):
                 _discard(old, destination, kind)
-    with TemporaryDirectory(prefix=prefix, dir=destination.parent) as tmp:
+    with ProcessDirectory(prefix=prefix, dir=destination.parent) as tmp:
         folder = Path(tmp)
         try:
             receipt = _receipt(folder, destination, kind)

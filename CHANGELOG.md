@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0-alpha.1
+
+- Updated the server, client DLL and resources to Blitz `11.22.0.1379_7407169`. Added Cz30_TBT, Oth99_Relic, GB144_Cutter and A201_Jezevec.
+- Existing garages keep engine research, loaded shells and saved ammunition layouts. Upgrades restore complete WoT PC imports and resolve shell ID conflicts on French wheeled tanks and Object 705A.
+- The launcher upgrades a prepared 11.21 client or managed depot using Steam QR or local 11.22 files. It reuses matching data, verifies the full build, reapplies patches and reinstalls saved mods. An interrupted upgrade can be resumed from the same installation.
+- Included the 0.7.4 fixes for missing item strings, movable Titan armor and disk cleanup. Battle results now show the selected game mode and a localized tie reason.
+- In Sense Leakage, time stop uses frozen armor when selecting targets and respects its own cooldown. Bots wait for conflicting equipment effects to expire.
+- Added archive extraction limits, checks for redirected paths, rollback on mod installation failures and bounds checks for incoming game messages. The Windows pre-release installer selects the matching alpha package.
+
+### Русский
+
+- Перенесли сервер, DLL и ресурсы на Blitz `11.22.0.1379_7407169`. Добавили Cz30_TBT, Oth99_Relic, GB144_Cutter и A201_Jezevec.
+- При обновлении ангара сохраняются исследованные и установленные двигатели, загруженные снаряды и раскладки боекомплекта. Лаунчер восстанавливает полностью импортированные машины WoT PC. Устранили конфликты номеров снарядов у французских колёсных танков и «Объекта 705А».
+- Лаунчер обновляет подготовленный клиент или управляемое депо 11.21 через Steam QR или из локальной сборки 11.22. Он использует совпадающие данные, проверяет сборку целиком, заново применяет патчи и устанавливает сохранённые моды. После прерывания можно повторить обновление в той же папке.
+- Перенесли из 0.7.4 исправления локализации предметов, подвижной брони «Титанов» и очистки диска. В результатах боя отображаются выбранный режим и перевод причины ничьей.
+- В «Утечке смысла» выбор цели учитывает положение бронеплит на момент остановки времени. Сама способность соблюдает время перезарядки. Боты дожидаются окончания несовместимых эффектов.
+- Ограничили объём распаковки архивов, добавили проверку путей, откат при ошибках установки модов и проверку размеров входящих игровых сообщений. Установщик предварительной версии для Windows выбирает соответствующий архив альфы.
+
 ## 0.7.4
 
 - Fixed missing RU/EN localization strings for consumables, provisions and fun-mode abilities (including `#artefacts:tungstentip/*`, `provisions/headOfCheese/*`, `#artefacts:railgunCharger/descr` and 26 other missing keys), added `solbreaker/item_strings.py`, automatic string repair on launch after mod backup restore, and an audit tool (`tools/audit_item_strings.py`).

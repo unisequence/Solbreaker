@@ -1,15 +1,15 @@
 /* Solbreaker sandbox bridge for the pinned PE32 client. Game addresses are
- * link-time virtual addresses. The only mutable global is a pointer in the
- * unused tail of the recon state page; the state itself is allocated RW/NX. */
+ * link-time virtual addresses. The DLL owns the state pointer and allocates
+ * the state itself RW/NX. */
 #include <stdint.h>
 #include "client_dll/symbols.h"
 
-#ifdef SOLBREAKER_DLL
-extern uint32_t g_sb_game_delta;
 extern int tfs_recon_message(uint32_t delta, const uint32_t *first, const uint32_t *first_end,
                              const uint32_t *second, const uint32_t *second_end);
 extern void tfs_recon_reset(uint32_t delta, uint32_t *layer);
 extern void tfs_recon_aim_end(uint32_t delta, uint32_t *rotator);
+#ifdef SOLBREAKER_DLL
+extern uint32_t g_sb_game_delta;
 extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float impact_flash);
 #define SB_ASM_USED __attribute__((used))
 /* Register- and EFLAGS-preserving jump into relocated wotblitz.exe VA. */
@@ -399,33 +399,58 @@ const NativeString *sandbox_binding_name(uint32_t action) {
     uint32_t index = action-FIRST_SANDBOX_ACTION;
     if (index < SANDBOX_ACTION_COUNT) return &binding_names[index];
     typedef const NativeString *(*Original)(uint32_t);
-    return ((Original)(0x01216be0u + sandbox_delta()))(action);
+    return ((Original)(0x01c31840u + sandbox_delta()))(action);
 }
 
-const NativeString *sandbox_binding_caption(uint32_t action) {
-    uint32_t index = action-FIRST_SANDBOX_ACTION;
-    if (index < SANDBOX_ACTION_COUNT) return binding_captions[index];
-    typedef const NativeString *(*Original)(uint32_t);
-    return ((Original)(0x01216c00u + sandbox_delta()))(action);
+#ifdef SOLBREAKER_DLL
+/* Only extended actions need a caption table outside the stock map. */
+SB_ASM_USED static const NativeString *sandbox_binding_caption(uint32_t action) {
+    uint32_t index = action - FIRST_SANDBOX_ACTION;
+    return index < SANDBOX_ACTION_COUNT ? binding_captions[index] : 0;
 }
+
+__asm__(
+    ".text\n"
+    ".globl _sandbox_caption_inline\n"
+    "_sandbox_caption_inline:\n"
+    "cmpl $0x32, %eax\n"
+    "ja 1f\n"
+    SB_JMP_ATT(0x1c6ccf3)
+    "1: pushl %eax\n"
+    "call _sandbox_binding_caption\n"
+    "addl $4, %esp\n"
+    "testl %eax, %eax\n"
+    "jz 2f\n"
+    "movl %eax, %esi\n"
+    SB_JMP_ATT(0x1c6cd11)
+    "2:\n"
+    SB_JMP_ATT(0x1c6cd0c)
+    ".globl _sandbox_name_inline\n"
+    "_sandbox_name_inline:\n"
+    "pushl %ebx\n"
+    "call _sandbox_binding_name\n"
+    "addl $4, %esp\n"
+    SB_JMP_ATT(0x1c4ebd1)
+);
+#endif
 
 static void *keyboard_layout(uint32_t delta) {
     typedef void *(*Options)(void);
     typedef void *(THISCALL *Layout)(void *);
-    void *options = ((Options)(0x01216b90u + delta))();
-    return options ? ((Layout)(0x00a75f40u + delta))(options) : 0;
+    void *options = ((Options)(0x0121ee40u + delta))();
+    return options ? ((Layout)(0x00a7bf10u + delta))(options) : 0;
 }
 
 static KeyBinding get_binding(uint32_t delta, void *layout, uint32_t action) {
     typedef KeyBinding *(THISCALL *Lookup)(void *, KeyBinding *, uint32_t);
     KeyBinding binding = {0, 0, 0, 0};
-    ((Lookup)(0x01217710u + delta))(layout, &binding, action);
+    ((Lookup)(0x01c320b0u + delta))(layout, &binding, action);
     return binding;
 }
 
 static void *open_binding_file(uint32_t delta, const char *path, uint32_t access, uint32_t mode) {
     typedef void *(STDCALL *Open)(const char *, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *);
-    return (*(Open *)(0x036ef140u + delta))(path, access, 1, 0, mode, 0x80, 0);
+    return (*(Open *)(0x0376f140u + delta))(path, access, 1, 0, mode, 0x80, 0);
 }
 
 static int read_setting(uint32_t delta, const char *path, void *data, uint32_t size) {
@@ -434,8 +459,8 @@ static int read_setting(uint32_t delta, const char *path, void *data, uint32_t s
     void *file = open_binding_file(delta, path, 0x80000000u, 3);
     if (file == (void *)UINT32_MAX) return 0;
     uint32_t count = 0;
-    int ok = (*(Read *)(0x036ef194u + delta))(file, data, size, &count, 0);
-    (*(Close *)(0x036ef320u + delta))(file);
+    int ok = (*(Read *)(0x0376f210u + delta))(file, data, size, &count, 0);
+    (*(Close *)(0x0376f328u + delta))(file);
     return ok && count == size;
 }
 
@@ -460,18 +485,18 @@ static int write_setting(uint32_t delta, const char *path, const char *temp,
     typedef void *(STDCALL *Module)(const char *);
     typedef void *(STDCALL *Procedure)(void *, const char *);
     typedef int (STDCALL *Move)(const char *, const char *, uint32_t);
-    void *kernel = (*(Module *)(0x036ef08cu + delta))("kernel32.dll");
+    void *kernel = (*(Module *)(0x0376f13cu + delta))("kernel32.dll");
     if (!kernel) return 0;
-    Move move = (Move)(*(Procedure *)(0x036ef1c0u + delta))(kernel, "MoveFileExA");
+    Move move = (Move)(*(Procedure *)(0x0376f238u + delta))(kernel, "MoveFileExA");
     if (!move) return 0;
     void *file = open_binding_file(delta, temp, 0x40000000u, 2);
     if (file == (void *)UINT32_MAX) return 0;
     uint32_t count = 0;
-    int ok = (*(Write *)(0x036ef0d4u + delta))(file, data, size, &count, 0)
-             && count == size && (*(Flush *)(0x036ef080u + delta))(file);
-    (*(Close *)(0x036ef320u + delta))(file);
+    int ok = (*(Write *)(0x0376f0d4u + delta))(file, data, size, &count, 0)
+             && count == size && (*(Flush *)(0x0376f12cu + delta))(file);
+    (*(Close *)(0x0376f328u + delta))(file);
     if (ok && move(temp, path, 9)) return 1;
-    (*(Delete *)(0x036ef068u + delta))(temp);
+    (*(Delete *)(0x0376f174u + delta))(temp);
     return 0;
 }
 
@@ -671,13 +696,13 @@ static uint32_t binding_keys(uint32_t delta, Sandbox *s) {
         seed_bindings(delta, layout, 1);
         s->bindings_layout = layout;
     }
-    void *context = ((Context)(0x00ab01f0u + delta))();
+    void *context = ((Context)(0x00ab4a40u + delta))();
     if (!context) return 0;
     void *manager = (void *)FIELD(context, 0x70);
     if (!manager) return 0;
     void *keyboard = ((GetKeyboard)FIELD(FIELD(manager, 0), 0x20))(manager);
     if (!keyboard) return 0;
-    DigitalState down = (DigitalState)(0x00921d50u + delta);
+    DigitalState down = (DigitalState)(0x009244c0u + delta);
     static const uint8_t modifier_keys[] = {8, 7, 0x6b, 0x6a};
     uint32_t modifiers = 0, pressed = 0;
     uint16_t value = 0;
@@ -711,7 +736,7 @@ void THISCALL sandbox_binding_menu(void *controller, void *page, const ActionVec
                                   uint32_t device, uint32_t columns) {
     typedef void (THISCALL *Original)(void *, void *, const ActionVector *, uint32_t, uint32_t);
     uint32_t delta = sandbox_delta();
-    Original original = (Original)(0x01c0c700u + delta);
+    Original original = (Original)(0x01c3f7d0u + delta);
     uint32_t ids[64];
     unsigned count = actions->end - actions->begin;
     if (device != 0x400 || columns != 3 || count > 64 - sizeof(visible_bindings)) {
@@ -742,16 +767,16 @@ static uint32_t thread_id(void) {
 }
 
 static Sandbox *state(uint32_t delta, int allocate) {
-    Sandbox **slot = (Sandbox **)(0x0471fff0u + delta);
-    Sandbox *value = *slot;
+    static Sandbox *instance;
+    Sandbox *value = instance;
     if (!value && allocate) {
         typedef void *(STDCALL *Allocate)(void *, uint32_t, uint32_t, uint32_t);
-        value = (*(Allocate *)(0x036ef224u + delta))(0, sizeof(*value), 0x3000, 4);
+        value = (*(Allocate *)(0x0376f278u + delta))(0, sizeof(*value), 0x3000, 4);
         if (value) {
             typedef void *(STDCALL *Module)(const char *);
             typedef void *(STDCALL *Procedure)(void *, const char *);
-            void *user32 = (*(Module *)(0x036ef08cu + delta))("user32.dll");
-            Procedure address = *(Procedure *)(0x036ef1c0u + delta);
+            void *user32 = (*(Module *)(0x0376f13cu + delta))("user32.dll");
+            Procedure address = *(Procedure *)(0x0376f238u + delta);
             value->key_state = (uint32_t)address(user32, "GetAsyncKeyState");
             value->window_process = (uint32_t)address(user32, "GetWindowThreadProcessId");
             uint8_t percent;
@@ -760,7 +785,7 @@ static Sandbox *state(uint32_t delta, int allocate) {
             value->fov = value->saved_fov =
                 read_setting(delta, fov_path, &percent, sizeof(percent)) && percent >= 40 && percent <= 100
                 ? percent : 54;
-            *slot = value;
+            instance = value;
         }
     }
     return value;
@@ -768,22 +793,22 @@ static Sandbox *state(uint32_t delta, int allocate) {
 
 static uint32_t clock_ms(uint32_t delta) {
     typedef uint32_t (STDCALL *Tick)(void);
-    return (*(Tick *)(0x036ef0fcu + delta))();
+    return (*(Tick *)(0x0376f0fcu + delta))();
 }
 
 static int foreground(uint32_t delta, Sandbox *s) {
     typedef void *(STDCALL *Window)(void);
     typedef uint32_t (STDCALL *WindowProcess)(void *, uint32_t *);
     typedef uint32_t (STDCALL *Process)(void);
-    void *window = (*(Window *)(0x036ef6f4u + delta))();
+    void *window = (*(Window *)(0x0376f734u + delta))();
     uint32_t pid = 0;
     return window && s->window_process && ((WindowProcess)s->window_process)(window, &pid)
-           && pid == (*(Process *)(0x036ef330u + delta))();
+           && pid == (*(Process *)(0x0376f338u + delta))();
 }
 
 static void *battle_window(uint32_t delta) {
     typedef void *(*CurrentWindow)(void);
-    return ((CurrentWindow)(0x00ab0560u + delta))();
+    return ((CurrentWindow)(0x00ab4db0u + delta))();
 }
 
 static int battle_input_active(uint32_t delta) {
@@ -1008,25 +1033,27 @@ static void apply_kill_score(uint32_t delta, Sandbox *s) {
     if (!panel && s->battle_controls_root)
         panel = find_control(s->battle_controls_root,
             "BattleHUD/HUDLayer/PanelsContainerLayoutProtector/PanelsContainer/Top/Content/BattleStatusControl", delta);
-    if (!panel) return;
+    if (!panel || FIELD(panel, 0) != SB_SYM_BATTLE_STATUS_VTABLE + delta) return;
     const uint32_t scores[] = {s->ally_kills, s->enemy_kills};
     for (unsigned i = 0; i < 2; ++i) {
-        void *text = (void *)FIELD(panel, 0x154 + 4*i);
-        if (!text) continue;
+        /* 11.22 removed the cached score table. RefreshScore now uses
+         * +0x150/+0x154. The next pointer (+0x158) is a ShortTeamPanel. */
+        void *text = (void *)FIELD(panel, 0x150 + 4*i);
+        if (!text || FIELD(text, 0) != SB_SYM_UI_TEXT_COMPONENT_VTABLE + delta) continue;
         NativeString label;
-        ((Format)(0x815b80u + delta))(&label, scores[i]);
-        ((SetText)(0xd01d70u + delta))(text, &label);
-        ((Destroy)(0x69a720u + delta))(&label);
+        ((Format)(0x7aab70u + delta))(&label, scores[i]);
+        ((SetText)(0xd63f60u + delta))(text, &label);
+        ((Destroy)(0x69cce0u + delta))(&label);
     }
 }
 
 void THISCALL sandbox_refresh_score(void *panel) {
     typedef void (THISCALL *Refresh)(void *);
     uint32_t delta = sandbox_delta();
-    ((Refresh)(0x1dd0190u + delta))(panel);
+    ((Refresh)(0x1e09d60u + delta))(panel);
     Sandbox *s = state(delta, 1);
     if (s && s->thread == thread_id()) {
-        if (FIELD(panel, 0x150))
+        if (FIELD(panel, 0x144))
             s->score_panel = panel;
         else if (s->score_panel == panel)
             s->score_panel = 0;
@@ -1038,7 +1065,7 @@ void THISCALL sandbox_refresh_score(void *panel) {
 void THISCALL sandbox_notice_attach(void *listener) {
     typedef void (THISCALL *Attach)(void *);
     uint32_t delta = sandbox_delta();
-    ((Attach)(0x1deb640u + delta))(listener);
+    ((Attach)(0x164a160u + delta))(listener);
     Sandbox *s = state(delta, 1);
     if (s) s->notice_controller = (char *)listener - 8;
 }
@@ -1049,7 +1076,7 @@ void THISCALL sandbox_notice_detach(void *listener) {
     Sandbox *s = state(delta, 0);
     if (s && s->notice_controller == (char *)listener - 8)
         s->notice_controller = 0;
-    ((Detach)(0x1debe30u + delta))(listener);
+    ((Detach)(0x164aa00u + delta))(listener);
 }
 
 __attribute__((section(".boss_ui"), noinline))
@@ -1077,27 +1104,27 @@ static void sandbox_notice(uint32_t delta, Sandbox *s, uint32_t index) {
         {"Local/SbQBlock", 14, 15}, {"Local/SbQFixed", 14, 15},
     };
     void *controller = s->notice_controller;
-    void *localization = (void *)FIELD(0x471eea0u + delta, 0);
-    if (!controller || !localization || FIELD(controller, 0) != 0x3851e08u + delta ||
+    void *localization = (void *)FIELD(0x47d4138u + delta, 0);
+    if (!controller || !localization || FIELD(controller, 0) != 0x3865b58u + delta ||
             !FIELD(controller, 0x24)) return;
     typedef void (THISCALL *Localize)(void *, NativeString *, const NativeString *);
     typedef void (THISCALL *Show)(void *, const NativeString *, uint32_t);
     typedef void (THISCALL *Destroy)(NativeString *);
     NativeString text;
-    ((Localize)(0x9bd130u + delta))(localization, &text, &keys[index]);
+    ((Localize)(0x9c5620u + delta))(localization, &text, &keys[index]);
     if (text.size) {
         /* The adjacent 0x115 is the live +HP notice. */
         uint32_t notice = 0x100 + index + (index >= 21);
-        ((Show)(0x1de19b0u + delta))(controller, &text, notice);
+        ((Show)(0x163e320u + delta))(controller, &text, notice);
     }
-    ((Destroy)(0x69a720u + delta))(&text);
+    ((Destroy)(0x69cce0u + delta))(&text);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
 static void healed_amount(uint32_t delta, Sandbox *s, uint32_t amount) {
     if (!s || s->thread != thread_id() || !amount || amount > 32767) return;
     void *controller = s->notice_controller;
-    if (!controller || FIELD(controller, 0) != 0x3851e08u + delta || !FIELD(controller, 0x24)) return;
+    if (!controller || FIELD(controller, 0) != 0x3865b58u + delta || !FIELD(controller, 0x24)) return;
     NativeString text = {{'+'}, 1, 15};
     char reversed[5];
     unsigned digits = 0;
@@ -1110,7 +1137,7 @@ static void healed_amount(uint32_t delta, Sandbox *s, uint32_t amount) {
     text.text[text.size++] = 'H';
     text.text[text.size++] = 'P';
     typedef void (THISCALL *Show)(void *, const NativeString *, uint32_t);
-    ((Show)(0x1de19b0u + delta))(controller, &text, 0x115);
+    ((Show)(0x163e320u + delta))(controller, &text, 0x115);
 }
 
 static void crew_voice(uint32_t delta, Sandbox *s, uint32_t cue) {
@@ -1120,7 +1147,7 @@ static void crew_voice(uint32_t delta, Sandbox *s, uint32_t cue) {
     typedef void *(THISCALL *SoundController)(void *);
     typedef void (THISCALL *Play)(void *, uint32_t, uint32_t);
     void *sound = ((SoundController)FIELD(FIELD(context, 0), 0x54))(context);
-    if (sound) ((Play)(0x176ab50u + delta))(sound, cue, 0);
+    if (sound) ((Play)(0x1cadd90u + delta))(sound, cue, 0);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1128,8 +1155,8 @@ static void temporal_sound(uint32_t delta, uint32_t status) {
     typedef void *(STDCALL *Module)(const char *);
     typedef void *(STDCALL *Procedure)(void *, const char *);
     typedef int (STDCALL *Play)(const char *, void *, uint32_t);
-    Procedure resolve = *(Procedure *)(0x036ef1c0u + delta);
-    Module module = *(Module *)(0x036ef08cu + delta);
+    Procedure resolve = *(Procedure *)(0x0376f238u + delta);
+    Module module = *(Module *)(0x0376f13cu + delta);
     void *audio = module("winmm.dll");
     if (!audio) {
         void *kernel = module("kernel32.dll");
@@ -1163,10 +1190,10 @@ static void salvo_sound(uint32_t delta, Sandbox *s, uint32_t active) {
     const uint32_t ev_salvo_charge = 0x2b189320u; /* FNV1-32("salvo_charge_start") in reload.bnk */
     const uint32_t ev_salvo_click  = 0xd5e3ff8cu; /* FNV1-32("salvo_charge_click") in reload.bnk */
     const uint32_t rtpc_progress   = 0xde884346u; /* WoT PC ext_gun_rld_dual_charge_progress */
-    if (!s || !((IsInit)(0x2622a50u + delta))()) return;
+    if (!s || !((IsInit)(0x265e5a0u + delta))()) return;
     if (s->salvo_playing) {
-        ((StopPlaying)(0x2628670u + delta))(s->salvo_playing, 0, 4);
-        ((Unregister)(0x2629000u + delta))(obj);
+        ((StopPlaying)(0x26641e0u + delta))(s->salvo_playing, 0, 4);
+        ((Unregister)(0x2664b70u + delta))(obj);
         s->salvo_playing = 0;
     }
     if (active == 2u) {
@@ -1174,22 +1201,22 @@ static void salvo_sound(uint32_t delta, Sandbox *s, uint32_t active) {
          * Normal shot completion (active == 0) lets 05 finish its 0.8-1.0s climax naturally,
          * matching WoT PC dualgun_sounds.pyc. */
         if (s->salvo_fx_playing) {
-            ((StopPlaying)(0x2628670u + delta))(s->salvo_fx_playing, 0, 4);
+            ((StopPlaying)(0x26641e0u + delta))(s->salvo_fx_playing, 0, 4);
             s->salvo_fx_playing = 0;
         }
         return;
     }
     if (active == 1u) {
         if (s->salvo_fx_playing) {
-            ((StopPlaying)(0x2628670u + delta))(s->salvo_fx_playing, 0, 4);
+            ((StopPlaying)(0x26641e0u + delta))(s->salvo_fx_playing, 0, 4);
             s->salvo_fx_playing = 0;
         }
-        if (((Register)(0x2625630u + delta))(obj) == 1u) {
-            ((SetRtpc)(0x2627980u + delta))(rtpc_progress, 0.0f, obj, 0, 0, 0);
-            ((Post)(0x2623660u + delta))(ev_salvo_click, obj, 0, 0, 0, 0, 0, 0);
-            s->salvo_playing = ((Post)(0x2623660u + delta))(ev_salvo_charge, obj, 0, 0, 0, 0, 0, 0);
+        if (((Register)(0x2661190u + delta))(obj) == 1u) {
+            ((SetRtpc)(0x26634e0u + delta))(rtpc_progress, 0.0f, obj, 0, 0, 0);
+            ((Post)(0x265f1b0u + delta))(ev_salvo_click, obj, 0, 0, 0, 0, 0, 0);
+            s->salvo_playing = ((Post)(0x265f1b0u + delta))(ev_salvo_charge, obj, 0, 0, 0, 0, 0, 0);
             if (!s->salvo_playing)
-                ((Unregister)(0x2629000u + delta))(obj);
+                ((Unregister)(0x2664b70u + delta))(obj);
         }
     }
 }
@@ -1200,9 +1227,9 @@ static uint32_t salvo_sound_cue(uint32_t delta, uint32_t event_id) {
     typedef uint32_t (*Register)(uint64_t);
     typedef uint32_t (*Post)(uint32_t, uint64_t, uint32_t, void *, void *, uint32_t, void *, uint32_t);
     const uint64_t obj = UINT64_C(0x53424f4c00007778);
-    if (!((IsInit)(0x2622a50u + delta))()) return 0;
-    ((Register)(0x2625630u + delta))(obj);
-    return ((Post)(0x2623660u + delta))(event_id, obj, 0, 0, 0, 0, 0, 0);
+    if (!((IsInit)(0x265e5a0u + delta))()) return 0;
+    ((Register)(0x2661190u + delta))(obj);
+    return ((Post)(0x265f1b0u + delta))(event_id, obj, 0, 0, 0, 0, 0, 0);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1211,8 +1238,8 @@ static void salvo_sound_progress(uint32_t delta, Sandbox *s, float pct) {
     typedef uint32_t (*SetRtpc)(uint32_t, float, uint64_t, int32_t, uint32_t, uint8_t);
     const uint64_t obj = UINT64_C(0x53424f4c00007777);
     const uint32_t rtpc_progress = 0xde884346u;
-    if (!s || !s->salvo_playing || !((IsInit)(0x2622a50u + delta))()) return;
-    ((SetRtpc)(0x2627980u + delta))(rtpc_progress, pct, obj, 0, 0, 0);
+    if (!s || !s->salvo_playing || !((IsInit)(0x265e5a0u + delta))()) return;
+    ((SetRtpc)(0x26634e0u + delta))(rtpc_progress, pct, obj, 0, 0, 0);
 }
 
 /* The primary Wwise output gain multiplies the in-game volume settings. */
@@ -1222,11 +1249,11 @@ static void temporal_audio_gain(uint32_t delta, Sandbox *s, uint32_t percent) {
     if (s->temporal_gain == stored) return;
     typedef uint8_t (*Initialized)(void);
     typedef uint32_t (*SetOutputVolume)(uint64_t, float);
-    if (!((Initialized)(0x2622a50u + delta))()) {
+    if (!((Initialized)(0x265e5a0u + delta))()) {
         s->temporal_gain = 0;
         return;
     }
-    if (((SetOutputVolume)(0x26276d0u + delta))(0, (float)percent * .01f) == 1u)
+    if (((SetOutputVolume)(0x2663230u + delta))(0, (float)percent * .01f) == 1u)
         s->temporal_gain = stored;
 }
 
@@ -1263,35 +1290,35 @@ void THISCALL sandbox_open_replay_folder(void *platform, const void *folder, con
         'S','O','L','B','R','E','A','K','E','R','_','R','E','P','L','A','Y','_','F','O','L','D','E','R',0
     };
     uint32_t delta = sandbox_delta();
-    Environment environment = *(Environment *)(0x036ef0f0u + delta);
+    Environment environment = *(Environment *)(0x0376f0f0u + delta);
     uint16_t request[260], expected[260], path[260];
     uint32_t size = environment(request_key, request, 260);
     if (size && size < 260) {
         size = environment(folder_key, expected, 260);
-        Module module = *(Module *)(0x036ef08cu + delta);
-        Procedure resolve = *(Procedure *)(0x036ef1c0u + delta);
+        Module module = *(Module *)(0x0376f13cu + delta);
+        Procedure resolve = *(Procedure *)(0x0376f238u + delta);
         void *shell = module("shell32.dll");
         PidPath get_path = shell ? (PidPath)resolve(shell, "SHGetPathFromIDListW") : 0;
         if (size && size < 260 && get_path) {
-            void *pid = ((void *(*)(const void *))(0x2020460u + delta))(folder);
+            void *pid = ((void *(*)(const void *))(0x2001fc0u + delta))(folder);
             int valid = pid && get_path(pid, path);
-            if (pid) (*(Free *)(0x036eff50u + delta))(pid);
+            if (pid) (*(Free *)(0x0376ffbcu + delta))(pid);
             uint32_t index = 0;
             if (valid) {
                 while (index < size && path[index] == expected[index]) ++index;
             }
             if (valid && index == size && (!path[index] ||
                     (index+1 < 260 && path[index] == '\\' && !path[index+1]))) {
-                Create create = *(Create *)(0x036ef27cu + delta);
+                Create create = *(Create *)(0x0376f2b8u + delta);
                 void *file = create(request, 0x40000000u, 7, 0, 2, 0x80u, 0);
                 if (file != (void *)-1) {
-                    (*(Close *)(0x036ef320u + delta))(file);
+                    (*(Close *)(0x0376f328u + delta))(file);
                     return;
                 }
             }
         }
     }
-    ((Open)(0x2020840u + delta))(platform, folder, items);
+    ((Open)(0x20023a0u + delta))(platform, folder, items);
 }
 
 /* TracerComponent +0x20 stores the server shot ID. Keep the retained
@@ -1303,7 +1330,7 @@ void THISCALL sandbox_tracer_update(void *system, void *tracer, void *node, floa
     if (s && s->temporal_end && FIELD(tracer, 0x20) < BRANCH_SHOT_BASE)
         return;
     typedef void (THISCALL *Update)(void *, void *, void *, float);
-    ((Update)(0x132ad50u + delta))(system, tracer, node, dt);
+    ((Update)(0x132bb40u + delta))(system, tracer, node, dt);
 }
 
 __attribute__((section(".late_sandbox")))
@@ -1314,7 +1341,7 @@ void THISCALL sandbox_tracer_position(void *tracer, const Vector *position, cons
         if (s->temporal_end) return;
         void *path = (void *)FIELD(tracer, 0x84);
         if (s->temporal_merge && clock_ms(delta)-s->temporal_merge < 420u &&
-                path && FIELD(path, 0) == 0x3855ae8u + delta) {
+                path && FIELD(path, 0) == 0x3836d1cu + delta) {
             /* Rebase the ballistic path and discard queued interpolation
              * targets from before the fork. Retain its storage and lifetime. */
             FIELD(path, 0x14) = 0;
@@ -1325,7 +1352,7 @@ void THISCALL sandbox_tracer_position(void *tracer, const Vector *position, cons
         }
     }
     typedef void (THISCALL *Update)(void *, const Vector *, const Vector *);
-    ((Update)(0x1314f10u + delta))(tracer, position, velocity);
+    ((Update)(0x13139a0u + delta))(tracer, position, velocity);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1341,10 +1368,10 @@ static void temporal_scene_process(void *system, float dt, uint32_t address) {
 #define SCENE_PROCESS(name, address) \
     __attribute__((section(".late_sandbox"))) \
     void THISCALL name(void *system, float dt) { temporal_scene_process(system, dt, address); }
-SCENE_PROCESS(sandbox_scene_animation, 0xc2dc40u)
-SCENE_PROCESS(sandbox_scene_wind, 0xbb1d70u)
-SCENE_PROCESS(sandbox_scene_wave, 0xbb1bc0u)
-SCENE_PROCESS(sandbox_scene_trees, 0xaf6220u)
+SCENE_PROCESS(sandbox_scene_animation, 0xc8ade0u)
+SCENE_PROCESS(sandbox_scene_wind, 0xb01c60u)
+SCENE_PROCESS(sandbox_scene_wave, 0xb01ab0u)
+SCENE_PROCESS(sandbox_scene_trees, 0xaffe60u)
 #undef SCENE_PROCESS
 
 /* Rendering keeps its registered objects. The expiry loop and both job
@@ -1360,11 +1387,11 @@ void THISCALL sandbox_scene_particles(void *system, float dt) {
         if (count > s->temporal_particle_capacity && count <= UINT32_MAX / sizeof(ParticleIdentity)) {
             typedef void *(STDCALL *Allocate)(void *, uint32_t, uint32_t, uint32_t);
             typedef int (STDCALL *Free)(void *, uint32_t, uint32_t);
-            ParticleIdentity *storage = (*(Allocate *)(0x036ef224u + delta))(
+            ParticleIdentity *storage = (*(Allocate *)(0x0376f278u + delta))(
                 0, count * sizeof(*storage), 0x3000, 4);
             if (storage) {
                 if (s->temporal_particles)
-                    (*(Free *)(0x036ef220u + delta))(s->temporal_particles, 0, 0x8000);
+                    (*(Free *)(0x0376f274u + delta))(s->temporal_particles, 0, 0x8000);
                 s->temporal_particles = storage;
                 s->temporal_particle_capacity = count;
             }
@@ -1386,7 +1413,7 @@ void THISCALL sandbox_scene_particles(void *system, float dt) {
         }
     }
     typedef void (THISCALL *Process)(void *, float);
-    ((Process)(0xaf52b0u + delta))(system, dt);
+    ((Process)(0xafeee0u + delta))(system, dt);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1414,7 +1441,7 @@ __attribute__((section(".late_sandbox")))
 void THISCALL sandbox_particle_update_queue(ParticleVector *queue, const ParticleVector *active) {
     uint32_t delta = sandbox_delta();
     typedef void (THISCALL *Assign)(ParticleVector *, const ParticleVector *);
-    ((Assign)(0x7b70b0u + delta))(queue, active);
+    ((Assign)(0x7be200u + delta))(queue, active);
     const Sandbox *s = state(delta, 0);
     /* Filter the copy before the engine dispatches its worker. */
     if (s && s->temporal_end && s->temporal_particle_system == (const char *)active - 0x50) {
@@ -1431,7 +1458,7 @@ __asm__(
     ".intel_syntax noprefix\n"
     ".globl _sandbox_particle_lifetime\n"
     "_sandbox_particle_lifetime:\n"
-    "mov esi, [ebx]\n"
+    "mov esi, [ecx]\n"
     "push eax\n"
     "push ecx\n"
     "push edx\n"
@@ -1448,9 +1475,9 @@ __asm__(
     "pop ecx\n"
     "pop eax\n"
     "jz 1f\n"
-    SB_JMP_INTEL(0xaf54e6)
-    "1: mov ecx, [esi+0x94]\n"
-    SB_JMP_INTEL(0xaf5458)
+    SB_JMP_INTEL(0xaff120)
+    "1: mov edx, [esi+0x94]\n"
+    SB_JMP_INTEL(0xaff089)
     ".att_syntax prefix\n"
 );
 #else
@@ -1461,7 +1488,7 @@ __asm__(
     "sandbox_particle_lifetime:\n"
     /* The stock expiry loop keeps its system in EDI, its iterator in
      * EBX, its end in EAX, and its timestep in XMM0. */
-    "mov esi, [ebx]\n"
+    "mov esi, [ecx]\n"
     "push eax\n"
     "push ecx\n"
     "push edx\n"
@@ -1477,9 +1504,9 @@ __asm__(
     "pop edx\n"
     "pop ecx\n"
     "pop eax\n"
-    "jnz 0xaf54e6\n"
-    "mov ecx, [esi+0x94]\n"
-    "jmp 0xaf5458\n"
+    "jnz 0xaff120\n"
+    "mov edx, [esi+0x94]\n"
+    "jmp 0xaff089\n"
     ".att_syntax prefix\n"
     ".popsection\n"
 );
@@ -1499,7 +1526,7 @@ void THISCALL sandbox_scene_shader_clock(void *bindings, void *material, float t
         time = s->temporal_scene_time;
     }
     typedef void (THISCALL *Apply)(void *, void *, float);
-    ((Apply)(0xa95eb0u + delta))(bindings, material, time);
+    ((Apply)(0xa9ae20u + delta))(bindings, material, time);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1515,8 +1542,8 @@ static void temporal_notice(uint32_t delta, Sandbox *s, uint32_t seconds, uint32
     text.text[8] += energy % 10;
     typedef void (THISCALL *SetText)(void *, const NativeString *);
     typedef void (THISCALL *SetVisible)(void *, uint32_t);
-    ((SetText)(0xb8e900u + delta))(s->temporal_label, &text);
-    ((SetVisible)(0xd05020u + delta))(s->temporal_panel, 1);
+    ((SetText)(SB_SYM_UI_SET_TEXT + delta))(s->temporal_label, &text);
+    ((SetVisible)(0xd66ee0u + delta))(s->temporal_panel, 1);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -1534,7 +1561,7 @@ static void update_recovery_warning(uint32_t delta, Sandbox *s) {
     if (s->recovery_seconds) {
         NativeString text = {{'0' + s->recovery_seconds}, 1, 15};
         typedef void (THISCALL *SetText)(void *, const NativeString *);
-        ((SetText)(0xb8e900u + delta))(s->recovery_label, &text);
+        ((SetText)(SB_SYM_UI_SET_TEXT + delta))(s->recovery_label, &text);
     }
     for (unsigned i = 0; i < 3; ++i)
         boss_visible(s->recovery_rings[i], s->recovery_seconds == i + 1, delta);
@@ -1583,7 +1610,7 @@ static void autocannon_hud_frame(uint32_t delta, Sandbox *s, uint32_t now) {
     if (level == previous) return;
 
     typedef void (THISCALL *SetPoint)(void *, const Point *);
-    SetPoint set_scale = (SetPoint)(0xcff760u + delta);
+    SetPoint set_scale = (SetPoint)(0xd616f0u + delta);
     for (unsigned i = 0; i < HEAT_ARC_SEGMENTS; ++i) {
         void *segment = s->autocannon_bars[locked][i];
         float before = autocannon_segment_fill(previous, i);
@@ -1614,7 +1641,7 @@ static void magazine_hud(uint32_t delta, Sandbox *s, uint32_t now) {
     // control before touching it and keep its stock layout and reload handlers.
     void *stock = find_control(s->battle_controls_root, "**/Shells", delta);
     typedef void (THISCALL *SetPoint)(void *, const Point *);
-    SetPoint set_scale = (SetPoint)(0xcff760u + delta);
+    SetPoint set_scale = (SetPoint)(0xd616f0u + delta);
     s->magazine_checked = now;
     if (capacity <= 1u) {
         if (stock && stock == s->magazine_stock) set_scale(stock, &(Point){1.f, 1.f});
@@ -1639,7 +1666,7 @@ static void magazine_hud(uint32_t delta, Sandbox *s, uint32_t now) {
         if (count >= 100u) text.text[text.size++] = '0' + count / 100u;
         if (count >= 10u) text.text[text.size++] = '0' + count / 10u % 10u;
         text.text[text.size++] = '0' + count % 10u;
-        ((void (THISCALL *)(void *, const NativeString *))(0xb8e900u + delta))(s->magazine_count, &text);
+        ((void (THISCALL *)(void *, const NativeString *))(SB_SYM_UI_SET_TEXT + delta))(s->magazine_count, &text);
         s->magazine_applied = s->magazine_status;
     }
 }
@@ -1666,17 +1693,13 @@ static void hydro_hud(uint32_t delta, Sandbox *s) {
     text.text[text.size++] = (char)0xc2;
     text.text[text.size++] = (char)0xb0;
     typedef void (THISCALL *SetText)(void *, const NativeString *);
-    if (s->hydro_left_deg) ((SetText)(0xb8e900u + delta))(s->hydro_left_deg, &text);
-    if (s->hydro_right_deg) ((SetText)(0xb8e900u + delta))(s->hydro_right_deg, &text);
+    if (s->hydro_left_deg) ((SetText)(SB_SYM_UI_SET_TEXT + delta))(s->hydro_left_deg, &text);
+    if (s->hydro_right_deg) ((SetText)(SB_SYM_UI_SET_TEXT + delta))(s->hydro_right_deg, &text);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
 int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     const uint32_t *second, const uint32_t *second_end) {
-#ifndef SOLBREAKER_DLL
-    typedef int (*Original)(uint32_t, const uint32_t *, const uint32_t *,
-                            const uint32_t *, const uint32_t *);
-#endif
 #ifdef SOLBREAKER_DLL
 extern void sb_flight_hud_update(const uint32_t *words);
 extern void sb_rotor_state(uint32_t entity, uint32_t flags);
@@ -1718,7 +1741,7 @@ extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
         uint32_t entity = first[2];
         if (s && s->scene && s->thread == thread_id() && entity && entity < (1u << 29)) {
             typedef void (THISCALL *AttachTurret)(void *, uint32_t);
-            ((AttachTurret)(0x7bb000u + delta))((void *)s->scene, entity);
+            ((AttachTurret)(0x7c2130u + delta))((void *)s->scene, entity);
         }
         return 1;
     }
@@ -1743,9 +1766,9 @@ extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
                 text.text[1] += tenths / 10u % 10u;
                 text.text[3] += tenths % 10u;
                 if (tenths < 100u) text.text[0] = ' ';
-                ((void (THISCALL *)(void *, const NativeString *))(0xb8e900u + delta))(s->aim_time_label, &text);
+                ((void (THISCALL *)(void *, const NativeString *))(SB_SYM_UI_SET_TEXT + delta))(s->aim_time_label, &text);
             }
-            ((void (THISCALL *)(void *, uint32_t))(0xd05020u + delta))(s->aim_time_label, !!tenths);
+            ((void (THISCALL *)(void *, uint32_t))(0xd66ee0u + delta))(s->aim_time_label, !!tenths);
         }
         return 1;
     }
@@ -2014,7 +2037,7 @@ extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
                     s->temporal_release_gain = s->temporal_gain;
                     typedef void (THISCALL *SetVisible)(void *, uint32_t);
                     if (s->temporal_panel)
-                        ((SetVisible)(0xd05020u + delta))(s->temporal_panel, 0);
+                        ((SetVisible)(0xd66ee0u + delta))(s->temporal_panel, 0);
                 }
                 s->temporal_end = 0;
                 if (s->peer_started) s->peer_merge = clock_ms(delta);
@@ -2114,28 +2137,18 @@ extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
         }
         return 1;
     }
-#ifdef SOLBREAKER_DLL
     return tfs_recon_message(delta, first, end, second, second_end);
-#else
-    return ((Original)(0x04b1cc42u + delta))(delta, first, end, second, second_end);
-#endif
 }
 
 __attribute__((section(".late_sandbox"), noinline))
 void sandbox_reset(uint32_t delta, uint32_t *layer) {
-    typedef void (*Original)(uint32_t, uint32_t *);
     Sandbox *s = state(delta, 0);
     if (s && s->thread == thread_id()) {
         sense_audio_clear(delta, s);
         sense_vfx_clear(delta, s);
         sense_attachment_clear(delta, s);
     }
-#ifdef SOLBREAKER_DLL
-    (void)(Original)0;
     tfs_recon_reset(delta, layer);
-#else
-    ((Original)(0x04b1ce1du + delta))(delta, layer);
-#endif
     if (s && s->thread == thread_id()) {
         s->score_active = 0;
         s->score_panel = 0;
@@ -2183,9 +2196,9 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
 }
 
 static Sandbox *battle_state(uint32_t delta, uint32_t avatar) {
-    if (!avatar || FIELD(avatar, 0) != 0x03801fc4u + delta) return 0;
+    if (!avatar || FIELD(avatar, 0) != 0x03870b5cu + delta) return 0;
     uint32_t owner = FIELD(avatar, 4);
-    if (!owner || FIELD(owner, 0) != 0x037f7058u + delta || !FIELD(owner, 0x1c)) return 0;
+    if (!owner || FIELD(owner, 0) != 0x03867c78u + delta || !FIELD(owner, 0x1c)) return 0;
     Sandbox *s = state(delta, 1);
     if (!s) return 0;
     if (!s->thread) s->thread = thread_id();
@@ -2207,7 +2220,7 @@ static void resume_sense_aim(uint32_t delta, Sandbox *s, uint32_t now) {
     }
     if (*(const uint8_t *)(s->owner + 0xd9) != 21) return;
     uint8_t *rotator = (uint8_t *)FIELD(s->avatar, 0x1fc);
-    if (rotator && FIELD(rotator, 0) == 0x38551e0u + delta) {
+    if (rotator && FIELD(rotator, 0) == 0x38d73a0u + delta) {
         /* Respawn leaves both native aim input gates disabled. Restore the
          * same two flags that the next free-look release would restore. */
         if (!rotator[0x12d]) {
@@ -2357,19 +2370,14 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
 }
 
 void sandbox_frame(uint32_t delta, uint32_t *rotator) {
-#ifdef SOLBREAKER_DLL
     tfs_recon_aim_end(delta, rotator);
-#else
-    typedef void (*Original)(uint32_t, uint32_t *);
-    ((Original)(0x04b1d6cdu + delta))(delta, rotator);
-#endif
     Sandbox *s = rotator ? battle_state(delta, FIELD(rotator, 0x10)) : 0;
     if (!s) return;
     uint32_t now = clock_ms(delta);
     s->aim_frame_tick = now;
     uint32_t consumer = FIELD(rotator, 0x13c);
     s->scene = s->battle_layer = 0;
-    if (consumer && FIELD(consumer, 0) == 0x0382efd8u + delta) {
+    if (consumer && FIELD(consumer, 0) == 0x038bfef0u + delta) {
         uint32_t battle_layer = consumer-0x160;
         s->battle_layer = battle_layer;
         uint32_t link = FIELD(battle_layer, 0x144);
@@ -2379,7 +2387,7 @@ void sandbox_frame(uint32_t delta, uint32_t *rotator) {
         uint32_t hud = FIELD(battle_layer, 0x38);
         uint32_t root = hud ? FIELD(hud, 0x38) : 0;
         uint32_t screen = root ? FIELD(root, 0x38) : 0;
-        if (screen && FIELD(screen, 0) == 0x37f9244u+delta)
+        if (screen && FIELD(screen, 0) == 0x386a678u+delta)
             bind_battle_controls(delta, s, (void *)root);
     }
     // Hide the native ring before the first UI layout, not just at draw time.
@@ -2410,7 +2418,7 @@ void THISCALL sandbox_gun_marker(void *avatar, const Vector *origin,
                                 const Vector *velocity, const float *extra) {
     typedef void (THISCALL *Update)(void *, const Vector *, const Vector *, const float *);
     uint32_t delta = sandbox_delta();
-    ((Update)(0x1846390u + delta))(avatar, origin, velocity, extra);
+    ((Update)(0x173bf70u + delta))(avatar, origin, velocity, extra);
     Sandbox *s = battle_state(delta, (uint32_t)avatar);
     if (s) {
         uint32_t now = clock_ms(delta);
@@ -2479,7 +2487,7 @@ static uint8_t camera_probe(void *world, const Vector *from, const Vector *to, V
             return 0;
         }
     }
-    Query query = (Query)(0x76fe70u + delta);
+    Query query = (Query)(0x772bd0u + delta);
     uint8_t hit = query(world, from, to, point, crossings, filter);
     if (from_runway && hit && point->z >= 40.f && inside_runway(*point)) {
         /* Discard a false hit on the clear side of the shoulder. Keep the
@@ -2511,7 +2519,7 @@ __attribute__((section(".late_sandbox"), noinline))
 Vector *THISCALL sandbox_arcade_camera(void *camera, Vector *position) {
     typedef Vector *(THISCALL *Solve)(void *, Vector *);
     uint32_t delta = sandbox_delta();
-    Vector *result = ((Solve)(0x1ba8960u + delta))(camera, position);
+    Vector *result = ((Solve)(0x1c98b30u + delta))(camera, position);
     Sandbox *s = state(delta, 0);
     if (!s || s->thread != thread_id() || !s->token || !s->ground_marker_enabled)
         return result;
@@ -2578,11 +2586,35 @@ static void smooth_ground_marker(Sandbox *s, void *rotator, const AimRay *ray, V
     s->ground_marker_tick = now;
 }
 
+#ifdef SOLBREAKER_DLL
+/* GetGunMarkerPosition is a thiscall with two stack arguments. Give Recon
+ * a stable return address for this wrapper, regardless of compiler inlining.
+ * The native frame records this address at [ebp+4] after stack alignment. */
+extern void *THISCALL sb_marker_position(void *, const AimRay *, float);
+__asm__(
+    ".text\n"
+    ".globl _sb_marker_position\n"
+    "_sb_marker_position:\n"
+    "pushl 8(%esp)\n"  /* dispersion */
+    "pushl 8(%esp)\n"  /* ray */
+    "movl _g_sb_game_delta, %eax\n"
+    "addl $0x01e205d0, %eax\n"
+    "call *%eax\n"
+    ".globl _sb_marker_position_return\n"
+    "_sb_marker_position_return:\n"
+    "ret $8\n"
+);
+#endif
+
 __attribute__((section(".late_sandbox"), noinline))
 void *THISCALL sandbox_compute_marker(void *rotator, const AimRay *ray, float dispersion) {
     typedef void *(THISCALL *Compute)(void *, const AimRay *, float);
     uint32_t delta = sandbox_delta();
-    Compute compute = (Compute)(0x1e111c0u + delta);
+#ifdef SOLBREAKER_DLL
+    Compute compute = sb_marker_position;
+#else
+    Compute compute = (Compute)(0x1e205d0u + delta);
+#endif
     Sandbox *s = state(delta, 0);
     if (!s || s->thread != thread_id()) return compute(rotator, ray, dispersion);
     uint32_t now = clock_ms(delta);
@@ -2606,8 +2638,8 @@ SB_ASM_USED static void spread_ring_layout(void *layer, float dx, float dy) {
 
     uint32_t delta = sandbox_delta();
     typedef void (THISCALL *SetPoint)(void *, const Point *);
-    SetPoint set_scale = (SetPoint)(0xcff760u + delta);
-    SetPoint set_pivot = (SetPoint)(0xcff410u + delta);
+    SetPoint set_scale = (SetPoint)(0xd616f0u + delta);
+    SetPoint set_pivot = (SetPoint)(0xd612e0u + delta);
     void **const segments = (void **)FIELD(layer, 0x210);
     const float stroke = 1.25f;
     /* The 32 native controls already rotate around a common center.
@@ -2632,7 +2664,7 @@ __asm__(
     "push esi\n"
     "call _spread_ring_layout\n"
     "add esp, 12\n"
-    SB_JMP_INTEL(0x1bca15a)
+    SB_JMP_INTEL(0x1cbb11a)
     ".att_syntax prefix\n"
 );
 #else
@@ -2649,7 +2681,7 @@ __asm__(
     "push esi\n"
     "call spread_ring_layout\n"
     "add esp, 12\n"
-    "jmp 0x1bca15a\n"
+    "jmp 0x1cbb11a\n"
     ".att_syntax prefix\n"
     ".popsection\n");
 #endif
@@ -2670,7 +2702,7 @@ void THISCALL sandbox_move(void *logic, const uint32_t *shooter, const uint32_t 
         s->velocity = *velocity;
         s->missile_tick = clock_ms(delta);
     }
-    ((Move)(0x0183bc70u + delta))(logic, shooter, shot, position, aux, velocity, speed, effect, extra);
+    ((Move)(0x01735b90u + delta))(logic, shooter, shot, position, aux, velocity, speed, effect, extra);
 }
 
 void THISCALL sandbox_stop(void *logic, const uint32_t *shot, const Vector *position, const uint8_t *kind) {
@@ -2681,7 +2713,7 @@ void THISCALL sandbox_stop(void *logic, const uint32_t *shot, const Vector *posi
         s->shot = 0;
         clear_view(s);
     }
-    ((Stop)(0x01845dd0u + delta))(logic, shot, position, kind);
+    ((Stop)(0x0173b980u + delta))(logic, shot, position, kind);
 }
 
 static CameraPose aim_missile_camera(Sandbox *s, uint32_t now) {
@@ -2708,8 +2740,8 @@ static CameraPose aim_missile_camera(Sandbox *s, uint32_t now) {
 
 static uint32_t battle_camera(uint32_t delta, uint32_t scene) {
     uint32_t camera = FIELD(scene, 0x120);
-    if (camera && (FIELD(camera, 0) == 0x0373ad3cu+delta ||
-                   FIELD(camera, 0) == 0x0382da70u+delta)) return camera;
+    if (camera && (FIELD(camera, 0) == 0x037bb31cu+delta ||
+                   FIELD(camera, 0) == 0x038bfb8cu+delta)) return camera;
     return 0;
 }
 
@@ -2729,7 +2761,7 @@ static void set_battle_fov(uint32_t delta, Sandbox *s, uint32_t camera, float st
     if (s && FIELD(camera, 0x320) != 0 && stock >= 40.f &&
             !__atomic_load_n(&s->active_view, __ATOMIC_RELAXED))
         angle += (float)s->fov - *(const float *)(camera+0x334);
-    ((Set)(0x15eaf10u + delta))((void *)camera, angle);
+    ((Set)(0x13546f0u + delta))((void *)camera, angle);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -2740,7 +2772,7 @@ void THISCALL sandbox_battle_fov(void *camera, float stock) {
 
 __attribute__((section(".late_sandbox"), noinline))
 static void refresh_battle_fov(uint32_t delta, Sandbox *s, uint32_t camera) {
-    if (camera && FIELD(camera, 0) == 0x0382da70u+delta)
+    if (camera && FIELD(camera, 0) == 0x038bfb8cu+delta)
         set_battle_fov(delta, s, camera, *(const float *)(camera+0x32c));
 }
 
@@ -2755,7 +2787,7 @@ static CameraPose swap_pose(uint32_t camera, CameraPose pose) {
 __attribute__((section(".late_sandbox"), noinline))
 static float temporal_project(uint32_t delta, uint32_t camera, Vector p, Point *point, float far) {
     typedef const float *(THISCALL *ViewProj)(uint32_t, uint32_t);
-    const float *m = ((ViewProj)(0xa7aee0u + delta))(camera, 0);
+    const float *m = ((ViewProj)(0xa80660u + delta))(camera, 0);
     float depth = p.x*m[3]+p.y*m[7]+p.z*m[11]+m[15];
     if (!(depth > .5f && depth < far)) return 0;
     float x = (p.x*m[0]+p.y*m[4]+p.z*m[8]+m[12])/depth;
@@ -2778,7 +2810,7 @@ static void vote_number(uint32_t delta, void *label, unsigned number, int timer)
     }
     if (timer || number >= 10) text.text[text.size++] = '0' + number / 10;
     text.text[text.size++] = '0' + number % 10;
-    ((void (THISCALL *)(void *, const NativeString *))(0xb8e900u + delta))(label, &text);
+    ((void (THISCALL *)(void *, const NativeString *))(SB_SYM_UI_SET_TEXT + delta))(label, &text);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -2788,8 +2820,8 @@ static void *hud_opacity(uint32_t delta, void *control) {
     NativeString component_name = {{0}, 18, 18};
     __builtin_memcpy(component_name.text, &type, sizeof(type));
     typedef void *(THISCALL *Component)(void *, const NativeString *, uint32_t);
-    void *opacity = ((Component)(0xce0530u + delta))(control, &component_name, 0);
-    return opacity && FIELD(opacity, 0) == 0x3781ee4u + delta ? opacity : 0;
+    void *opacity = ((Component)(0xd4c860u + delta))(control, &component_name, 0);
+    return opacity && FIELD(opacity, 0) == 0x3803138u + delta ? opacity : 0;
 }
 
 #define DRAW_CODE __attribute__((section(".sense_effects"), noinline))
@@ -2873,13 +2905,13 @@ DRAW_CODE static void *draw_variant(uint32_t delta, void *root, unsigned ident, 
 
 DRAW_CODE static void draw_set_opacity(uint32_t delta, void *opacity, float value) {
     if (opacity)
-        ((void (THISCALL *)(void *, float))(0x102ab30u + delta))(opacity, value);
+        ((void (THISCALL *)(void *, float))(0x1034c10u + delta))(opacity, value);
 }
 
 DRAW_CODE static void draw_set_icon_y(uint32_t delta, void *control, float y) {
     if (!control) return;
     Point position = {69.f, y};
-    ((void (THISCALL *)(void *, const Point *))(0xcff4a0u + delta))(control, &position);
+    ((void (THISCALL *)(void *, const Point *))(0xd61370u + delta))(control, &position);
 }
 
 DRAW_CODE static void draw_icons(uint32_t delta, DrawCard *card, unsigned ident,
@@ -3008,7 +3040,7 @@ static void lobby_vote_hud(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t
     if (screen && vote->hidden != vote->active) {
         for (unsigned i = 0; i < 2; i++)
             if (vote->equipment_opacity[i])
-                ((void (THISCALL *)(void *, float))(0x102ab30u + delta))(vote->equipment_opacity[i],
+                ((void (THISCALL *)(void *, float))(0x1034c10u + delta))(vote->equipment_opacity[i],
                                                                         vote->active ? 0.f : 1.f);
         vote->hidden = vote->active;
     }
@@ -3025,7 +3057,7 @@ static void lobby_vote_hud(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t
         vote->seconds = seconds;
     }
     Rect bounds;
-    ((Rect *(THISCALL *)(void *, Rect *))(0xcdf810u + delta))(vote->control, &bounds);
+    ((Rect *(THISCALL *)(void *, Rect *))(0xd4bd20u + delta))(vote->control, &bounds);
     for (unsigned i = 0; i < 3; i++) {
         VotePad *pad = &vote->pads[i];
         if (!pad->control) continue;
@@ -3053,12 +3085,12 @@ static void lobby_vote_hud(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t
         if (visible) {
             typedef void (THISCALL *SetPoint)(void *, const Point *);
             screen = (Point){screen.x * bounds.width, screen.y * bounds.height};
-            ((SetPoint)(0xcff4a0u + delta))(pad->control, &screen);
+            ((SetPoint)(0xd61370u + delta))(pad->control, &screen);
             float scale = 48.f / depth;
             if (scale > 1.18f) scale = 1.18f;
             if (scale < .46f) scale = .46f;
             Point size = {scale, scale};
-            ((SetPoint)(0xcff760u + delta))(pad->control, &size);
+            ((SetPoint)(0xd616f0u + delta))(pad->control, &size);
         }
         if (visible != pad->visible) {
             boss_visible(pad->control, visible, delta);
@@ -3076,7 +3108,7 @@ static void supplier_pulses(uint32_t delta, Sandbox *s, uint32_t camera, uint32_
     typedef void (THISCALL *SetPoint)(void *, const Point *);
     typedef void (THISCALL *SetFloat)(void *, float);
     Rect bounds;
-    ((GetRect)(0xcdf810u + delta))(s->battle_controls_root, &bounds);
+    ((GetRect)(0xd4bd20u + delta))(s->battle_controls_root, &bounds);
     for (unsigned i = 0; i < SUPPLY_PULSES; ++i) {
         SupplyPulse *pulse = &s->supply_pulses[i];
         if (!pulse->control) continue;
@@ -3084,7 +3116,7 @@ static void supplier_pulses(uint32_t delta, Sandbox *s, uint32_t camera, uint32_
         if (!pulse->started || age >= 1100) {
             pulse->started = 0;
             if (*(uint8_t *)((uintptr_t)pulse->control + 0x4c) & 2u)
-                ((void (THISCALL *)(void *, uint32_t))(0xd05020u + delta))(pulse->control, 0);
+                ((void (THISCALL *)(void *, uint32_t))(0xd66ee0u + delta))(pulse->control, 0);
             continue;
         }
         s->supply_pulse_activity = 1;
@@ -3094,15 +3126,15 @@ static void supplier_pulses(uint32_t delta, Sandbox *s, uint32_t camera, uint32_
         float depth = temporal_project(delta, camera, origin, &point, 180.f);
         if (depth) {
             point = (Point){point.x * bounds.width, point.y * bounds.height};
-            ((SetPoint)(0xcff4a0u + delta))(pulse->control, &point);
+            ((SetPoint)(0xd61370u + delta))(pulse->control, &point);
             if (pulse->opacity) {
                 static const float fade = 1.f / 420.f;
                 float strength = age < 140 ? (float)age / 140.f :
                                  age < 680 ? 1.f : (1100u - age) * fade;
-                ((SetFloat)(0x102ab30u + delta))(pulse->opacity, strength);
+                ((SetFloat)(0x1034c10u + delta))(pulse->opacity, strength);
             }
         }
-        ((void (THISCALL *)(void *, uint32_t))(0xd05020u + delta))(pulse->control, !!depth);
+        ((void (THISCALL *)(void *, uint32_t))(0xd66ee0u + delta))(pulse->control, !!depth);
     }
 }
 
@@ -3116,7 +3148,7 @@ static void supplier_team_hud(uint32_t delta, Sandbox *s, uint32_t camera, unsig
         ? s->supplier_count : 0;
     typedef void *(THISCALL *VehicleUI)(uint32_t, uint32_t);
     Rect bounds;
-    ((GetRect)(0xcdf810u + delta))(s->battle_controls_root, &bounds);
+    ((GetRect)(0xd4bd20u + delta))(s->battle_controls_root, &bounds);
     unsigned limit = count > s->supplier_drawn ? count : s->supplier_drawn;
     for (unsigned i = 0; i < limit; ++i) {
         void *control = s->supplier_controls[i];
@@ -3124,7 +3156,7 @@ static void supplier_team_hud(uint32_t delta, Sandbox *s, uint32_t camera, unsig
         Point point;
         /* VehicleUIObject owns the scene entity used by the stock overhead marker. */
         void *vehicle = i < count
-            ? ((VehicleUI)(0x1ba8450u + delta))(s->battle_layer, s->supplier_entities[i]) : 0;
+            ? ((VehicleUI)(0x1c986b0u + delta))(s->battle_layer, s->supplier_entities[i]) : 0;
         uint32_t entity = vehicle ? FIELD(vehicle, 0x90) : 0;
         uint32_t transform = entity ? FIELD(entity, 0x3c) : 0;
         float depth = 0;
@@ -3141,9 +3173,9 @@ static void supplier_team_hud(uint32_t delta, Sandbox *s, uint32_t camera, unsig
             /* The native tier rises farther above the anchor as the tank approaches. */
             float lift = 82.f + 800.f / (depth + 8.f);
             point = (Point){point.x*bounds.width, point.y*bounds.height-lift};
-            ((SetPoint)(0xcff4a0u + delta))(control, &point);
+            ((SetPoint)(0xd61370u + delta))(control, &point);
         }
-        ((Visible)(0xd05020u + delta))(control, !!depth);
+        ((Visible)(0xd66ee0u + delta))(control, !!depth);
     }
     s->supplier_drawn = count;
 }
@@ -3153,7 +3185,7 @@ __attribute__((section(".late_sandbox"), noinline))
 static void temporal_clock(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t now) {
     if (!s->peer_clock || !s->peer_started) return;
     typedef void (THISCALL *Visible)(void *, uint32_t);
-    Visible visible = (Visible)(0xd05020u + delta);
+    Visible visible = (Visible)(0xd66ee0u + delta);
     if (s->peer_merge && now-s->peer_merge >= 420u) {
         visible(s->peer_clock, 0);
         s->peer_started = 0;
@@ -3167,7 +3199,7 @@ static void temporal_clock(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t
     }
     typedef Rect *(THISCALL *GetRect)(void *, Rect *);
     Rect bounds;
-    ((GetRect)(0xcdf810u + delta))(s->peer_root, &bounds);
+    ((GetRect)(0xd4bd20u + delta))(s->peer_root, &bounds);
     point.x *= bounds.width;
     point.y *= bounds.height;
     uint32_t elapsed = now-s->peer_started;
@@ -3187,12 +3219,12 @@ static void temporal_clock(uint32_t delta, Sandbox *s, uint32_t camera, uint32_t
     Point scaling = {scale*(.91f+.09f*reveal), scale*shrink*(.48f+.52f*reveal)};
     typedef void (THISCALL *SetPoint)(void *, const Point *);
     typedef void (THISCALL *SetFloat)(void *, float);
-    ((SetPoint)(0xcff4a0u + delta))(s->peer_clock, &point);
-    ((SetPoint)(0xcff760u + delta))(s->peer_clock, &scaling);
-    if (s->peer_opacity) ((SetFloat)(0x102ab30u + delta))(s->peer_opacity, opacity);
+    ((SetPoint)(0xd61370u + delta))(s->peer_clock, &point);
+    ((SetPoint)(0xd616f0u + delta))(s->peer_clock, &scaling);
+    if (s->peer_opacity) ((SetFloat)(0x1034c10u + delta))(s->peer_opacity, opacity);
     /* The branch can wait for a safe hull placement after the timer ends. */
     float travel = elapsed < s->peer_duration ? (float)elapsed/s->peer_duration : 1.f;
-    SetFloat angle = (SetFloat)(0xcfd470u + delta);
+    SetFloat angle = (SetFloat)(0xd5f2e0u + delta);
     if (s->peer_hand) angle(s->peer_hand, .890118f+6.2831853f*travel);
     if (s->peer_hour) angle(s->peer_hour, -1.012291f+.5235988f*travel);
     visible(s->peer_clock, 1);
@@ -3220,7 +3252,7 @@ uint8_t THISCALL sandbox_marker_visible(void *marker) {
 void THISCALL sandbox_project_markers(void *system, float elapsed) {
     typedef void (THISCALL *Update)(void *, float);
     uint32_t delta = sandbox_delta();
-    Update update = (Update)(0x82c280u + delta);
+    Update update = (Update)(0x8231e0u + delta);
     Sandbox *s = state(delta, 0);
     uint32_t scene = FIELD(system, 0x28);
     uint32_t camera = 0;
@@ -3248,7 +3280,7 @@ void THISCALL sandbox_keep_replay_markers(void *controller, uint32_t hud_visible
     typedef void (THISCALL *SetHud)(void *, uint32_t, uint32_t);
     typedef void (THISCALL *SetVisible)(void *, uint32_t);
     if (!replay) {
-        ((SetHud)(0x1751400u + delta))(controller, hud_visible, replay);
+        ((SetHud)(0x1678e80u + delta))(controller, hud_visible, replay);
         return;
     }
     Sandbox *s = state(delta, 0);
@@ -3265,13 +3297,13 @@ void THISCALL sandbox_keep_replay_markers(void *controller, uint32_t hud_visible
         }
         mode = s->replay_hud_mode;
     }
-    ((SetHud)(0x1751400u + delta))(controller, mode == 0u ? 1u : 0u, replay);
+    ((SetHud)(0x1678e80u + delta))(controller, mode == 0u ? 1u : 0u, replay);
     if (mode == 0u) return;
     uint32_t context = FIELD(controller, 0x150);
     uint32_t layers = FIELD(context, 0x38);
     void *markers = (void *)FIELD(layers, 0x5c);
-    if (markers && FIELD(markers, 0) == 0x382ee60u + delta)
-        ((SetVisible)(0xd05020u + delta))(markers, mode == 1u ? 1u : 0u);
+    if (markers && FIELD(markers, 0) == 0x38bfd78u + delta)
+        ((SetVisible)(0xd66ee0u + delta))(markers, mode == 1u ? 1u : 0u);
 }
 
 static void sample_camera_blur(Sandbox *s, uint32_t camera, uint32_t now) {
@@ -3323,7 +3355,7 @@ void *sandbox_blur_material(int alpha, int upscale, int grading) {
     typedef void (THISCALL *Intern)(uint32_t *, const char *);
     typedef void (THISCALL *Property)(void *, const uint32_t *, const float *, int, int, int);
     uint32_t delta = sandbox_delta();
-    void *material = ((Select)(0xa84af0u + delta))(alpha, upscale, grading);
+    void *material = ((Select)(0xa89f90u + delta))(alpha, upscale, grading);
     Sandbox *s = state(delta, 0);
     if (material && s && s->thread == thread_id()) {
         float offset[4] = {0};
@@ -3344,8 +3376,8 @@ void *sandbox_blur_material(int alpha, int upscale, int grading) {
             offset[3] = .72f*p*p;
         }
         uint32_t property;
-        ((Intern)(0x931830u + delta))(&property, "solbreakerCameraBlur");
-        ((Property)(0xca2e30u + delta))(material, &property, offset, 3, 1, 0);
+        ((Intern)(0x9343e0u + delta))(&property, "solbreakerCameraBlur");
+        ((Property)(0xd091a0u + delta))(material, &property, offset, 3, 1, 0);
         s->blur_scene = 0;
     }
     return material;
@@ -3359,7 +3391,7 @@ static void apply_temporal_glitch(void *material, const Rect *uv, uint32_t delta
     float radius = s->temporal_glitch[2];
     if (radius && !s->temporal_glitch_property) {
         typedef void (THISCALL *Intern)(uint32_t *, const char *);
-        ((Intern)(0x931830u + delta))(&s->temporal_glitch_property, "solbreakerTemporalGlitch");
+        ((Intern)(0x9343e0u + delta))(&s->temporal_glitch_property, "solbreakerTemporalGlitch");
     }
     if (s->temporal_glitch_property) {
         float effect[4] = {
@@ -3368,7 +3400,7 @@ static void apply_temporal_glitch(void *material, const Rect *uv, uint32_t delta
             radius*uv->width, s->temporal_glitch[3],
         };
         typedef void (THISCALL *Property)(void *, const uint32_t *, const float *, int, int, int);
-        ((Property)(0xca2e30u + delta))(material, &s->temporal_glitch_property, effect, 3, 1, 0);
+        ((Property)(0xd091a0u + delta))(material, &s->temporal_glitch_property, effect, 3, 1, 0);
         s->temporal_glitch[2] = 0;
     }
 }
@@ -3380,7 +3412,7 @@ void THISCALL sandbox_scene_blit(void *draw, void *texture, void *material, cons
                                const Rect *destination, const Rect *uv) {
     uint32_t delta = sandbox_delta();
     apply_temporal_glitch(material, uv, delta);
-    ((SceneBlit)(0xa6bc30u + delta))(draw, texture, material, color, destination, uv);
+    ((SceneBlit)(0xa71d10u + delta))(draw, texture, material, color, destination, uv);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -3388,13 +3420,13 @@ void THISCALL sandbox_scene_graded_blit(void *draw, void *texture, void *materia
                                       const Rect *destination, const Rect *uv) {
     uint32_t delta = sandbox_delta();
     apply_temporal_glitch(material, uv, delta);
-    ((SceneBlit)(0xa6a150u + delta))(draw, texture, material, color, destination, uv);
+    ((SceneBlit)(0xa70230u + delta))(draw, texture, material, color, destination, uv);
 }
 
 void THISCALL sandbox_draw(void *scene) {
     typedef void (THISCALL *Draw)(void *);
     uint32_t delta = sandbox_delta();
-    Draw draw = (Draw)(0x00d54070u + delta);
+    Draw draw = (Draw)(0x00c81940u + delta);
     Sandbox *s = state(delta, 0);
     if (s && (s->temporal_end || s->temporal_gain) && s->thread == thread_id()) {
         uint32_t now = clock_ms(delta);
@@ -3418,7 +3450,7 @@ void THISCALL sandbox_draw(void *scene) {
              * as 05 (1.0s surge) starts and builds to its 0.8-1.0s climax. */
             if (s->salvo_playing) {
                 typedef void (*StopPlaying)(uint32_t, int32_t, uint32_t);
-                ((StopPlaying)(0x2628670u + delta))(s->salvo_playing, 1000, 4);
+                ((StopPlaying)(0x26641e0u + delta))(s->salvo_playing, 1000, 4);
                 s->salvo_playing = 0;
             }
             s->salvo_fx_playing = salvo_sound_cue(delta, 0x852434c6u); /* salvo_charge_fx (05) */
@@ -3529,9 +3561,9 @@ void THISCALL sandbox_draw(void *scene) {
                     tgt.z + lz * (46.f * air_t),
                 };
             }
-            if (FIELD(camera, 0) == 0x0382da70u + delta) {
+            if (FIELD(camera, 0) == 0x038bfb8cu + delta) {
                 typedef void (THISCALL *SetFov)(void *, float);
-                ((SetFov)(0x015eaf10u + delta))((void *)camera, desired_fov);
+                ((SetFov)(0x013546f0u + delta))((void *)camera, desired_fov);
             }
             CameraPose cpose = {{cam.x, cam.z, cam.y}, {look.x, look.z, look.y}};
             previous = swap_pose(camera, cpose);
@@ -3579,17 +3611,17 @@ void THISCALL sandbox_boss_menu_open(void *menu, uint32_t action) {
     if (s && s->thread == thread_id()) quick_targets_close(delta, s, 0);
     void *context = (void *)FIELD(menu, 0x164);
     void *logic = context ? ((Get)FIELD(FIELD(context, 0), 0xa0))(context) : 0;
-    void *avatar = logic && FIELD(logic, 0) == 0x03801fc4u + delta
+    void *avatar = logic && FIELD(logic, 0) == 0x03870b5cu + delta
                    ? ((Get)FIELD(FIELD(logic, 0), 4))(logic) : 0;
     /* Restore the stock Leave button for local modes, including Training
      * (Proving Ground and the voting lobby) and virtual (Sense FFA). */
     if (avatar) {
         uint8_t mode = *(const uint8_t *)((uintptr_t)avatar + 0xd9);
         if (mode == 1 || mode == 2 || mode == 8 || mode == 21 || mode == 23 || mode == 27 || mode == 42)
-            ((ShowExit)(0x01df6db0u + delta))(menu);
+            ((ShowExit)(0x01656770u + delta))(menu);
     }
     boss_respawn_menu(menu, delta);
-    ((Open)(0x0194c490u + delta))(menu, action);
+    ((Open)(0x019efbc0u + delta))(menu, action);
 }
 
 #ifdef SOLBREAKER_DLL
@@ -3608,7 +3640,7 @@ __asm__(
     "call _sandbox_mouse\n"
     "add esp, 12\n"
     "pop ecx\n"
-    SB_JMP_INTEL(0xaba090)
+    SB_JMP_INTEL(0xabeb00)
     ".att_syntax prefix\n");
 #else
 __asm__(
@@ -3629,7 +3661,7 @@ __asm__(
     "call sandbox_mouse\n"
     "add esp, 12\n"
     "pop ecx\n"
-    "jmp 0xaba090\n"
+    "jmp 0xabeb00\n"
     ".att_syntax prefix\n");
 #endif
 
@@ -3645,18 +3677,8 @@ static const char *room_text(const NativeString *value) {
 }
 
 static void room_parameter(void *view, const char *name, int value) {
-#ifdef SOLBREAKER_DLL
     extern void bs_set_int(void *view, const char *name, int32_t value);
     bs_set_int(view, name, (int32_t)value);
-#else
-    /* The battle settings adapter takes ECX=view, EDX=name, EAX=value,
-     * and EBX=the relocated image base. */
-    uint32_t base = 0x400000u + sandbox_delta();
-    __asm__ volatile ("push %%ebx; mov %[base], %%ebx; call *%[entry]; pop %%ebx"
-        : "+c"(view), "+d"(name), "+a"(value)
-        : [base]"r"(base), [entry]"S"(base + 0x471df29u)
-        : "memory", "cc");
-#endif
 }
 
 typedef struct { int mode, lives, minutes, bots1, bots2, ammo, large_teams, difficulty; } RoomOptions;
@@ -3739,9 +3761,9 @@ void THISCALL room_load_description(void *view, const NativeString *value) {
     int has_lineup = setup_read_room_tag(encoded, &lineup) != encoded;
     setup_load_room(delta, view, &lineup, has_lineup ? -1 : options.bots1, options.bots2);
     NativeString clean;
-    ((String)(0x69a7d0u + delta))(&clean, text);
-    ((Set)(0x1e98000u + delta))(view, &clean);
-    ((Destroy)(0x69a720u + delta))(&clean);
+    ((String)(0x69cd90u + delta))(&clean, text);
+    ((Set)(0x1e6e240u + delta))(view, &clean);
+    ((Destroy)(0x69cce0u + delta))(&clean);
 }
 
 void THISCALL room_header_description(void *view, const NativeString *value) {
@@ -3766,9 +3788,9 @@ void THISCALL room_header_description(void *view, const NativeString *value) {
     room_parameter(view, "roomHeaderBots1", options.bots1);
     room_parameter(view, "roomHeaderBots2", options.bots2);
     NativeString clean;
-    ((String)(0x69a7d0u + delta))(&clean, text);
-    ((Set)(0x1e98010u + delta))(view, &clean);
-    ((Destroy)(0x69a720u + delta))(&clean);
+    ((String)(0x69cd90u + delta))(&clean, text);
+    ((Set)(0x1e6e250u + delta))(view, &clean);
+    ((Destroy)(0x69cce0u + delta))(&clean);
 }
 
 NativeString *THISCALL room_get_description(void *view, NativeString *result) {
@@ -3778,11 +3800,11 @@ NativeString *THISCALL room_get_description(void *view, NativeString *result) {
     typedef void (THISCALL *Destroy)(NativeString *);
     typedef void (THISCALL *Assign)(NativeString *, const char *, uint32_t);
     uint32_t delta = sandbox_delta();
-    ((Get)(0x1e8a240u + delta))(view, result);
+    ((Get)(0x1e60590u + delta))(view, result);
     NativeString path;
-    ((String)(0x69a7d0u + delta))(&path, "Settings/**/LocalRoomOptions");
-    void *field = ((Find)(0xcde480u + delta))((void *)FIELD(view, 4), &path);
-    ((Destroy)(0x69a720u + delta))(&path);
+    ((String)(0x69cd90u + delta))(&path, "Settings/**/LocalRoomOptions");
+    void *field = ((Find)(SB_SYM_UI_FIND_CONTROL + delta))((void *)FIELD(view, 4), &path);
+    ((Destroy)(0x69cce0u + delta))(&path);
     if (result->size > 4096) return result;
     const char *description = room_text(result);
     if (room_prefix(description, "SolbreakerBots/")) {
@@ -3791,7 +3813,7 @@ NativeString *THISCALL room_get_description(void *view, NativeString *result) {
     }
     if (!field) return result;
     NativeString options;
-    ((Get)(0xb7b0f0u + delta))(field, &options);
+    ((Get)(0xbddb90u + delta))(field, &options);
     const char *tags = room_text(&options);
     /* The same stock view also submits the solo bot recipe. */
     if (options.size > 0 && options.size < 128) {
@@ -3801,9 +3823,9 @@ NativeString *THISCALL room_get_description(void *view, NativeString *result) {
         for (uint32_t i = 0; i < sizeof(marker)-1; ++i) combined[length++] = marker[i];
         for (uint32_t i = 0; i < options.size; ++i) combined[length++] = tags[i];
         for (uint32_t i = 0; i < result->size; ++i) combined[length++] = description[i];
-        ((Assign)(0x6a4ef0u + delta))(result, combined, length);
+        ((Assign)(0x6a63e0u + delta))(result, combined, length);
     }
-    ((Destroy)(0x69a720u + delta))(&options);
+    ((Destroy)(0x69cce0u + delta))(&options);
     return result;
 }
 
@@ -3816,7 +3838,7 @@ static void update_blur_label(void *label, uint32_t percent, uint32_t delta) {
     if (percent >= 10) text.text[text.size++] = '0' + (percent / 10) % 10;
     text.text[text.size++] = '0' + percent % 10;
     text.text[text.size++] = '%';
-    ((Set)(0xb8e900u + delta))(label, &text);
+    ((Set)(SB_SYM_UI_SET_TEXT + delta))(label, &text);
 }
 
 static void *find_control(void *root, const char *name, uint32_t delta) {
@@ -3824,9 +3846,9 @@ static void *find_control(void *root, const char *name, uint32_t delta) {
     typedef void (THISCALL *String)(NativeString *, const char *);
     typedef void (THISCALL *Destroy)(NativeString *);
     NativeString path;
-    ((String)(0x69a7d0u + delta))(&path, name);
-    void *control = ((Find)(0xcde480u + delta))(root, &path);
-    ((Destroy)(0x69a720u + delta))(&path);
+    ((String)(0x69cd90u + delta))(&path, name);
+    void *control = ((Find)(SB_SYM_UI_FIND_CONTROL + delta))(root, &path);
+    ((Destroy)(0x69cce0u + delta))(&path);
     return control;
 }
 
@@ -3846,19 +3868,19 @@ BOSS_UI static unsigned picker_value(void *field, uint32_t delta) {
     typedef NativeString *(THISCALL *Get)(void *, NativeString *);
     typedef void (THISCALL *Destroy)(NativeString *);
     NativeString value;
-    ((Get)(0xb7b0f0u + delta))(field, &value);
+    ((Get)(0xbddb90u + delta))(field, &value);
     unsigned number = 0;
     const char *text = room_text(&value);
     if (value.size && value.size <= 5)
         for (unsigned i = 0; i < value.size && text[i] >= '0' && text[i] <= '9'; ++i)
             number = number * 10 + text[i] - '0';
-    ((Destroy)(0x69a720u + delta))(&value);
+    ((Destroy)(0x69cce0u + delta))(&value);
     return number;
 }
 
 BOSS_UI static void boss_visible(void *control, uint32_t visible, uint32_t delta) {
     typedef void (THISCALL *Visible)(void *, uint32_t);
-    if (control) ((Visible)(0xd05020u + delta))(control, visible);
+    if (control) ((Visible)(0xd66ee0u + delta))(control, visible);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -3896,7 +3918,7 @@ static void supplier_hud(uint32_t delta, Sandbox *s, unsigned level) {
         NativeString text = {{0}, 1, 15};
         text.text[0] = '0' + level;
         if (level && s->supply_badge_level)
-            ((SetText)(0xb8e900u + delta))(s->supply_badge_level, &text);
+            ((SetText)(SB_SYM_UI_SET_TEXT + delta))(s->supply_badge_level, &text);
         boss_visible(s->supply_badge, !!level, delta);
     }
     if (level && s->stock_boss_panel) boss_visible(s->stock_boss_panel, 0, delta);
@@ -3962,7 +3984,7 @@ BOSS_UI static void sense_objective(uint32_t delta, Sandbox *s) {
 __attribute__((section(".late_sandbox"), noinline))
 static void range_ability_hud(uint32_t delta, Sandbox *s, uint32_t now) {
     typedef void (THISCALL *SetText)(void *, const NativeString *);
-    SetText set_text = (SetText)(0xb8e900u + delta);
+    SetText set_text = (SetText)(SB_SYM_UI_SET_TEXT + delta);
     unsigned active = s->token && s->ability_token == s->token;
     if (s->sense_objective_end && (int32_t)(s->sense_objective_end - now) > 0 && s->battle_controls_root
             && (!s->sense_objective_tick || now - s->sense_objective_tick >= 200)) {
@@ -4087,22 +4109,22 @@ BOSS_UI static void target_text(uint32_t delta, void *label, const char *text, i
     typedef void (THISCALL *Destroy)(NativeString *);
     if (!label) return;
     NativeString key, translated;
-    ((String)(0x69a7d0u + delta))(&key, text);
-    void *localization = (void *)FIELD(0x471eea0u + delta, 0);
+    ((String)(0x69cd90u + delta))(&key, text);
+    void *localization = (void *)FIELD(0x47d4138u + delta, 0);
     if (localize && localization) {
-        ((Localize)(0x9bd130u + delta))(localization, &translated, &key);
-        ((Set)(0xb8e900u + delta))(label, &translated);
-        ((Destroy)(0x69a720u + delta))(&translated);
+        ((Localize)(0x9c5620u + delta))(localization, &translated, &key);
+        ((Set)(SB_SYM_UI_SET_TEXT + delta))(label, &translated);
+        ((Destroy)(0x69cce0u + delta))(&translated);
     } else {
-        ((Set)(0xb8e900u + delta))(label, &key);
+        ((Set)(SB_SYM_UI_SET_TEXT + delta))(label, &key);
     }
-    ((Destroy)(0x69a720u + delta))(&key);
+    ((Destroy)(0x69cce0u + delta))(&key);
 }
 
 BOSS_UI static int target_catalog(uint32_t delta, TargetPicker *p) {
     if (!p->catalog) {
         typedef void *(STDCALL *Allocate)(void *, uint32_t, uint32_t, uint32_t);
-        p->catalog = (*(Allocate *)(0x036ef224u + delta))(0, sizeof(*p->catalog), 0x3000, 4);
+        p->catalog = (*(Allocate *)(0x0376f278u + delta))(0, sizeof(*p->catalog), 0x3000, 4);
         if (!p->catalog) return 0;
     }
     if (p->catalog->magic != PICKER_MAGIC && p->catalog->magic != PICKER_MAGIC_V3 &&
@@ -4141,7 +4163,7 @@ static void bind_stats(uint32_t delta, Sandbox *s, void *menu) {
         p->stat_amount[i] = find_control(p->stats, paths[i][1], delta);
         if (!slider) continue;
         *(float *)((uintptr_t)slider + 0x15c) = (float)s->stats[i];
-        ((void (THISCALL *)(void *))(0xb85e10u + delta))(slider);
+        ((void (THISCALL *)(void *))(0xbf2550u + delta))(slider);
         if (p->stat_amount[i]) update_blur_label(p->stat_amount[i], s->stats[i], delta);
     }
 }
@@ -4237,7 +4259,7 @@ BOSS_UI static int target_query(uint32_t delta, TargetPicker *p) {
     typedef NativeString *(THISCALL *Get)(void *, NativeString *);
     typedef void (THISCALL *Destroy)(NativeString *);
     NativeString value;
-    ((Get)(0xb7b0f0u + delta))(p->search, &value);
+    ((Get)(0xbddb90u + delta))(p->search, &value);
     const uint8_t *input = (const uint8_t *)room_text(&value);
     char folded[sizeof(p->query)];
     unsigned length = value.size;
@@ -4265,7 +4287,7 @@ BOSS_UI static int target_query(uint32_t delta, TargetPicker *p) {
         if (p->query[i] != folded[i]) changed = 1;
         p->query[i] = folded[i];
     }
-    ((Destroy)(0x69a720u + delta))(&value);
+    ((Destroy)(0x69cce0u + delta))(&value);
     return changed;
 }
 
@@ -4382,7 +4404,7 @@ BOSS_UI static void target_render_modules(uint32_t delta, const TargetPicker *p)
 BOSS_UI static void quick_capture(uint32_t delta, void *window, unsigned mode) {
     /* Window::SetCursorCapture also updates DAVA's mouse event routing. */
     typedef void (THISCALL *SetCapture)(void *, unsigned);
-    ((SetCapture)(0xab9eb0u + delta))(window, mode);
+    ((SetCapture)(0xabe920u + delta))(window, mode);
 }
 
 BOSS_UI static void bind_quick_targets(uint32_t delta, Sandbox *s, void *root) {
@@ -4558,7 +4580,7 @@ BOSS_UI static int target_confirm(uint32_t delta, Sandbox *s, unsigned flags, un
     p->module_entry = 0;
     s->respawn_menu = s->respawn_value = s->swap_value = 0;
     typedef void (THISCALL *Close)(void *);
-    ((Close)(0x19449c0u + delta))(menu);
+    ((Close)(0x19e7580u + delta))(menu);
     return 1;
 }
 
@@ -4664,8 +4686,8 @@ BOSS_UI static void update_target_picker(uint32_t delta, Sandbox *s) {
 BOSS_UI static uint32_t team_row_map(uint32_t delta, void *control) {
     if (!control) return 0;
     uint32_t vtable = FIELD(control, 0)-delta;
-    if (vtable == 0x3848eb4u) return FIELD(control, 0x168);  /* UITeamPanel */
-    if (vtable == 0x384c5e0u) return FIELD(control, 0x148);  /* ShortTeamPanel */
+    if (vtable == 0x38cf870u) return FIELD(control, 0x168);  /* UITeamPanel */
+    if (vtable == 0x38d27b8u) return FIELD(control, 0x148);  /* ShortTeamPanel */
     return 0;
 }
 
@@ -4719,7 +4741,7 @@ BOSS_UI void THISCALL sandbox_training_roster_added(void *listener, void *info, 
     Sandbox *s = state(delta, 0);
     if (s && s->training_refresh_entity && FIELD(info, 0x18) == s->training_refresh_entity)
         retire_training_panel(listener, s->training_refresh_entity);
-    ((Original)(0x1d8e8f0u + delta))(listener, info, late);
+    ((Original)(0x1dcdc40u + delta))(listener, info, late);
 }
 
 BOSS_UI static void refresh_training_row(uint32_t delta, Sandbox *s, uint32_t entity) {
@@ -4750,7 +4772,7 @@ BOSS_UI static void refresh_training_row(uint32_t delta, Sandbox *s, uint32_t en
     // by ClientArena. The entity ID and its statistics remain stable.
     if (!removed) return;
     s->training_refresh_entity = entity;
-    ((NotifyAdded)(0x1d56d50u + delta))(arena, info, 0);
+    ((NotifyAdded)(0x16151b0u + delta))(arena, info, 0);
     s->training_refresh_entity = 0;
 }
 
@@ -4942,7 +4964,7 @@ BOSS_UI static void bind_battle_controls(uint32_t delta, Sandbox *s, void *root)
 BOSS_UI void *THISCALL boss_screen_root(void *package, void *result, const NativeString *name) {
     typedef void *(THISCALL *Get)(void *, void *, const NativeString *);
     uint32_t delta = sandbox_delta();
-    void *returned = ((Get)(0xcddf80u + delta))(package, result, name);
+    void *returned = ((Get)(0xbd9410u + delta))(package, result, name);
     Sandbox *s = state(delta, 1);
     void *root = (void *)FIELD(result, 0);
     if (s && root) bind_battle_controls(delta, s, root);
@@ -4954,7 +4976,7 @@ BOSS_UI void *THISCALL boss_screen_root(void *package, void *result, const Nativ
 BOSS_UI void *THISCALL boss_stock_panel(void *view, void *result, const NativeString *name) {
     typedef void *(THISCALL *Get)(void *, void *, const NativeString *);
     uint32_t delta = sandbox_delta();
-    void *returned = ((Get)(0x1c61300u + delta))(view, result, name);
+    void *returned = ((Get)(0x1d3c640u + delta))(view, result, name);
     Sandbox *s = state(delta, 1);
     void *root = (void *)FIELD(result, 0);
     if (s && root && room_prefix(room_text(name), stock_boss_path)) {
@@ -5003,7 +5025,7 @@ BOSS_UI static void boss_picker_update(uint32_t delta, Sandbox *s) {
     if (s->swap_value && picker_value(s->swap_value, delta) != s->swap_sent &&
             send_control_value(delta, s, CHANGE_TANK, (Vector){0, 0, 0}, 0)) {
         typedef void (THISCALL *Close)(void *);
-        ((Close)(0x19449c0u + delta))(s->respawn_menu);
+        ((Close)(0x19e7580u + delta))(s->respawn_menu);
         s->swap_value = s->respawn_value = s->respawn_menu = 0;
         return;
     }
@@ -5036,7 +5058,7 @@ BOSS_UI static void boss_picker_update(uint32_t delta, Sandbox *s) {
                 send_control_value(delta, s, BOSS_RESPAWN, (Vector){0, 0, 0}, 0)) {
             s->respawn_sent = value;
             typedef void (THISCALL *Close)(void *);
-            ((Close)(0x19449c0u + delta))(s->respawn_menu);
+            ((Close)(0x19e7580u + delta))(s->respawn_menu);
             s->swap_value = s->respawn_menu = s->respawn_value = 0;
         }
     }
@@ -5052,14 +5074,14 @@ static void update_fov_label(void *label, uint8_t fov, uint32_t delta) {
     text.text[text.size++] = '0' + fov % 10;
     text.text[text.size++] = (char)0xc2;
     text.text[text.size++] = (char)0xb0;
-    ((Set)(0xb8e900u + delta))(label, &text);
+    ((Set)(SB_SYM_UI_SET_TEXT + delta))(label, &text);
 }
 
 void *THISCALL sandbox_graphics_page(void *package, const NativeString *name) {
     typedef void *(THISCALL *Get)(void *, const NativeString *);
     typedef void (THISCALL *Refresh)(void *);
     uint32_t delta = sandbox_delta();
-    void *page = ((Get)(0xce3490u + delta))(package, name);
+    void *page = ((Get)(0xbdcb30u + delta))(package, name);
     if (!page) return page;
     void *slider = find_control(page,
         "ScrollView/scrollContainerControl/SolbreakerMotionBlur/Background/Editor/SolbreakerBlurSlider", delta);
@@ -5068,7 +5090,7 @@ void *THISCALL sandbox_graphics_page(void *package, const NativeString *name) {
     if (slider && label && s) {
         s->settings_thread = thread_id();
         *(float *)((uintptr_t)slider + 0x15c) = (float)s->blur_percent;
-        ((Refresh)(0xb85e10u + delta))(slider);
+        ((Refresh)(0xbf2550u + delta))(slider);
         update_blur_label(label, s->blur_percent, delta);
     }
     return page;
@@ -5079,7 +5101,7 @@ void *THISCALL sandbox_controls_page(void *package, const NativeString *name) {
     typedef void *(THISCALL *Get)(void *, const NativeString *);
     typedef void (THISCALL *Refresh)(void *);
     uint32_t delta = sandbox_delta();
-    void *page = ((Get)(0xce3490u + delta))(package, name);
+    void *page = ((Get)(0xbdcb30u + delta))(package, name);
     if (!page) return page;
     void *row = find_control(page, "ScrollView/scrollContainerControl/SolbreakerFieldOfView", delta);
     void *slider = row ? find_control(row, "Slider", delta) : 0;
@@ -5088,7 +5110,7 @@ void *THISCALL sandbox_controls_page(void *package, const NativeString *name) {
     if (slider && label && s) {
         s->settings_thread = thread_id();
         *(float *)((uintptr_t)slider + 0x15c) = (float)s->fov;
-        ((Refresh)(0xb85e10u + delta))(slider);
+        ((Refresh)(0xbf2550u + delta))(slider);
         update_fov_label(label, s->fov, delta);
     }
     return page;
@@ -5117,7 +5139,7 @@ static void save_mouse_sensitivity(uint32_t delta, void *slider);
 void THISCALL sandbox_blur_slider(void *slider, void *event) {
     typedef void (THISCALL *Input)(void *, void *);
     uint32_t delta = sandbox_delta();
-    ((Input)(0xb7dd20u + delta))(slider, event);
+    ((Input)(0xbe0b10u + delta))(slider, event);
     if (!event || (FIELD(event, 0x38) != 1 && FIELD(event, 0x38) != 2 &&
                    FIELD(event, 0x38) != 3)) return;
     if (FIELD(event, 0x38) == 3) save_mouse_sensitivity(delta, slider);
@@ -5160,7 +5182,7 @@ static void setup_save_description(uint32_t delta, void *view, NativeString *des
         output[length++] = hex[bytes[i] & 15];
     }
     typedef void (THISCALL *Assign)(NativeString *, const char *, uint32_t);
-    ((Assign)(0x6a4ef0u + delta))(description, output, length);
+    ((Assign)(0x6a63e0u + delta))(description, output, length);
 
 }
 
@@ -5391,7 +5413,7 @@ static void setup_preset_labels(uint32_t delta, void *form, SetupEditor *editor)
         boss_visible(slider, show, delta);
         if (show && slider) {
             *(float *)((uintptr_t)slider + 0x15c) = (float)value;
-            ((void (THISCALL *)(void *))(0xb85e10u + delta))(slider);
+            ((void (THISCALL *)(void *))(0xbf2550u + delta))(slider);
         }
         void *label = setup_stat_control(delta, body, i, "Value");
         boss_visible(setup_stat_control(delta, body, i, "Label"), show, delta);
@@ -5629,34 +5651,6 @@ SB_ASM_USED static void setup_receive(void *view, uint32_t index, uint32_t word)
     }
 }
 
-/* Original frame at the pinned bot-settings response trampoline.
- * Under SOLBREAKER_DLL, battle_settings_bridge.c hooks 0x1E92B0D directly and calls setup_receive(). */
-#ifndef SOLBREAKER_DLL
-__asm__(
-    ".section .late_sandbox,\"ax\"\n"
-    ".globl sandbox_setup_reply\n"
-    "sandbox_setup_reply:\n"
-    "cmpl $130, 12(%ebp)\n"
-    "jb 1f\n"
-    "cmpl $199, 12(%ebp)\n"
-    "ja 1f\n"
-    "pushal\n"
-    "movl 12(%ebp), %eax\n"
-    "subl $130, %eax\n"
-    "pushl 8(%ebp)\n"
-    "pushl %eax\n"
-    "pushl 0x178(%esi)\n"
-    "call setup_receive\n"
-    "addl $12, %esp\n"
-    "popal\n"
-    "jmp 0x1e92bcc\n"
-    "1: cmpl $127, 12(%ebp)\n"
-    "je 0x4b1de82\n"
-    "jmp 0x4b1de6a\n"
-    ".text\n");
-#endif
-
-
 /* Keep the stock PC controls local even if the account options are rebuilt. */
 #define CONTROL_TOGGLES 4
 #define CONTROL_SLIDERS 2
@@ -5729,7 +5723,7 @@ void THISCALL sandbox_zoom_changed(void *toggle, unsigned event, void *input) {
         settings.toggles = (settings.toggles & ~bit) | (value ? 0 : bit);
         write_setting(delta, controls_path, controls_temp, &settings, sizeof(settings));
     }
-    ((SendEvent)(0xb84750u + delta))(toggle, event, input);
+    ((SendEvent)(0xbeae50u + delta))(toggle, event, input);
 }
 
 __attribute__((section(".late_sandbox"), used, noinline))
@@ -5744,15 +5738,15 @@ SB_ASM_USED static int zoom_migrate(void *options) {
     for (unsigned i = 0; i < CONTROL_TOGGLES+CONTROL_SLIDERS; i++) {
         if (!(settings.valid & (1u << i))) continue;
         NativeString key;
-        ((String)(0x69a7d0u + delta))(&key, control_names[i]);
+        ((String)(0x69cd90u + delta))(&key, control_names[i]);
         if (i < CONTROL_TOGGLES) {
-            ((SetBool)(0x123cbb0u + delta))(options, &key, (settings.toggles >> i) & 1);
+            ((SetBool)(0x123e310u + delta))(options, &key, (settings.toggles >> i) & 1);
         } else {
             float value = settings.sensitivity[i-CONTROL_TOGGLES];
             if (value >= .05f && value <= 1.5f)
-                ((SetFloat)(0x123d780u + delta))(options, &key, value);
+                ((SetFloat)(0x123edd0u + delta))(options, &key, value);
         }
-        ((Destroy)(0x69a720u + delta))(&key);
+        ((Destroy)(0x69cce0u + delta))(&key);
     }
     return settings.valid & 1;
 }
@@ -5767,9 +5761,9 @@ SB_ASM_USED static void restore_session_controls(void) {
         restore_keyboard(delta, layout);
         seed_bindings(delta, layout, 1);
     }
-    uint32_t game = FIELD(0x046d797cu + delta, 0);
+    uint32_t game = FIELD(0x0478a10cu + delta, 0);
     uint32_t desktop = game ? FIELD(game, 0x48) : 0;
-    if (desktop && FIELD(desktop, 0) == 0x379b5fcu + delta)
+    if (desktop && FIELD(desktop, 0) == 0x38b8fa8u + delta)
         zoom_migrate((void *)desktop);
 }
 
@@ -5782,7 +5776,7 @@ __asm__(
     "call _restore_session_controls\n"
     "popal\n"
     "movb $0x2e, -0x4(%ebp)\n"
-    SB_JMP_ATT(0x177c8ab)
+    SB_JMP_ATT(0x16a5e6b)
 );
 
 __asm__(
@@ -5799,7 +5793,7 @@ __asm__(
     "1: popal\n"
     "cmpb $0, -0x5d(%ebp)\n"
     "movl $0, -0x18(%ebp)\n"
-    SB_JMP_ATT(0x1237313)
+    SB_JMP_ATT(0x1c5f672)
 );
 
 static const float g_minimap_1024[2] __attribute__((used)) = {1024.0f, 1024.0f};
@@ -5810,23 +5804,23 @@ __asm__(
     "pushfl\n"
     "pushal\n"
     "movl _g_sb_game_delta, %eax\n"
-    "leal 0x174eab5(%eax), %ecx\n"
+    "leal 0x1676b1f(%eax), %ecx\n"
     "cmpl %ecx, 4(%ebp)\n"
     "jne 2f\n"
     "movl (%ebp), %edx\n"
-    "movl -0x50(%edx), %edx\n"
+    "movl -0x64(%edx), %edx\n"
     "testl %edx, %edx\n"
     "jz 2f\n"
     "movl 0x120(%edx), %edx\n"
     "testl %edx, %edx\n"
     "jz 2f\n"
-    "leal 0x37f86d0(%eax), %ecx\n"
+    "leal 0x3869cb4(%eax), %ecx\n"
     "cmpl %ecx, (%edx)\n"
     "jne 2f\n"
     "movl 0x2c(%edx), %edx\n"
     "testl %edx, %edx\n"
     "jz 2f\n"
-    "leal 0x3844a04(%eax), %ecx\n"
+    "leal 0x385fa3c(%eax), %ecx\n"
     "cmpl %ecx, (%edx)\n"
     "jne 2f\n"
     "cmpw $107, 0x14c(%edx)\n"
@@ -5834,7 +5828,7 @@ __asm__(
     "movl $_g_minimap_1024, 52(%esp)\n"
     "2: popal\n"
     "popfl\n"
-    SB_JMP_ATT(0x1da4350)
+    SB_JMP_ATT(0x1de2110)
 );
 #else
 __asm__(
@@ -5845,7 +5839,7 @@ __asm__(
     "call restore_session_controls\n"
     "popal\n"
     "movb $0x2e, -0x4(%ebp)\n"
-    "jmp 0x177c8ab\n"
+    "jmp 0x16a5e6b\n"
     ".text\n"
 );
 
@@ -5863,7 +5857,7 @@ __asm__(
     "1: popal\n"
     "cmpb $0, -0x5d(%ebp)\n"
     "movl $0, -0x18(%ebp)\n"
-    "jmp 0x1237313\n"
+    "jmp 0x1c5f672\n"
     ".text\n"
 );
 
@@ -5877,23 +5871,23 @@ __asm__(
     "pushfl\n"
     "pushal\n"
     "call sandbox_delta\n"
-    "leal 0x174eab5(%eax), %ecx\n"
+    "leal 0x1676b1f(%eax), %ecx\n"
     "cmpl %ecx, 4(%ebp)\n"
     "jne 2f\n"
     "movl (%ebp), %edx\n"
-    "movl -0x50(%edx), %edx\n"
+    "movl -0x64(%edx), %edx\n"
     "testl %edx, %edx\n"
     "jz 2f\n"
     "movl 0x120(%edx), %edx\n"
     "testl %edx, %edx\n"
     "jz 2f\n"
-    "leal 0x37f86d0(%eax), %ecx\n"
+    "leal 0x3869cb4(%eax), %ecx\n"
     "cmpl %ecx, (%edx)\n"
     "jne 2f\n"
     "movl 0x2c(%edx), %edx\n"
     "testl %edx, %edx\n"
     "jz 2f\n"
-    "leal 0x3844a04(%eax), %ecx\n"
+    "leal 0x385fa3c(%eax), %ecx\n"
     "cmpl %ecx, (%edx)\n"
     "jne 2f\n"
     "cmpw $107, 0x14c(%edx)\n"
@@ -5904,7 +5898,7 @@ __asm__(
     "movl %edx, 52(%esp)\n"
     "2: popal\n"
     "popfl\n"
-    "jmp 0x1da4350\n"
+    "jmp 0x1de2110\n"
     ".balign 4\n"
     "3: .float 1024.0, 1024.0\n"
     ".text\n"
@@ -5919,10 +5913,10 @@ void THISCALL sandbox_prepare_tracer_effects(void *system) {
     typedef void (THISCALL *Prepare)(void *);
     typedef void (THISCALL *PrepareOne)(void *, unsigned);
     uint32_t delta = sandbox_delta();
-    ((Prepare)(0x1322150u + delta))(system);
-    ((PrepareOne)(0x1321d80u + delta))(system, 3);
-    ((PrepareOne)(0x1321d80u + delta))(system, 4);
-    ((PrepareOne)(0x1321d80u + delta))(system, 5);
+    ((Prepare)(0x1322240u + delta))(system);
+    ((PrepareOne)(0x1321e70u + delta))(system, 3);
+    ((PrepareOne)(0x1321e70u + delta))(system, 4);
+    ((PrepareOne)(0x1321e70u + delta))(system, 5);
 }
 
 #ifdef SOLBREAKER_DLL
@@ -5933,9 +5927,9 @@ __asm__(
     "movl 0xc(%edi), %ecx\n"
     "testl %ecx, %ecx\n"
     "jnz 1f\n"
-    SB_JMP_ATT(0x1324041)
+    SB_JMP_ATT(0x1324140)
     "1: pushl $0\n"
-    SB_JMP_ATT(0x1324029)
+    SB_JMP_ATT(0x1324128)
 );
 #else
 __asm__(
@@ -5945,9 +5939,9 @@ __asm__(
     /* A missing visual prototype must not abort a native impact. */
     "movl 0xc(%edi), %ecx\n"
     "testl %ecx, %ecx\n"
-    "jz 0x1324041\n"
+    "jz 0x1324140\n"
     "pushl $0\n"
-    "jmp 0x1324029\n"
+    "jmp 0x1324128\n"
     ".popsection\n"
 );
 #endif
@@ -5968,17 +5962,17 @@ static void set_boss_aura(void *logic, unsigned index, int active) {
     void *manager = (void *)FIELD(vehicle, 0x1b8);
     if (!manager)
         return;
-    void **entries = ((EffectList)(0x6fc550u + delta))(manager, &category);
+    void **entries = ((EffectList)(0x6fd6a0u + delta))(manager, &category);
     const uint32_t *begin = entries[0], *end = entries[1];
     if (!begin || end - begin < (int)(3 * (index + 1)))
         return;
     void *node = (void *)begin[3 * index];
-    ((EffectAction)(0x6ed0c0u + delta))(node, 1);
+    ((EffectAction)(0x6edba0u + delta))(node, 1);
     if (!active)
         return;
-    void *component = ((Component)(0xd55cb0u + delta))(node, FIELD(delta, 0x4671f6c), 0);
-    if (component && ((IsReady)(0xe16d10u + delta))(component))
-        ((EffectAction)(0x6ecf30u + delta))(node, 0);
+    void *component = ((Component)(0xdb22e0u + delta))(node, FIELD(delta, 0x4726ac0), 0);
+    if (component && ((IsReady)(0xe20160u + delta))(component))
+        ((EffectAction)(0x6eda20u + delta))(node, 0);
 }
 
 __attribute__((section(".late_sandbox"), noinline))
@@ -6003,10 +5997,10 @@ void THISCALL sandbox_stop_supply_aura(void *logic) {
 
 
 static inline uint32_t sense_sound_name(uint32_t delta, void *sound) {
-    const uint32_t wwise_vtable = 0x39925d4u + delta;
+    const uint32_t wwise_vtable = 0x3a2a5f4u + delta;
     if (!sound)
         return 0;
-    if (FIELD(sound, 0) == 0x3992774u + delta) {
+    if (FIELD(sound, 0) == 0x3a2a794u + delta) {
         /* Hybrid events retain separate Wwise and FMOD children. */
         void *child = (void *)FIELD(sound, 0x24);
         sound = child && FIELD(child, 0) == wwise_vtable ? child : (void *)FIELD(sound, 0x28);
@@ -6026,12 +6020,12 @@ static void sense_boost_effect(uint32_t delta, void *model, void *sound_template
     typedef void (THISCALL *AddSound)(void *, void *, unsigned, const void *);
     typedef void (THISCALL *Trigger)(void *);
     typedef void (THISCALL *Stop)(void *, int);
-    ((Particles)((active ? 0x7c3d40u : 0x7c4140u) + delta))(model, category, 0);
+    ((Particles)((active ? 0x7cae60u : 0x7cb260u) + delta))(model, category, 0);
     uint32_t sound_name = sense_sound_name(delta, sound_template);
     if (!sound_name)
         return;
-    void *sound_component = ((Component)((active ? 0xd5a1f0u : 0xd55cb0u) + delta))(
-        model, FIELD(delta, 0x4674e24u), 0);
+    void *sound_component = ((Component)((active ? 0xdb7680u : 0xdb22e0u) + delta))(
+        model, FIELD(delta, 0x47299b0u), 0);
     if (!sound_component)
         return;
     const uint32_t *begin = (const uint32_t *)FIELD(sound_component, 0x10);
@@ -6049,20 +6043,20 @@ static void sense_boost_effect(uint32_t delta, void *model, void *sound_template
     }
     if (!active)
         return;
-    void *factory = (void *)FIELD(delta, 0x4674db4u);
+    void *factory = (void *)FIELD(delta, 0x4729940u);
     if (!factory)
         return;
-    const void *name = (void *)((category == 16 ? 0x46ef504u : 0x46ef4c0u) + delta);
+    const void *name = (void *)((category == 16 ? 0x479943cu : 0x47993f8u) + delta);
     void *sound = ((SoundFactory)FIELD(FIELD(factory, 0), 0x0c))(
-        factory, name, (const void *)(0x4671bacu + delta));
+        factory, name, (const void *)(0x472671cu + delta));
     if (!sound)
         return;
     if (sense_sound_name(delta, sound) == sound_name) {
-        ((AddSound)(0xd34a60u + delta))(sound_component, sound, FIELD(delta, 0x376224cu),
-                                      (const void *)(0x413b158u + delta));
+        ((AddSound)(0xd92240u + delta))(sound_component, sound, FIELD(delta, 0x37e79d4u),
+                                      (const void *)(0x41e53b0u + delta));
         ((Trigger)FIELD(FIELD(sound, 0), 0x14))(sound);
     }
-    ((Trigger)(0x93e4c0u + delta))(sound);
+    ((Trigger)(0x941a80u + delta))(sound);
 }
 
 /* These stock handlers expose separate start and stop methods. The short
@@ -6078,14 +6072,14 @@ void THISCALL sense_timed_equipment_effect(void *handler, const uint32_t *entity
         Sandbox *s = state(delta, 0);
         /* Fake Death and Sacrifice capture the battle context. Boost
          * handlers capture audio, so use AvatarGameLogic's battle context
-         * at +0x1f8, as the stock lookup at 0x18428db does. */
+         * at +0x1f8, as the stock lookup at 0x1739a1b does. */
         int captures_avatar = *compact_id == 0x26fbu || *compact_id == 0x16fbu;
         void *context = captures_avatar ? (void *)FIELD(handler, 4)
                                         : (s && s->avatar ? (void *)FIELD(s->avatar, 0x1f8) : 0);
         if (!context)
             return;
         void *repository = ((Repository)FIELD(FIELD(context, 0), 0x30))(context);
-        void *vehicle = repository ? ((FindVehicle)(0x1804100u + delta))(repository, *entity) : 0;
+        void *vehicle = repository ? ((FindVehicle)(0x16f1d70u + delta))(repository, *entity) : 0;
         if (!vehicle || !FIELD(vehicle, 0x74))
             return;
         if (!captures_avatar) {
@@ -6113,16 +6107,16 @@ __asm__(
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
     "jne 1f\n"
-    SB_JMP_ATT(0x1bb9490)
+    SB_JMP_ATT(0x1ca9e50)
     "1: leal 0x15c(%eax), %ecx\n"
     "movl _g_sb_game_delta, %eax\n"
-    "addl $0x1d55a10, %eax\n"
+    "addl $0x1613e70, %eax\n"
     "call *%eax\n"
     "testb %al, %al\n"
     "jnz 2f\n"
-    SB_JMP_ATT(0x1bb94bf)
+    SB_JMP_ATT(0x1ca9e7f)
     "2:\n"
-    SB_JMP_ATT(0x1bb9490)
+    SB_JMP_ATT(0x1ca9e50)
 
     ".globl _sense_hell_effects\n"
     "_sense_hell_effects:\n"
@@ -6130,9 +6124,9 @@ __asm__(
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
     "jne 1f\n"
-    SB_JMP_ATT(0x1d64c11)
+    SB_JMP_ATT(0x1623625)
     "1: cmpl $2, 0x194(%eax)\n"
-    SB_JMP_ATT(0x1d64c0b)
+    SB_JMP_ATT(0x162361f)
 
     ".globl _sense_lunar_effects\n"
     "_sense_lunar_effects:\n"
@@ -6140,9 +6134,9 @@ __asm__(
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
     "jne 1f\n"
-    SB_JMP_ATT(0x1d65c10)
+    SB_JMP_ATT(0x16246c9)
     "1: cmpl $3, 0x194(%eax)\n"
-    SB_JMP_ATT(0x1d65c0a)
+    SB_JMP_ATT(0x16246c3)
 
     ".globl _sense_boss_effects\n"
     "_sense_boss_effects:\n"
@@ -6150,16 +6144,16 @@ __asm__(
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
     "jne 1f\n"
-    SB_JMP_ATT(0x1d65d1d)
+    SB_JMP_ATT(0x16247d6)
     "1: pushl $0x0ae4f8d1\n"
-    SB_JMP_ATT(0x1d65ce9)
+    SB_JMP_ATT(0x16247a2)
 );
 #else
 void THISCALL sense_sacrifice_effect(void *handler, const uint32_t *entity,
         const uint32_t *compact_id, const int32_t *argument)
         __attribute__((alias("sense_timed_equipment_effect")));
 
-/* ClientArena stores Avatar.gameMode at +0x158 (0x1d5072b, 0x1d46dfe).
+/* ClientArena stores Avatar.gameMode at +0x158 (0x160eafb, 0x160468e).
  * Sense announces virtual (21) with the arcade catalogue (1). Extend only
  * that combination in the stock extra-effect registry. Its remaining mode
  * consumers, including the match/results HUD, keep their original values. */
@@ -6172,12 +6166,12 @@ __asm__(
     "cmpl $21, 0x158(%eax)\n"
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
-    "je 0x1bb9490\n"
+    "je 0x1ca9e50\n"
     "1: leal 0x15c(%eax), %ecx\n"
-    "call 0x1d55a10\n"
+    "call 0x1613e70\n"
     "testb %al, %al\n"
-    "jz 0x1bb94bf\n"
-    "jmp 0x1bb9490\n"
+    "jz 0x1ca9e7f\n"
+    "jmp 0x1ca9e50\n"
     ".popsection\n"
 );
 
@@ -6188,27 +6182,27 @@ __asm__(
     "cmpl $21, 0x158(%eax)\n"
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
-    "je 0x1d64c11\n"
+    "je 0x1623625\n"
     "1: cmpl $2, 0x194(%eax)\n"
-    "jmp 0x1d64c0b\n"
+    "jmp 0x162361f\n"
 
     ".globl sense_lunar_effects\n"
     "sense_lunar_effects:\n"
     "cmpl $21, 0x158(%eax)\n"
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
-    "je 0x1d65c10\n"
+    "je 0x16246c9\n"
     "1: cmpl $3, 0x194(%eax)\n"
-    "jmp 0x1d65c0a\n"
+    "jmp 0x16246c3\n"
 
     ".globl sense_boss_effects\n"
     "sense_boss_effects:\n"
     "cmpl $21, 0x158(%eax)\n"
     "jne 1f\n"
     "cmpl $1, 0x194(%eax)\n"
-    "je 0x1d65d1d\n"
+    "je 0x16247d6\n"
     "1: pushl $0x0ae4f8d1\n"
-    "jmp 0x1d65ce9\n"
+    "jmp 0x16247a2\n"
     ".popsection\n"
 );
 #endif

@@ -56,7 +56,7 @@ DIAGNOSTIC_MESSAGES = (
     (('no subscription', 'does not own app', 'missing license', 'accessdenied'),
      'Steam не дал доступ к загрузке. Войди в аккаунт, на котором доступен Blitz, и повтори попытку.'),
     (('не откатывается локально', 'restore-stock-exe'),
-     'wotblitz.exe не совпадает со стоковой сборкой 11.21. Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader (нужен QR в приложении Steam) или пересоздать клиент полностью.'),
+     'wotblitz.exe не совпадает со стоковой сборкой 11.22. Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader (нужен QR в приложении Steam) или пересоздать клиент полностью.'),
     (('choose an absent client directory', 'client directory already exists'),
      'Папка клиента уже существует. Выбери новый путь для подготовки клиента.'),
     (('[winerror 225]', 'virus or potentially unwanted software', 'native library missing',

@@ -1,4 +1,4 @@
-"""Training Rooms wire adapter for the pinned compatible build 11.21 client.
+"""Training Rooms wire adapter for the pinned Blitz client.
 
 RoomManager owns membership and authority; this module encodes Account RPCs.
 See docs/native-training-rooms.md for the recovered layouts and evidence.

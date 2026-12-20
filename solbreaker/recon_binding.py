@@ -137,7 +137,7 @@ class ReconBindings:
         be established separately before any payload is sent to a client.
         Call from the owning server event loop, without yielding mid-snapshot.
         """
-        from .recon_snapshot import (RosterVehicle, build_recon_snapshot, build_team_spotting_snapshot,
+        from .recon_snapshot import (build_personal_snapshot, build_team_spotting_snapshot,
                                      encode_arena_recon_snapshot, uses_team_spotting_snapshots)
         bound = self.resolve(token)
         arena = bound.arena
@@ -151,12 +151,8 @@ class ReconBindings:
             snapshot = build_team_spotting_snapshot(arena, bound.observer_id,
                                                     battle_id=bound.battle_id, sequence=sequence)
             return encode_arena_recon_snapshot(arena, snapshot, bound.observer_id)
-        roster = tuple(RosterVehicle(v.entity_id, v.team, v.alive)
-                       for v in arena.vehicles.values()
-                       if timeline is None or v.entity_id != timeline.entity)
-        snapshot = build_recon_snapshot(arena.recon, roster, bound.observer_id,
-                                        battle_id=bound.battle_id, sequence=sequence,
-                                        now=arena.simulation_time)
+        snapshot = build_personal_snapshot(arena, bound.observer_id,
+                                           battle_id=bound.battle_id, sequence=sequence)
         return encode_arena_recon_snapshot(arena, snapshot, bound.observer_id)
 
     def renew(self, token):

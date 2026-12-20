@@ -1,4 +1,4 @@
-"""Shared multi-stage export pipeline for WoT PC -> Blitz 11.21 vehicles.
+"""Shared multi-stage export pipeline for WoT PC -> Blitz vehicles.
 
 Both wheeled (wheeled.py) and tracked (tracked.py) importers compose these
 stages and supply only their chassis geometry & track/wheel hardpoint logic.
@@ -1581,28 +1581,30 @@ def _prepare_custom_shots(
     nation: str,
     gun_template: str,
     custom_shells: tuple[ShellOverride, ...],
-) -> list[tuple[str, int, int]] | None:
+) -> list[str] | None:
     if not custom_shells:
         return None
     guns_root = ET.fromstring(dvpl.read(Path(client_dir) / f'Data/XML/item_defs/vehicles/{nation}/components/guns.xml.dvpl'))
     tmpl_gun = guns_root.find(f'shared/{gun_template}')
     if tmpl_gun is None:
         raise ValueError(f'Gun template {gun_template} not found in {nation}/components/guns.xml')
-    tmpl_shots = [s.tag for s in (tmpl_gun.find('shots') or ())]
-    out: list[tuple[str, int, int]] = []
+    tmpl_shots = [s.tag for s in tmpl_gun.findall('shots/*')]
+    if not tmpl_shots:
+        raise ValueError(f'Gun template {gun_template} has no shots in {nation}/components/guns.xml')
+    out = []
     for idx, sh in enumerate(custom_shells):
         tmpl_sh = tmpl_shots[min(idx, len(tmpl_shots) - 1)]
+        p500 = sh.pen500 if sh.pen500 is not None else (sh.pen100 if idx >= 2 else max(1, int(sh.pen100 * 0.94)))
         register_shell(client_dir, nation, sh.tag, sh.shell_id, tmpl_sh,
                        damage_armor=sh.damage, caliber_mm=sh.caliber_mm,
-                       damage_devices=sh.damage_devices)
-        p500 = sh.pen500 if sh.pen500 is not None else (sh.pen100 if idx >= 2 else max(1, int(sh.pen100 * 0.94)))
-        out.append((sh.tag, sh.pen100, p500))
+                       damage_devices=sh.damage_devices, piercing_power=(sh.pen100, p500))
+        out.append(sh.tag)
     return out
 
 
 def register_vehicle_and_modules(
     client_dir: Path,
-    meta: PcVehicleMeta,
+    meta: PcVehicleMeta | None,
     spec,
     *,
     has_stock_turret_gun: bool,
@@ -1620,7 +1622,7 @@ def register_vehicle_and_modules(
     turret_rot_stock: int = 56,
     effects_class: str = 'medium',
 ) -> None:
-    """Register components, build & write <vehicle>.xml, update list.xml & TechTree."""
+    """Register components and a vehicle, retaining its existing XML on upgrade."""
     nation = spec.nation
     names = getattr(spec, 'module_names', {})
     gun_fx = getattr(spec, 'gun_effects', None) or gun_fx
@@ -1634,7 +1636,7 @@ def register_vehicle_and_modules(
         pc_pitch = pitch_override.strip()
         gun_pitch_str = pc_pitch
     else:
-        pc_pitch = extract_pc_pitch_limits(meta.pc_gun, default=pitch_default)
+        pc_pitch = extract_pc_pitch_limits(meta.pc_gun, default=pitch_default) if meta else pitch_str
         gun_pitch_str = pitch_str
     chassis_tag = f'Chassis_{spec.tag}'
     turret_tag = f'Turret_1_{spec.tag}'
@@ -1753,6 +1755,11 @@ def register_vehicle_and_modules(
             },
         )
 
+    if meta is None:
+        # Already imported models and their vehicle XML are independent of
+        # the stock catalogs. Do not require the original WoT PC archives.
+        _register_vehicle_entry(client_dir, spec)
+        return
     top_chassis_entry = {
         'tag': chassis_tag,
         'user_name': names.get(chassis_tag, f'{spec.user_name} Top' if spec.stock is not None else spec.user_name),
@@ -1937,6 +1944,11 @@ def register_vehicle_and_modules(
     veh_xml_path = client_dir / f'Data/XML/item_defs/vehicles/{nation}/{spec.tag}.xml.dvpl'
     atomic_write(veh_xml_path, dvpl.encode(ET.tostring(veh_xml, encoding='utf-8')), replace_symlink=True)
 
+    _register_vehicle_entry(client_dir, spec)
+
+
+def _register_vehicle_entry(client_dir, spec):
+    nation = spec.nation
     list_path = client_dir / f'Data/XML/item_defs/vehicles/{nation}/list.xml.dvpl'
     list_root = ET.fromstring(dvpl.read(list_path))
     for other in list_root:
@@ -1980,10 +1992,6 @@ def register_vehicle_and_modules(
         cr = ET.SubElement(entry, 'combatRole')
         for mode_name, role_name in combat_roles.items():
             ET.SubElement(cr, mode_name).text = role_name
-    if list_path.is_symlink():
-        list_path.unlink()
-    list_path.write_bytes(dvpl.encode(ET.tostring(list_root, encoding='utf-8')))
-
     if spec.tree_row is not None:
         register_tech_tree_entries(client_dir, nation, {spec.tag: (spec.tier, spec.tree_row)})
     parent_unlock = spec.parent_unlock

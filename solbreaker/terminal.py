@@ -253,7 +253,7 @@ class Terminal(App):
         result = None
         error_text = None
         with self.suspend():
-            print(f'Скачивание серверной сборки 11.21 (~1 ГБ) в {target_dir}')
+            print(f'Скачивание серверной сборки 11.22 (~1 ГБ) в {target_dir}')
             print('Отсканируй QR-код в мобильном приложении Steam.\n', flush=True)
             try:
                 result = download_depot_qr(target_dir, server_only=True)

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 CATALOG = (Path(__file__).resolve().parents[1] / 'solbreaker' / 'assets'
-           / 'build-11.21.0.1235_7376187-files.json.gz')
+           / 'build-11.22.0.1379_7407169-files.json.gz')
 ROOT_FILES = {'wotblitz.exe', 'Data/version.txt.dvpl', 'Data/maps.yaml.dvpl',
               'Data/regions_publish.yaml.dvpl'}
 MAP_SUFFIXES = ('.sc2.dvpl', '.scg.dvpl', '.heightmap.dvpl',
