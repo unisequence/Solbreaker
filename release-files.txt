@@ -425,8 +425,10 @@ solbreaker/football.py
 solbreaker/football_map.py
 solbreaker/garage.py
 solbreaker/hit_effects.py
+solbreaker/housekeeping.py
 solbreaker/impact_native.py
 solbreaker/internal_geometry.py
+solbreaker/item_strings.py
 solbreaker/landing_skid.py
 solbreaker/loadout_effects.py
 solbreaker/loadouts.py
@@ -599,6 +601,7 @@ solbreaker/server_identity.py
 solbreaker/setup_progress.py
 solbreaker/sim_native.py
 solbreaker/social_chat.py
+solbreaker/staging.py
 solbreaker/steam_depot.py
 solbreaker/storage.py
 solbreaker/supremacy.py
@@ -673,6 +676,8 @@ tests/test_discovery.py
 tests/test_flight.py
 tests/test_football.py
 tests/test_hit_marks.py
+tests/test_housekeeping.py
+tests/test_item_strings.py
 tests/test_launcher_stdin.py
 tests/test_loadout_prices.py
 tests/test_login_preferences.py
@@ -718,10 +723,12 @@ tests/test_server_benchmark.py
 tests/test_server_identity.py
 tests/test_setup.py
 tests/test_social_chat.py
+tests/test_staging.py
 tests/test_static_visibility.py
 tests/test_steam_depot.py
 tests/test_terminal.py
 tests/test_time_stop.py
+tests/test_titans.py
 tests/test_token_capacity.py
 tests/test_training_reentry.py
 tests/test_training_room_bots.py
@@ -735,6 +742,7 @@ tests/test_windows_python.py
 tests/test_wot_pc_import.py
 tests/test_wot_pc_validator_manifest.py
 tests/test_wwise_patcher.py
+tools/audit_item_strings.py
 tools/audit_repository.py
 tools/build_contact_queries.py
 tools/build_native.py

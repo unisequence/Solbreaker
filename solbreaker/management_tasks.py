@@ -123,6 +123,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         wot_pc_installed = assets_ready(lab)
         executable = lab/'client/wotblitz.exe'
         require_executable_idle(executable)
+        from .housekeeping import prune_client_logs
+        prune_client_logs(lab)
         with executable.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         if executable.is_symlink():
@@ -143,6 +145,9 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         digest = manifest.get('client_exe_sha256', digest)
         if standalone:
             copied_game(lab, manifest, digest=digest if digest == manifest['client_exe_sha256'] else None)
+        if wot_pc_installed:
+            from .wot_pc.required import retire_import_packages
+            retire_import_packages(lab)
         if profile is not None and refresh_lan and replay is None:
             selected = read_connection_profile(profile)
             active_profile = refresh_lan_profile(lab, manifest, selected)

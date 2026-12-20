@@ -14,6 +14,9 @@ if __name__ == '__main__':
             previous = sys.stdout, sys.stderr
             sys.stdout = sys.stderr = stream
             try:
+                from solbreaker.housekeeping import start_log_session
+                if log.resolve() == log:
+                    start_log_session(stream)
                 from solbreaker.desktop import run
                 config = Path(sys.argv[1]) if len(sys.argv) > 1 else root/'runtime/manager.json'
                 sys.exit(run(config))

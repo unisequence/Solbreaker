@@ -598,9 +598,9 @@ def load_battle_vehicle(game: Path, nation='usa', name='M2_lt', configuration=No
     except ValueError as public_error:
         if not str(public_error).startswith('Movable armor is not implemented:'):
             raise
-    controller = load_armor_states(game, nation, name)
-    if controller is None:
-        raise public_error
+        controller = load_armor_states(game, nation, name)
+        if controller is None:
+            raise
     geometry = load_movable_armor_geometry(game, nation, name)
     if geometry is None:
         raise ValueError('Missing movable armor collision geometry')
@@ -739,7 +739,12 @@ class ArmorModel:
                         np.full(count, material.thickness),
                         np.full(count, material.damage_factor))
 
-            self.parts = tuple(runtime_part(part) for part in movable_geometry.base_parts)
+            # The controller only describes components that carry moving
+            # plates. Keep every other collision surface, including tracks,
+            # the gun and any fixed hull or turret, in every state.
+            owners = {part.owner for part in movable_geometry.base_parts}
+            fixed = tuple(part for part in self.parts if part[0] not in owners)
+            self.parts = tuple(runtime_part(part) for part in movable_geometry.base_parts) + fixed
             self._movable_state_parts = {
                 state.ident: tuple(runtime_part(part) for part in state.parts)
                 for state in movable_geometry.states

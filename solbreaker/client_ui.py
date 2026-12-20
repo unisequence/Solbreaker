@@ -17,6 +17,7 @@ from . import client_garage
 from . import dvpl, client_branding, client_provisions, client_recon, client_bot_mode, client_battle_settings
 from .client_practice_picker import STRINGS as PRACTICE_PICKER_STRINGS
 from .consumables import GRAVITY_JUMP_SPEC
+from .item_strings import fill_item_strings, sense_ability_labels
 from .localization import login_error_labels
 from .resource_source import BASE_HEADER
 from .profile import (BOT_QUEUE_TITLES, FOOTBALL_DESCRIPTION, FOOTBALL_TITLE,
@@ -92,7 +93,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 62
+SANDBOX_BINDINGS_VERSION = 63
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -197,26 +198,8 @@ VEHICLE_NAME_KEYS = {
     "#usa_vehicles:A121_T26E3_short": "T26E3 Eagle 7",
 }
 LOCAL_PROVISION_STRINGS = {
-    STRINGS_EN: {'#artefacts:desert_power/name': 'Desert Kit',
-                 '#artefacts:desert_power/descr': 'Effects are not implemented yet.',
-                 '#artefacts:safety_set/descr': 'Effects are not implemented yet.'},
-    STRINGS_RU: {'#artefacts:desert_power/name': 'Пустынный комплект',
-                 '#artefacts:desert_power/descr': 'Эффекты пока не реализованы.',
-                 '#artefacts:safety_set/descr': 'Эффекты пока не реализованы.'},
-}
-UPRISING_PROVISION_STRINGS = {
-    STRINGS_EN: {
-        'provisions/fortuneMedium/Name': 'Fortune I',
-        'provisions/fortuneMedium/Description': '50% chance to deal 25% more damage with a shot.',
-        'provisions/fortuneStrong/Name': 'Fortune II',
-        'provisions/fortuneStrong/Description': '75% chance to deal 25% more damage with a shot.',
-    },
-    STRINGS_RU: {
-        'provisions/fortuneMedium/Name': 'Удача I',
-        'provisions/fortuneMedium/Description': 'Шанс 50% нанести на 25% больше урона выстрелом.',
-        'provisions/fortuneStrong/Name': 'Удача II',
-        'provisions/fortuneStrong/Description': 'Шанс 75% нанести на 25% больше урона выстрелом.',
-    },
+    STRINGS_EN: {'#artefacts:safety_set/descr': 'Effects are not implemented yet.'},
+    STRINGS_RU: {'#artefacts:safety_set/descr': 'Эффекты пока не реализованы.'},
 }
 LOCAL_MODE_STRINGS = {
     STRINGS_EN: {'Local PoC': 'Solbreaker',
@@ -393,6 +376,7 @@ def _local_labels(relative):
     locale, index = ('ru', 1) if relative == STRINGS_RU else ('en', 0)
     labels = {
         **LOCAL_MODE_STRINGS[relative],
+        **sense_ability_labels(locale),
         **login_error_labels(index),
         **BOT_QUEUE_STRINGS[relative],
         **BATTLE_LOADING_STRINGS[relative],
@@ -575,12 +559,6 @@ def _fill_vehicle_names(document, relative):
             document[key] = name
 
 
-def _fill_uprising_provisions(document, relative):
-    for key, text in UPRISING_PROVISION_STRINGS[relative].items():
-        if document.get(key, '').strip() in ('', key):
-            document[key] = text
-
-
 def patched_strings(source, relative, *, navigation_enabled=True):
     document = yaml.load(dvpl.read(source), Loader=_StringsLoader)
     if not isinstance(document, dict):
@@ -594,11 +572,11 @@ def patched_strings(source, relative, *, navigation_enabled=True):
         document.setdefault(key, text)
     _fill_vehicle_names(document, relative)
     document.update(LOCAL_PROVISION_STRINGS.get(relative, {}))
-    _fill_uprising_provisions(document, relative)
+    locale = 'ru' if relative == STRINGS_RU else 'en'
+    fill_item_strings(document, locale)
     document.update(_local_labels(relative))
     _settings_parameter_case(document)
     _weather_map_strings(document, relative)
-    locale = 'ru' if relative == STRINGS_RU else 'en'
     if navigation_enabled:
         document['#training_rooms:CreationScreen/Header'] = client_battle_settings.STRINGS[locale]['Settings']
     # Every scalar was loaded as text, so the dump quotes anything that would
@@ -1351,7 +1329,7 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
         strings.update(CONSUMABLE_STRINGS[relative])
         strings.update(_local_labels(relative))
         _fill_vehicle_names(strings, relative)
-        _fill_uprising_provisions(strings, relative)
+        fill_item_strings(strings, 'ru' if relative == STRINGS_RU else 'en')
         _fill_missing_camo_strings(source, strings, relative)
         _settings_parameter_case(strings)
         _weather_map_strings(strings, relative)

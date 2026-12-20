@@ -12,7 +12,8 @@ import stat
 import sys
 
 
-LOCK_NAMES = frozenset(('server.lock', 'client-config.lock', 'dependencies.lock', 'proving-ground.lock'))
+LOCK_NAMES = frozenset(('server.lock', 'client-config.lock', 'dependencies.lock', 'proving-ground.lock',
+                        'staging.lock'))
 
 
 class PrivateFileBusy(ValueError):
@@ -34,6 +35,17 @@ def _name(filename):
 
 def _same(left, right):
     return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+
+
+def directory_identity(path):
+    """Identify a directory only when each component is a real directory."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('Ожидался абсолютный путь к папке загрузки.')
+    for component in (*reversed(path.parents), path):
+        info = component.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise ValueError('Папка загрузки и её родительские папки должны быть без ссылок.')
+    return [info.st_dev, info.st_ino] if info.st_ino else None
 
 
 def _directory_fd(private):

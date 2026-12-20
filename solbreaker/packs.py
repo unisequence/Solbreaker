@@ -18,7 +18,6 @@ from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
-import shutil
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -182,18 +181,6 @@ def _save_state(packs_root: Path, state: dict) -> None:
     )
 
 
-def _backup_if_needed(client_dir: Path, backups_dir: Path, rel: str) -> bool:
-    """Back up an existing pre-pack file once. Returns True if file existed."""
-    dst = client_dir / rel
-    if not dst.exists() and not dst.is_symlink():
-        return False
-    bkp = backups_dir / rel
-    if not bkp.exists():
-        bkp.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(dst.resolve() if dst.is_symlink() else dst, bkp)
-    return True
-
-
 def _apply_xml_patch(client_dir: Path, patch: dict) -> None:
     rel = patch['target']
     path = _materialize_parents(client_dir, rel)
@@ -268,8 +255,7 @@ def _validate_archive_files(pack_path: Path, manifest: dict) -> list[tuple[str, 
 
 def _apply_wwise_patches(
     client_dir: Path,
-    backups_dir: Path,
-    snapshots: dict[str, bytes | None],
+    snapshot_and_backup,
     modified: list[str],
     pack_path: Path,
     wwise_patches: list[dict],
@@ -289,8 +275,7 @@ def _apply_wwise_patches(
             bank_path = client_dir / rel
             if not bank_path.exists() and not bank_path.is_symlink():
                 raise PackError(f'Wwise soundbank not found in client: {rel}')
-            _snapshot_if_needed(client_dir, snapshots, rel)
-            if _backup_if_needed(client_dir, backups_dir, rel) and rel not in modified:
+            if snapshot_and_backup(rel) and rel not in modified:
                 modified.append(rel)
             target = _materialize_parents(client_dir, rel)
             bank_bytes = dvpl.read(target)
@@ -312,8 +297,7 @@ def _apply_wwise_patches(
     info_rel = 'Data/WwiseSound/SoundbanksInfo.json.dvpl'
     info_path = client_dir / info_rel
     if info_additions and (info_path.exists() or info_path.is_symlink()):
-        _snapshot_if_needed(client_dir, snapshots, info_rel)
-        if _backup_if_needed(client_dir, backups_dir, info_rel) and info_rel not in modified:
+        if snapshot_and_backup(info_rel) and info_rel not in modified:
             modified.append(info_rel)
         info_target = _materialize_parents(client_dir, info_rel)
         if info_target.is_symlink():
@@ -321,7 +305,7 @@ def _apply_wwise_patches(
         _register_events_in_soundbanks_info(info_target, info_additions)
 
 
-def _rollback_snapshots(client_dir: Path, snapshots: dict[str, bytes | None]) -> None:
+def _rollback_snapshots(client_dir: Path, snapshots: dict[str, bytes | None], new_backups) -> None:
     """Restore exact pre-install file contents if installing a pack fails partway through."""
     for rel, original_bytes in reversed(list(snapshots.items())):
         target = client_dir / rel
@@ -332,18 +316,14 @@ def _rollback_snapshots(client_dir: Path, snapshots: dict[str, bytes | None]) ->
             else:
                 target = _materialize_parents(client_dir, rel)
                 atomic_write(target, original_bytes, replace_symlink=True)
+                # Only release a backup made by this failed attempt, after
+                # restoring the original. Other installed packs may share it.
+                if rel in new_backups:
+                    path, info = new_backups[rel]
+                    if path.lstat() == info and path.resolve() == path:
+                        path.unlink()
         except OSError:
             pass
-
-
-def _snapshot_if_needed(client_dir: Path, snapshots: dict[str, bytes | None], rel: str) -> None:
-    if rel in snapshots:
-        return
-    dst = client_dir / rel
-    if dst.exists() or dst.is_symlink():
-        snapshots[rel] = (dst.resolve() if dst.is_symlink() else dst).read_bytes()
-    else:
-        snapshots[rel] = None
 
 
 def _apply_pack_archive(
@@ -359,21 +339,33 @@ def _apply_pack_archive(
     modified: list[str] = []
     snapshots: dict[str, bytes | None] = {}
 
+    new_backups = {}
+
+    def snapshot_and_backup(rel):
+        if rel not in snapshots:
+            target = client_dir/rel
+            original = target.read_bytes() if target.exists() or target.is_symlink() else None
+            snapshots[rel] = original
+            backup = backups_dir/rel
+            if original is not None and not backup.exists():
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(backup, original)
+                new_backups[rel] = backup, backup.lstat()
+        return snapshots[rel] is not None
+
     if validated_files is None:
         validated_files = _validate_archive_files(pack_path, manifest)
 
     try:
         for rel, data in validated_files:
-            _snapshot_if_needed(client_dir, snapshots, rel)
-            existed = _backup_if_needed(client_dir, backups_dir, rel)
+            existed = snapshot_and_backup(rel)
             target = _materialize_parents(client_dir, rel)
             atomic_write(target, data, replace_symlink=True)
             (modified if existed else created).append(rel)
 
         for patch in manifest.get('xml_patches', ()):
             rel = patch['target']
-            _snapshot_if_needed(client_dir, snapshots, rel)
-            if _backup_if_needed(client_dir, backups_dir, rel) and rel not in modified:
+            if snapshot_and_backup(rel) and rel not in modified:
                 modified.append(rel)
             _apply_xml_patch(client_dir, patch)
 
@@ -384,24 +376,22 @@ def _apply_pack_archive(
             for entry in tech_tree_entries:
                 nation = entry['nation']
                 rel = f'Data/Configs/TechTree/{nation}_tree.yaml.dvpl'
-                _snapshot_if_needed(client_dir, snapshots, rel)
-                if _backup_if_needed(client_dir, backups_dir, rel) and rel not in modified:
+                if snapshot_and_backup(rel) and rel not in modified:
                     modified.append(rel)
                 by_nation.setdefault(nation, {})[entry['tag']] = (int(entry['tier']), int(entry['row']))
             for nation, positions in by_nation.items():
                 register_tech_tree_entries(client_dir, nation, positions, shift_if_occupied=False)
 
         for rel, mapping in manifest.get('strings', {}).items():
-            _snapshot_if_needed(client_dir, snapshots, rel)
-            if _backup_if_needed(client_dir, backups_dir, rel) and rel not in modified:
+            if snapshot_and_backup(rel) and rel not in modified:
                 modified.append(rel)
             _apply_strings_patch(client_dir, rel, mapping)
 
         wwise_patches = manifest.get('wwise_patches', ())
         if wwise_patches:
-            _apply_wwise_patches(client_dir, backups_dir, snapshots, modified, pack_path, list(wwise_patches))
+            _apply_wwise_patches(client_dir, snapshot_and_backup, modified, pack_path, list(wwise_patches))
     except Exception:
-        _rollback_snapshots(client_dir, snapshots)
+        _rollback_snapshots(client_dir, snapshots, new_backups)
         raise
 
     return sorted(set(created)), sorted(set(modified))

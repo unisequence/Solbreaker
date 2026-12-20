@@ -13,7 +13,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from .dvpl import read
-from .vehicle_data import VehicleConfiguration, load_vehicle, overlay, resolve_gun
+from .vehicle_data import VehicleConfiguration, overlay, resolve_gun
 
 
 _RESOURCE_ROOT = Path('Data/XML/item_defs/vehicles')
@@ -443,7 +443,8 @@ def load_module_metadata(game: Path, nation='usa', name='M2_lt', configuration=N
     """
     if configuration is not None and not isinstance(configuration, VehicleConfiguration):
         raise ValueError('Expected VehicleConfiguration')
-    selected = load_vehicle(Path(game), nation, name, configuration)
+    from .armor import load_battle_vehicle
+    selected = load_battle_vehicle(Path(game), nation, name, configuration)
     return _load_module_metadata(Path(game), nation, name, selected.configuration)
 
 

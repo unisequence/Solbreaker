@@ -415,6 +415,7 @@ def install_motion_blur(lab, manifest, *, copied=False):
     from .client_boss_supply import install as install_supply
     from .client_practice_picker import STRINGS as PICKER_STRINGS
     from .client_ui import STRINGS_EN, STRINGS_RU, _StringsLoader, _local_labels, local_directory
+    from .item_strings import fill_item_strings, sense_ability_labels
     from .connection import atomic_write
 
     previous = manifest.get(RECEIPT)
@@ -455,24 +456,13 @@ def install_motion_blur(lab, manifest, *, copied=False):
         (STRINGS_RU, 'ru', {SUPPLIER_KEY: 'Снабженец', LABEL_KEY: 'РАЗМЫТИЕ В ДВИЖЕНИИ', RECOVERY_KEY: 'Автопереворот'}),
     ):
         # Standalone upgrades refresh these strings without rebuilding the battle settings UI.
-        labels['#solbreaker:TimeStop/Name'] = 'Остановка времени' if locale == 'ru' else 'Time Stop'
-        for name, english, russian in (
-            ('HealingAura', 'Restoration Zone', 'Зона восстановления'),
-            ('SupplyAura', 'Inspiration', 'Воодушевление'),
-            ('BossBoost', 'Boss Tech Amplifier', 'Усилитель босса'),
-            ('BomberBoost', 'Bomber Tech Amplifier', 'Усилитель бомбардира'),
-            ('CatalystBoost', 'Catalyst Tech Amplifier', 'Усилитель катализатора'),
-        ):
-            labels[f'#solbreaker:Sense/{name}'] = russian if locale == 'ru' else english
+        labels.update(sense_ability_labels(locale))
         labels.update({f'Local/BattleSettings/{key}': value for key, value in STRINGS[locale].items()
                        if key.startswith('BossRole6Value2L')})
         labels.update({
             'Local/Sense/VotePrompt': 'Заедь в зону выбранной карты' if locale == 'ru' else 'Drive into a zone to vote for its map',
             'Local/Sense/Votes': 'Голоса' if locale == 'ru' else 'Votes',
             'Local/Sense/VoteWinner': 'Выбрана' if locale == 'ru' else 'Selected',
-            '#artefacts:respawn_moonwalk/name': 'Маскировка при возрождении' if locale == 'ru' else 'Respawn Cloak',
-            'provisions/fortuneMedium/Name': 'Удача I' if locale == 'ru' else 'Fortune I',
-            'provisions/fortuneStrong/Name': 'Удача II' if locale == 'ru' else 'Fortune II',
         })
         local_labels = _local_labels(relative)
         for key in (*PICKER_STRINGS, 'Spawn', 'Full', 'Picked', 'NoTank'):
@@ -489,7 +479,10 @@ def install_motion_blur(lab, manifest, *, copied=False):
             labels[key] = local_labels[key]
         target = data/relative
         document = yaml.load(dvpl.read(target), Loader=_StringsLoader)
-        if any(document.get(key) != value for key, value in labels.items()):
+        # Removing a pack may restore a pre-upgrade Strings backup even
+        # after the sandbox bindings version has already been migrated.
+        repaired = fill_item_strings(document, locale)
+        if repaired or any(document.get(key) != value for key, value in labels.items()):
             local_directory(target.parent, source)
             if target.parent.resolve(strict=True) != target.parent:
                 raise ValueError('Motion blur requires private client directories')

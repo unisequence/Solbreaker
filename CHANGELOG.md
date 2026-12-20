@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.4
+
+- Fixed missing RU/EN localization strings for consumables, provisions and fun-mode abilities (including `#artefacts:tungstentip/*`, `provisions/headOfCheese/*`, `#artefacts:railgunCharger/descr` and 26 other missing keys), added `solbreaker/item_strings.py`, automatic string repair on launch after mod backup restore, and an audit tool (`tools/audit_item_strings.py`).
+- Fixed client crash when entering battle with Tier VII Titan H-Nd and other movable-armor Titan vehicles: stopped sending `_sync_movable_armor` on parked zero-HP practice slots before `createEntity`, routed `GameArenaFactory` through `load_battle_vehicle`, preserved fixed collision parts (tracks, gun, hull/turret) alongside moving armor plates in `ArmorModel`, and skipped the degenerate 5 cm turret pivot triangle on Titan JPanther II in `CollisionScene`.
+- Added safe disk housekeeping (`solbreaker/housekeeping.py`, `solbreaker/staging.py`) and RAII install scratch cleanup in `Solbreaker.exe` (`InstallScratch` in `solbreaker/native/launcher/src/main.rs`) to remove stale temporary staging directories, deferred locked-file depot remnants, old update payloads and excess logs without touching profiles, mods or manual Steam installs.
+
+### Русский
+
+- Исправлены пропавшие строки локализации (RU/EN) для расходников, амуниции и способностей режимов — включая `#artefacts:tungstentip/*`, `provisions/headOfCheese/*`, `#artefacts:railgunCharger/descr` и ещё 26 пропущенных ключей; добавлен полный аудит (`tools/audit_item_strings.py`) и автоисправление пропусков из старых резервных копий при запуске.
+- Исправлен вылет клиента при входе в бой на Titan H-Nd (VII уровень) и других «Титанах» с подвижной бронёй: убрана отправка смены брони по зарезервированным слотам до `createEntity`, `GameArenaFactory` переведён на `load_battle_vehicle`, в `ArmorModel` сохраняются неподвижные части коллизии (гусеницы, орудие, корпус/башня) вместе с подвижными плитами, а в `CollisionScene` отфильтрован вырожденный 5-см треугольник башни Titan JPanther II.
+- Добавлена безопасная очистка лишних временных файлов (`solbreaker/housekeeping.py`, `solbreaker/staging.py`) и автоудаление временной папки установки в `Solbreaker.exe` (`InstallScratch`): убираются зависшие остатки загрузки депо, временные архивы импорта, старые апдейты и лишние логи без удаления профилей, модов и ручных установок Steam.
+
 ## 0.7.3
 
 - Fixed camouflage display resetting in the hangar after relogin on large garages (#29): `account_profile_parts` now keeps `settings` (`SINGLE_CAMO_MODE`) alongside `camos` and `serialized` in the bootstrap packet and defers `shells` first so large garages do not spill `camos` into `Account40` deltas.

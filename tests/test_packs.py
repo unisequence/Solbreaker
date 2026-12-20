@@ -61,6 +61,30 @@ class PackTests(unittest.TestCase):
             self.assertFalse((lab / 'client/Data/3d/Tanks/USA/images_pbr/extra.dds.dvpl').exists())
             self.assertEqual(list_packs(lab), [])
 
+    def test_failed_install_keeps_shared_backup_and_releases_new_backups_after_restore(self):
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp)/'lab')
+            skin = 'Data/3d/Tanks/USA/images_pbr/M103_BC.dx11.dds.dvpl'
+            listing = 'Data/XML/item_defs/vehicles/usa/list.xml.dvpl'
+            first = build_pack(Path(tmp)/'first.sbpack', pack_id='first', name='First',
+                               version='1.0.0', scope='client', files={skin: b'first'})
+            install_pack(lab, first)
+            original = (lab/'client'/listing).read_bytes()
+            second = build_pack(Path(tmp)/'second.sbpack', pack_id='second', name='Second',
+                                version='1.0.0', scope='client', files={skin: b'second'},
+                                xml_patches=[{'target': listing, 'parent': 'missing',
+                                              'tag': 'item', 'xml': '<item/>'}])
+            with self.assertRaises(PackError):
+                install_pack(lab, second)
+            backups = lab/'private/packs/backups'
+            self.assertEqual((lab/'client'/skin).read_bytes(), b'first')
+            self.assertEqual((lab/'client'/listing).read_bytes(), original)
+            self.assertFalse((backups/listing).exists())
+            self.assertEqual((backups/skin).read_bytes(), b'ORIG_M103_BC')
+            self.assertEqual([item['id'] for item in list_packs(lab)], ['first'])
+            uninstall_pack(lab, 'first')
+            self.assertEqual((lab/'client'/skin).read_bytes(), b'ORIG_M103_BC')
+
     def test_two_shared_vehicle_packs_replay_cleanly_on_partial_uninstall(self):
         with TemporaryDirectory() as tmp:
             lab = _make_fake_lab(Path(tmp) / 'lab')

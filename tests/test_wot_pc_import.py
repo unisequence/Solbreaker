@@ -335,20 +335,112 @@ class RequiredWotPcAssetsTests(unittest.TestCase):
             self.required.install_required(self.lab, packages=self.lab/'WoT', report=lambda _: None)
         self.assertFalse(self.required.assets_ready(self.lab))
 
-    def test_reuses_valid_cache_without_launching_downloader(self):
+    def make_cache(self, root):
         from solbreaker.wot_pc import depot
 
-        cached = self.lab/'runtime/wot-pc-cache'/depot.PACKAGE_PATH
+        cached = root/depot.PACKAGE_PATH
         cached.mkdir(parents=True)
         for family in depot.PACKAGE_GROUPS:
             with ZipFile(cached/f'{family}.pkg', 'w') as archive:
                 archive.writestr('placeholder.txt', b'ok')
+        return cached
+
+    def test_reuses_valid_cache_without_launching_downloader(self):
+        cached = self.make_cache(self.lab/'runtime/wot-pc-cache')
         with patch('solbreaker.wot_pc.depot.download_packages') as download:
             self.required.install_required(self.lab, report=lambda _: None)
             download.assert_not_called()
         self.assertTrue(self.required.assets_ready(self.lab))
         self.install.assert_called_once()
         self.assertEqual(self.install.call_args.args[0], cached.resolve())
+        self.assertTrue((cached/'scripts.pkg').exists())  # No downloader metadata.
+
+    def test_release_downloads_only_after_success_and_keep_audio_and_unrelated_files(self):
+        root = self.lab/'runtime/wot-pc-cache'
+        cached = self.make_cache(root)
+        (root/'.DepotDownloader').mkdir()
+        (root/'.DepotDownloader/depot.config').write_bytes(b'depot')
+        (cached/'vehicles_level_06.pkg').rename(cached/'vehicles_level_06-part12.pkg')
+        for name in ('custom.sbpack', 'vehicles_level_11.pkg', 'old.wotbreplay'):
+            (cached/name).write_bytes(b'user')
+        self.install.side_effect = InterruptedError()
+        with self.assertRaises(InterruptedError):
+            self.required.install_required(self.lab, report=lambda _: None)
+        self.assertTrue((cached/'scripts.pkg').exists())
+        self.install.side_effect = self.write_assets
+        with patch('solbreaker.wot_pc.depot.download_packages') as download:
+            self.required.install_required(self.lab, report=lambda _: None)
+            download.assert_not_called()
+        self.assertTrue(self.required.assets_ready(self.lab))
+        self.assertEqual({p.name for p in cached.iterdir()},
+                         {'audioww.pkg', 'custom.sbpack', 'vehicles_level_11.pkg', 'old.wotbreplay'})
+        self.assertEqual(self.required.retire_import_packages(self.lab), 0)
+
+    def test_upgrade_retains_incomplete_staging_and_linked_packages(self):
+        root = self.lab/'runtime/wot-pc-cache'
+        cached = self.make_cache(root)
+        self.write_assets()
+        staging = root/'.DepotDownloader/staging'
+        staging.mkdir(parents=True)
+        (root/'.DepotDownloader/depot.config').touch()
+        (staging/'partial').write_bytes(b'resume')
+        self.assertEqual(self.required.retire_import_packages(self.lab), 0)
+        self.assertEqual((staging/'partial').read_bytes(), b'resume')
+        (staging/'partial').unlink()
+        link = self.lab/'WoT/scripts.pkg'
+        os.link(cached/'scripts.pkg', link)
+        self.assertEqual(self.required.retire_import_packages(self.lab), 0)
+        link.unlink()
+        scripts = cached/'scripts.pkg'
+        original = scripts.read_bytes()
+        scripts.write_bytes(b'partial')
+        self.assertEqual(self.required.retire_import_packages(self.lab), 0)
+        scripts.write_bytes(original)
+        expected = sum(p.stat().st_size for p in cached.iterdir() if p.name != 'audioww.pkg')
+        self.assertEqual(self.required.retire_import_packages(self.lab), expected)
+        self.assertFalse(scripts.exists())
+
+    def test_explicit_packages_are_never_retired_even_with_downloader_metadata(self):
+        root = self.lab/'WoT'
+        cached = self.make_cache(root)
+        (root/'.DepotDownloader').mkdir()
+        (root/'.DepotDownloader/depot.config').touch()
+        self.required.install_required(self.lab, packages=cached, report=lambda _: None)
+        self.assertEqual(self.required.retire_import_packages(self.lab, cache=root), 0)
+        self.assertTrue((cached/'scripts.pkg').exists())
+
+    def test_external_cache_requires_ownership_and_completed_installation(self):
+        root = self.lab/'external'/self.required.CUSTOM_CACHE_SUBDIR
+        cached = self.make_cache(root)
+        (root/'.DepotDownloader').mkdir()
+        (root/'.DepotDownloader/depot.config').touch()
+        pointer = self.lab/self.required.CACHE_POINTER
+        pointer.parent.mkdir()
+        pointer.write_text(str(root), encoding='utf-8')
+        marker = root/self.required.CUSTOM_CACHE_MARKER
+        marker.write_text('solbreaker-wot-pc-cache\n', encoding='ascii')
+        self.assertEqual(self.required.retire_import_packages(self.lab, cache=root), 0)
+        self.write_assets()
+        self.assertEqual(self.required.retire_import_packages(self.lab), 0)
+        marker.write_text('foreign', encoding='ascii')
+        self.assertEqual(self.required.retire_import_packages(self.lab, cache=root), 0)
+        self.assertTrue((cached/'scripts.pkg').exists())
+        marker.write_text('solbreaker-wot-pc-cache\n', encoding='ascii')
+        self.assertGreater(self.required.retire_import_packages(self.lab, cache=root), 0)
+        self.assertTrue((cached/'audioww.pkg').exists())
+        self.assertFalse((cached/'scripts.pkg').exists())
+
+    def test_selecting_a_populated_external_folder_does_not_claim_its_files(self):
+        root = self.lab/'external'/self.required.CUSTOM_CACHE_SUBDIR
+        cached = self.make_cache(root)
+        (root/'.DepotDownloader').mkdir()
+        (root/'.DepotDownloader/depot.config').touch()
+        self.required.install_required(self.lab, cache_dir=root, report=lambda _: None)
+        self.assertTrue(self.required.assets_ready(self.lab))
+        self.assertFalse((root/self.required.CUSTOM_CACHE_MARKER).exists())
+        self.assertTrue((cached/'scripts.pkg').is_file())
+        self.assertEqual(self.required.clear_package_cache(self.lab), 0)
+        self.assertTrue((cached/'scripts.pkg').is_file())
 
     def test_choose_packages_resolves_nested_res_packages(self):
         from solbreaker.wot_pc import depot

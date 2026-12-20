@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 trap {
     $directory = Join-Path $PSScriptRoot 'runtime'
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
-    $_ | Out-String | Out-File -FilePath (Join-Path $directory 'launcher-bootstrap.log') -Append -Encoding utf8
+    $_ | Out-String | Out-File -FilePath (Join-Path $directory 'launcher-bootstrap.log') -Encoding utf8
     exit 1
 }
 if (-not $Config) { $Config = Join-Path $PSScriptRoot 'runtime\manager.json' }

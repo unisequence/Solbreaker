@@ -522,6 +522,8 @@ async def serve_cli(lab: Path, *, stop_on_stdin=False, sandbox=False, resource_c
     try:
         from .storage import account_access
         with account_access(lab / 'private'):
+            from .housekeeping import prune_diagnostics
+            prune_diagnostics(lab)
             await serve(lab, sandbox=sandbox, resource_client=resource_client)
     except asyncio.CancelledError:
         if not requested:

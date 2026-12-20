@@ -169,6 +169,46 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((self.root/'runtime/manager.json').read_bytes(), b'user preferences')
         self.assertEqual((self.root/'data/private/accounts.db').read_bytes(), b'user data')
 
+    def test_consumed_portable_update_is_retired_only_with_intact_backup_and_no_transaction(self):
+        # Reproduce the layout left by the 0.7.3 Windows launcher, which
+        # starts the next GUI without first removing the consumed update.
+        runtime = 'runtime/python/python.exe'
+        updater = 'solbreaker/updates.py'
+        for root, files, version in ((self.root, self.current, b'old'),
+                                     (self.stage/'payload', self.next, b'new')):
+            files.update({runtime: version, updater: version})
+            for name, content in files.items():
+                (root/name).parent.mkdir(exist_ok=True, parents=True)
+                (root/name).write_bytes(content)
+            (root/updates.CHECKSUMS).write_bytes(checksums(files))
+        (self.stage/'apply.py').write_bytes(b'old')
+        self.assertFalse(updates.retire_applied_update(self.root))
+        updates.replace_release(self.root, self.stage, portable=True)
+        transaction = self.stage/'transaction'
+        transaction.touch()
+        self.assertFalse(updates.retire_applied_update(self.root))
+        transaction.unlink()
+        foreign = self.stage/'previous/user.sbpack'
+        foreign.touch()
+        self.assertFalse(updates.retire_applied_update(self.root))
+        foreign.unlink()
+        backup = self.stage/'previous'/updater
+        backup.write_bytes(b'edited')
+        self.assertFalse(updates.retire_applied_update(self.root))
+        backup.write_bytes(b'old')
+        installed = self.root/'solbreaker/__init__.py'
+        installed.unlink()
+        self.assertFalse(updates.retire_applied_update(self.root))
+        installed.write_bytes(b'damaged')
+        self.assertFalse(updates.retire_applied_update(self.root))
+        self.assertEqual(backup.read_bytes(), b'old')
+        installed.write_bytes(self.next['solbreaker/__init__.py'])
+        self.assertTrue(updates.retire_applied_update(self.root))
+        self.assertFalse(self.stage.exists())
+        self.assertEqual((self.root/runtime).read_bytes(), b'new')
+        self.assertEqual((self.root/'runtime/manager.json').read_bytes(), b'user preferences')
+        self.assertEqual((self.root/'data/private/accounts.db').read_bytes(), b'user data')
+
     def test_adopts_an_identical_unmanaged_file_and_protects_a_different_one(self):
         self.stage_update()
         path = self.root/'tools/install_dependencies.py'

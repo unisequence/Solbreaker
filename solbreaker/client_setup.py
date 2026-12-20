@@ -4,13 +4,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import tempfile
 
 from .connection import REGIONS, atomic_write, connect_client
 from .managed_depot import MARKER, is_managed_source
 from .resource_copy import activate_no_replace, copy_resource_tree, resource_tree_facts
 from .resource_source import CLIENT_DEPOT_REQUIRED, inspect_game, lacks_client_resources
 from .setup_progress import report, report_copy, report_link
+from .staging import temporary_build
 
 
 def prepare(game, destination, profile, *, windows=False, proton=None, steam=None):
@@ -40,12 +40,11 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
     inventory_options = dict(include_change_time=not shared)
     source_facts = resource_tree_facts(game, **inventory_options) if windows else None
     required = (1 << 30) + (source_facts['allocated_bytes'] if windows and not shared else 0)
-    if windows and shutil.disk_usage(destination.parent).free < required:
-        raise ValueError('Client copy requires the full game size plus 1 GiB of free space')
     from . import client_dll, client_tls, client_ui, replay_ui, scene_quality
     from .client_registration import install as install_registration
-    with tempfile.TemporaryDirectory(prefix='.solbreaker-client-', dir=destination.parent) as temporary:
-        stage = Path(temporary)/'installation'
+    with temporary_build(destination, 'installation') as stage:
+        if windows and shutil.disk_usage(destination.parent).free < required:
+            raise ValueError('Client copy requires the full game size plus 1 GiB of free space')
         stage.mkdir(mode=0o700)
         client = stage/'client'
         management = (*REGIONS, 'server_config_urls.yaml.dvpl', 'loginapp_wot.pubkey.dvpl')

@@ -4430,6 +4430,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _sync_movable_armor(self, vehicle, now):
         """Publish a changed ArmorMover controller state at its sim timestamp."""
+        # Reserved scenario slots are parked at zero HP. On Titan H-Nd this
+        # would trigger the low-health plates (and sound) before createEntity.
+        if (vehicle.entity_id in getattr(self, 'practice_slots', ())
+                and vehicle.entity_id not in self.practice_active):
+            return
         snapshot = self._movable_armor_snapshot_at(vehicle, now)
         if snapshot is None:
             return

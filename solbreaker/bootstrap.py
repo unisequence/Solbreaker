@@ -16,7 +16,6 @@ from .network import defaults, parse_config
 from .resource_source import inspect_game
 from .storage import AccountStore
 from .training_config import TrainingConfig, save_training_config, training_config_path
-from .vehicle_data import load_vehicle
 from .build_info import LEGACY_SERVER_NAME
 
 
@@ -69,7 +68,9 @@ def prepare(game, root, *, http_port=18080, login_port=20016, vehicle='usa/M2_lt
     parts = vehicle.split('/')
     if len(parts) != 2:
         raise ValueError('Vehicle must use nation/name')
-    load_vehicle(game, *parts)
+    # Apply the same controller and collision checks as the arena endpoint.
+    from .armor import load_battle_vehicle
+    load_battle_vehicle(game, *parts)
     if re.fullmatch(r'[a-zA-Z0-9_.@+\-]{3,80}', username) is None:
         raise ValueError('Provide an account name of 3..80 supported characters')
     manifest = dict(facts, client=str(root/'client'), http_port=http_port, login_port=login_port,

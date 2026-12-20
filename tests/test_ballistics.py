@@ -296,6 +296,37 @@ class BallisticSweepTests(TestCase):
         self.assertEqual(vehicle.movable_armor_state, MovableArmorStateSnapshot(((0, True), (1, False))))
         self.assertEqual(len(emitted), 2)
 
+    def test_parked_titan_does_not_send_armor_or_audio_before_spawn(self):
+        from solbreaker.vehicle_data import ArmorState, ArmorStateCondition, ArmorStatesController
+
+        controller = ArmorStatesController((
+            ArmorState(0, ('hull.armor_13',), 'health', None, ArmorStateCondition('more', 50.), True),
+            ArmorState(1, ('hull.armor_14',), 'health', None, ArmorStateCondition('less', 50.), False),
+        ))
+        default = MovableArmorStateSnapshot(((0, True), (1, False)))
+        vehicle = SimpleNamespace(entity_id=900, health=0, max_health=1500, consumables=(),
+                                  definition=SimpleNamespace(armor_states_controller=controller),
+                                  movable_armor_state=default)
+        arena = Arena.__new__(Arena)
+        arena.practice_slots, arena.practice_active = {900}, set()
+        arena.started, arena.sense_media, arena.emit = True, None, Mock()
+        arena._sync_movable_armor(vehicle, 1.)
+        arena.emit.assert_not_called()
+        self.assertIsNone(arena.sense_media)
+        self.assertEqual(vehicle.movable_armor_state, default)
+
+        # A placed target must still switch at exactly half health.
+        arena.practice_active.add(900)
+        arena.started = False
+        vehicle.health = 750
+        arena._sync_movable_armor(vehicle, 2.)
+        raised = MovableArmorStateSnapshot(((0, False), (1, True)))
+        arena.emit.assert_called_once_with('armor_states', 900, states=raised, at=2.)
+        arena.practice_active.clear()
+        vehicle.health = 0
+        arena._sync_movable_armor(vehicle, 3.)
+        arena.emit.assert_called_once()
+
     def test_titan_armor_transition_triggers_native_wwise_shield_sound(self):
         from solbreaker.arena import Arena
         from solbreaker.armor import MovableArmorStateSnapshot

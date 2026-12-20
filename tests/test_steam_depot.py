@@ -121,6 +121,9 @@ class SteamDepotTests(unittest.TestCase):
                 managed_depot.stage(record, managed)
                 self.assertTrue(binary.samefile(managed/'wotblitz.exe'))
                 self.assertFalse((managed/managed_depot.METADATA).exists())
+                retry = managed_depot.pending_retirement
+                self.assertIsNone(retry(receipt, client, {'game': str(original)}))
+                self.assertEqual(retry(receipt, client, {'game': str(managed)}), (original, managed))
                 with self.assertRaisesRegex(ValueError, 'ещё использует'):
                     managed_depot.cleanup(record, managed, client)
                 self.assertTrue(original.is_dir())
@@ -129,6 +132,7 @@ class SteamDepotTests(unittest.TestCase):
                 retired.mkdir()
                 unrelated = retired/'other.txt'
                 unrelated.write_bytes(b'leave in place')
+                self.assertIsNone(retry(receipt, client, {'game': str(managed)}))
                 with self.assertRaises(FileExistsError):
                     managed_depot.cleanup(record, managed, client)
                 self.assertEqual(unrelated.read_bytes(), b'leave in place')
@@ -147,8 +151,10 @@ class SteamDepotTests(unittest.TestCase):
                             managed_depot.cleanup(record, managed, client)
                     self.assertFalse(original.exists())
                     self.assertEqual(managed_depot.directory_identity(retired), record['directory'])
+                    self.assertEqual(retry(receipt, client, {'game': str(managed)}), (original, managed))
                     managed_depot.stage(record, managed)
                 managed_depot.cleanup(record, managed, client)
+                self.assertIsNone(retry(receipt, client, {'game': str(managed)}))
                 self.assertFalse(original.exists())
                 self.assertFalse(retired.exists())
                 self.assertEqual((managed/'wotblitz.exe').read_bytes(), b'game binary')

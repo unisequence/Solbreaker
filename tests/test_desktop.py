@@ -528,6 +528,27 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.test_home_fits_without_scrolling_and_uses_one_primary_action()
 
+    def test_cleanup_retry_respects_the_downloader_lock_until_the_job_finishes(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QLockFile
+        from solbreaker import managed_depot
+
+        source = self.root/managed_depot.DEPOT_FOLDER
+        resources = self.root/'managed'
+        other = QLockFile(str(source.with_suffix('.lock')))
+        with patch.object(managed_depot, 'pending_retirement', return_value=(source, resources)), \
+                patch.object(self.window.manager, 'run') as run:
+            self.assertTrue(other.tryLock(0))
+            self.window.retry_depot_cleanup()
+            run.assert_not_called()
+            other.unlock()
+            self.window.retry_depot_cleanup()
+            run.assert_called_once_with('cleanup-depot', depot=(self.root/managed_depot.RECEIPT, resources))
+            self.assertFalse(other.tryLock(0))
+            self.window.poll()
+            self.assertTrue(other.tryLock(0))
+            other.unlock()
+
     def test_setup_verifies_manually_selected_steam_download_before_preparation(self):
         from types import SimpleNamespace
         from unittest.mock import patch

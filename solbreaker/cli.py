@@ -280,7 +280,12 @@ def main(argv=None):
             handlers = [logging.StreamHandler()]
             if args.log_file:
                 args.log_file.parent.mkdir(parents=True, exist_ok=True)
-                handlers.append(logging.FileHandler(args.log_file, encoding='utf-8'))
+                if args.log_file.absolute() == (args.state/'server.log').absolute():
+                    from logging.handlers import RotatingFileHandler
+                    handlers.append(RotatingFileHandler(args.log_file, maxBytes=16 << 20,
+                                                        backupCount=3, encoding='utf-8'))
+                else:
+                    handlers.append(logging.FileHandler(args.log_file, encoding='utf-8'))
             logging.basicConfig(level=logging.INFO, format='%(message)s', handlers=handlers, force=True)
             from . import diagnostics
             from .server import serve_cli

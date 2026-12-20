@@ -74,6 +74,31 @@ fn find_extracted_root(stage: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Own only a directory created by this installation. Drop also runs on
+/// cancellation and on errors during download, validation or extraction.
+struct InstallScratch(PathBuf);
+
+impl InstallScratch {
+    fn create(parent: &Path) -> std::io::Result<Self> {
+        let pid = std::process::id();
+        for n in 0..100 {
+            let path = parent.join(format!(".solbreaker-install-{pid}-{n}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+impl Drop for InstallScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -876,7 +901,9 @@ mod win {
 
                 fs::create_dir_all(&target_bg)
                     .map_err(|e| format!("Не удалось создать папку {}: {e}", target_bg.display()))?;
-                let zip_path = target_bg.join("_payload.zip");
+                let scratch = InstallScratch::create(&target_bg)
+                    .map_err(|e| format!("Не удалось создать временную папку: {e}"))?;
+                let zip_path = scratch.0.join("download.zip");
                 let mut out = File::create(&zip_path)
                     .map_err(|e| format!("Не удалось создать файл загрузки: {e}"))?;
 
@@ -906,15 +933,13 @@ mod win {
                     set_ui("Проверяем целостность файлов…", -1);
                     let actual = sha256_file(&zip_path)?;
                     if actual != expected {
-                        let _ = fs::remove_file(&zip_path);
                         return Err("Файлы архива повреждены. Попробуй запустить ещё раз.".into());
                     }
                 }
 
                 set_ui("Распаковываем Solbreaker…", -1);
-                let stage = target_bg.join("_stage");
-                let _ = fs::remove_dir_all(&stage);
-                fs::create_dir_all(&stage)
+                let stage = scratch.0.join("payload");
+                fs::create_dir(&stage)
                     .map_err(|e| format!("Не удалось создать временную папку: {e}"))?;
                 let status = Command::new("tar.exe")
                     .arg("-xf").arg(&zip_path)
@@ -924,14 +949,12 @@ mod win {
                     .map_err(|e| format!("Не удалось запустить распаковку (tar.exe): {e}"))?;
                 let _ = fs::remove_file(&zip_path);
                 if !status.success() {
-                    let _ = fs::remove_dir_all(&stage);
                     return Err("Не удалось распаковать архив Solbreaker.".into());
                 }
 
                 let extracted = find_extracted_root(&stage)
                     .ok_or_else(|| "В архиве не найдены файлы Solbreaker.".to_string())?;
                 copy_dir_overwrite(&extracted, &target_bg)?;
-                let _ = fs::remove_dir_all(&stage);
 
                 let installed_exe = target_bg.join("Solbreaker.exe");
                 if !installed_exe.is_file() {
@@ -1251,6 +1274,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_install_removes_only_its_own_scratch_directory() {
+        let parent = InstallScratch::create(&std::env::temp_dir()).unwrap();
+        let old = parent.0.join("_stage");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("keep"), b"keep").unwrap();
+        let other = InstallScratch::create(&parent.0).unwrap();
+        let scratch = InstallScratch::create(&parent.0).unwrap();
+        let path = scratch.0.clone();
+        std::fs::write(path.join("download.zip"), b"partial").unwrap();
+        std::fs::create_dir(path.join("payload")).unwrap();
+        drop(scratch);
+        assert!(!path.exists());
+        assert!(other.0.exists());
+        assert!(old.join("keep").exists());
+    }
 
     #[test]
     fn parses_release_json_assets() {

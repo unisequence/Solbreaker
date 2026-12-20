@@ -21,7 +21,8 @@ from .map_cache import MapCache
 from .sim_native import runtime_status
 from .sandbox import training_reentry_enabled
 from .terrain import MapTerrain
-from .vehicle_data import VehicleDefinition, load_vehicle
+from .armor import load_battle_vehicle
+from .vehicle_data import VehicleDefinition
 
 _KINDS = {'ready': 135, 'control': 145, 'aim': 149, 'aim_entity': 16, 'aim_entity_local': 17, 'fire': 138,
           'autoaim': 13, 'autoaim_point': 18, 'aim_angles': 148, 'consumable': 20, 'select_shell': 147,
@@ -483,7 +484,8 @@ class GameArenaFactory:
             raise ValueError('invalid compact input observation setting')
         if self.solo and len(self.accounts) != 1:
             raise ValueError('solo owner requires exactly one participant')
-        definition = self.definition if self.definition is not None else load_vehicle(self.game, self.nation, self.vehicle)
+        definition = self.definition if self.definition is not None else load_battle_vehicle(
+            self.game, self.nation, self.vehicle)
         definitions = dict(self.player_definitions)
         ids = tuple(account['id'] for account in self.accounts)
         if self.player_definitions and (len(definitions) != len(ids) or set(definitions) != set(ids)

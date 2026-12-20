@@ -561,10 +561,11 @@ class Manager:
                 return
             self._pending_play = None
             private = lab/'private'
+            from .housekeeping import start_log_session
             from .platform_io import open_private_file
             descriptor = open_private_file(private, 'launcher-client.log', create=True, writable=True)
-            self._client_log = (private/'launcher-client.log', os.lseek(descriptor, 0, os.SEEK_END))
             with os.fdopen(descriptor, 'a') as log:
+                self._client_log = (private/'launcher-client.log', start_log_session(log))
                 self.client = subprocess.Popen(command(action, self.settings, replay=replay), cwd=PROJECT,
                     env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1'), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)

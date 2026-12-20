@@ -1066,6 +1066,7 @@ class Window(QMainWindow):
         super().__init__()
         self.config = Path(config)
         self.manager = Manager(Settings.load(config))
+        self.depot_cleanup_lock = None
         self.update_kind = updates.package_kind(PROJECT)
         self.update_task = None
         self.benchmark_dialog = None
@@ -2602,6 +2603,27 @@ class Window(QMainWindow):
         game, client, server = self.launch_requirements()
         if not (game and client) and self.wizard is None and not self.manager.busy:
             self.enter_onboarding()
+        elif game and client and self.wizard is None and not self.manager.busy:
+            self.retry_depot_cleanup()
+
+    def retry_depot_cleanup(self):
+        from .managed_depot import RECEIPT, pending_retirement
+        receipt = self.config.parent/RECEIPT
+        client = Path(self.manager.settings.client).expanduser()
+        pending = pending_retirement(receipt, client, document(client/'manifest.json'))
+        if not pending:
+            return
+        source, resources = pending
+        lock = QLockFile(str(source.with_suffix('.lock')))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            return
+        try:
+            self.manager.run('cleanup-depot', depot=(receipt, resources))
+        except (OSError, ValueError):
+            lock.unlock()
+        else:
+            self.depot_cleanup_lock = lock
 
     def install_wot_pc_assets(self):
         settings = self.manager.settings
@@ -3050,6 +3072,9 @@ class Window(QMainWindow):
     def poll(self):
         job = self.manager.job
         lines = self.manager.drain()
+        if self.depot_cleanup_lock is not None and not self.manager.busy:
+            self.depot_cleanup_lock.unlock()
+            self.depot_cleanup_lock = None
         if lines:
             self.log_entries.extend(lines)
             if len(self.log_entries) > 2500:
@@ -3189,6 +3214,8 @@ class Window(QMainWindow):
 
 
 def run(config):
+    if sys.platform == 'win32' and (PROJECT/updates.STAGING).exists():
+        updates.retire_applied_update(PROJECT)
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName('Solbreaker')
     app.setStyle('Fusion')

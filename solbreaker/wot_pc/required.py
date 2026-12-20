@@ -1,4 +1,5 @@
 """Install and check the client assets required by the WoT PC vehicle roster."""
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 import shutil
@@ -153,6 +154,7 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
                                                      for spec in specs.values()])
         if not missing:
             return
+        managed = packages is None
         if packages is None:
             from .depot import download_packages, find_cached_packages
 
@@ -166,7 +168,11 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
                     pointer.unlink(missing_ok=True)
                 else:
                     cache.mkdir(parents=True, exist_ok=True)
-                    (cache / CUSTOM_CACHE_MARKER).write_text('solbreaker-wot-pc-cache\n', encoding='ascii')
+                    # Selecting an existing folder for import does not give
+                    # the launcher ownership of its contents.
+                    if not any(cache.iterdir()):
+                        with (cache/CUSTOM_CACHE_MARKER).open('xb') as marker:
+                            marker.write(b'solbreaker-wot-pc-cache\n')
                     pointer.parent.mkdir(parents=True, exist_ok=True)
                     pointer.write_text(str(cache) + '\n', encoding='utf-8')
             else:
@@ -209,6 +215,8 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
                 raise ValueError(f'В пакетах WoT отсутствуют танки ветки {key}.')
         if not assets_ready(lab):
             raise ValueError('Установка танков World of Tanks не завершена. Повтори попытку.')
+        if managed:
+            retire_import_packages(lab, cache=cache)
 
 
 def _validated_package_cache(lab):
@@ -223,6 +231,7 @@ def _validated_package_cache(lab):
 
 
 def _custom_package_cache(lab):
+    from ..platform_io import read_regular_file
     pointer = lab / CACHE_POINTER
     if not pointer.is_file() or pointer.is_symlink():
         return None
@@ -232,9 +241,52 @@ def _custom_package_cache(lab):
     cache = _resolve_custom_cache(raw)
     if cache == lab / 'runtime' / 'wot-pc-cache':
         return None
-    if not cache.exists() or not (cache / CUSTOM_CACHE_MARKER).is_file():
-        return None
-    return cache
+    with suppress(OSError, ValueError):
+        if read_regular_file(cache/CUSTOM_CACHE_MARKER, 64).strip() == b'solbreaker-wot-pc-cache':
+            return cache
+    return None
+
+
+def retire_import_packages(lab, *, cache=None):
+    """After verified installation, release only the downloader's import inputs.
+
+    Called with the client idle and its configuration lock held. On upgrade
+    inspect only the lab's own cache. External caches are eligible only in
+    the installer that just used them. Audio is still used to repair banks.
+    """
+    from ..housekeeping import single_file
+    from ..platform_io import directory_identity
+    from .depot import PACKAGE_GROUPS, find_cached_packages
+
+    freed = 0
+    with suppress(OSError, ValueError):
+        lab, default = _validated_package_cache(lab)
+        if cache is None:
+            cache = default
+        if cache != default and cache != _custom_package_cache(lab):
+            return 0
+        # A manually supplied res/packages tree is not a download. Leave
+        # interrupted downloads, including any resumable staging, intact.
+        metadata = cache/'.DepotDownloader'
+        if not directory_identity(metadata):
+            return 0
+        single_file(metadata/'depot.config')
+        staging = metadata/'staging'
+        if staging.is_symlink() or (staging.exists() and
+                (not directory_identity(staging) or any(p.is_file() for p in staging.rglob('*')))):
+            return 0
+        packages = find_cached_packages(cache)
+        if packages is None or not (identity := directory_identity(packages)) or not assets_ready(lab):
+            return 0
+        patterns = [p for family, p in PACKAGE_GROUPS.items() if family != 'audioww']
+        inputs = [(p, single_file(p)) for p in packages.iterdir()
+                  if any(pattern.fullmatch(p.name) for pattern in patterns)]
+        for path, info in inputs:
+            with suppress(OSError, ValueError):
+                if directory_identity(packages) == identity and single_file(path) == info:
+                    path.unlink()
+                    freed += info.st_size
+    return freed
 
 
 def package_cache_size(lab):

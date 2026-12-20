@@ -13,6 +13,7 @@ import tempfile
 from .build_info import STEAM_APP, STEAM_DEPOT, STEAM_MANIFEST
 from .client_lock import client_configuration_access
 from .connection import atomic_write, ensure_lab
+from .platform_io import directory_identity
 from .resource_copy import activate_no_replace, resource_tree_facts, copy_resource_tree
 from .resource_source import (
     inspect_game, is_prepared_copy, is_prepared_linked_client, prepared_server_resources,
@@ -34,17 +35,6 @@ def _steam_console_path(path):
 def is_download(path):
     return (_steam_console_path(path)
             or (path.name == DEPOT_FOLDER and (path/METADATA/'depot.config').is_file()))
-
-
-def directory_identity(path):
-    """Identify a directory only when each component is a real directory."""
-    if not path.is_absolute() or '..' in path.parts:
-        raise ValueError('Ожидался абсолютный путь к папке загрузки.')
-    for component in (*reversed(path.parents), path):
-        info = component.lstat()
-        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-            raise ValueError('Папка загрузки и её родительские папки должны быть без ссылок.')
-    return [info.st_dev, info.st_ino] if info.st_ino else None
 
 
 def _read_metadata(path):
@@ -172,8 +162,8 @@ def stage(record, destination, *, progress=None):
         raise ValueError('Депот изменился. Проверь скачанные файлы ещё раз.')
     _only_depot_files(source, complete=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.depot-', dir=destination.parent) as scratch:
-        built = Path(scratch)/'resources'
+    from .staging import temporary_build
+    with temporary_build(destination, 'resources') as built:
         copy_resource_tree(source, built, progress=progress, share=lambda _: True, ignore=(METADATA,))
         if _tree(source) != record['fingerprint']:
             raise ValueError('Депот изменился во время подготовки ресурсов.')
@@ -246,10 +236,39 @@ def _require_owner(record, path):
         raise ValueError('Папка загрузки была заменена и оставлена на месте.')
 
 
+def _retired_path(record, source):
+    return source.with_name(f'.solbreaker-delete-{record["fingerprint"][:16]}')
+
+
+def pending_retirement(receipt, client, manifest):
+    """Find a failed cleanup only after the client switched to owned resources.
+
+    The normal cleanup job rechecks the client, the server, the download
+    identity and its contents while holding their respective locks.
+    """
+    record = read_record(receipt)
+    if not record or 'directory' not in record:
+        return None
+    try:
+        source = Path(record['source'])
+        destination = location(record, client)
+        game = manifest.get('source_game') or manifest.get('game')
+        if (not game or Path(game).resolve() != destination or not directory_identity(destination)
+                or _marker(destination) != record):
+            return None
+        retired = _retired_path(record, source)
+        if os.path.lexists(source) and os.path.lexists(retired):
+            return None
+        _require_owner(record, source if os.path.lexists(source) else retired)
+        return source, destination
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _retire_download(record, source):
     if source.name != DEPOT_FOLDER or not _valid_identity(record.get('directory')):
         return
-    retired = source.with_name(f'.solbreaker-delete-{record["fingerprint"][:16]}')
+    retired = _retired_path(record, source)
     if sys.platform == 'win32':
         from .platform_io import windows_directory_guard, windows_directory_renamer
 
