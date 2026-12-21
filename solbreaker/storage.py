@@ -1,5 +1,5 @@
 """Persistent local identities, inventories and exactly-once battle results."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -29,6 +29,43 @@ def account_access(private):
             yield
     except PrivateFileBusy:
         raise ValueError('This lab is in use; stop its server before offline garage edits') from None
+
+
+@contextmanager
+def _offline_training(lab):
+    """Use the same account overrides and server fallback as the hangar."""
+    from .training_config import effective_training_config, training_config_path
+    path = training_config_path(lab)
+    with account_access(path.parent):
+        manifest = json.loads((lab / 'manifest.json').read_text(encoding='utf-8'))
+        fallback = effective_training_config(manifest, path, environ={})
+        if (path.parent / 'accounts.sqlite3').is_file():
+            with closing(AccountStore(path.parent)) as store:
+                yield store, fallback, path
+        else:
+            yield None, fallback, path
+
+
+def local_bot_modes(lab):
+    with _offline_training(lab) as (store, fallback, _):
+        if store is None:
+            return ((None, '', fallback.battle_mode),)
+        rows = store.db.execute('SELECT id, nickname FROM accounts ORDER BY nickname COLLATE NOCASE')
+        return tuple((ident, nickname, store.training_config(ident, fallback).battle_mode)
+                     for ident, nickname in rows)
+
+
+def save_local_bot_mode(lab, account_id, mode):
+    from .training_config import save_training_config
+    # Reacquire the lock after the dialog and merge into the latest settings.
+    with _offline_training(lab) as (store, fallback, path):
+        if account_id is None and store is None:
+            save_training_config(path, replace(fallback, mode='bots', battle_mode=mode))
+        elif account_id is not None and store is not None:
+            current = store.training_config(account_id, fallback)
+            store.save_training_config(account_id, replace(current, mode='bots', battle_mode=mode))
+        else:
+            raise ValueError('Local accounts changed while selecting the battle mode')
 
 
 def initial_progress():

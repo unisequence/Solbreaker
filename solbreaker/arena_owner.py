@@ -213,9 +213,13 @@ def _requests(incoming):
 
 
 def _worker(factory: Callable[[], ArenaHandler], incoming, outgoing) -> None:
+    from .platform_io import high_resolution_timer
+
     handler = None
     sequence = 0
     last_at = None
+    timer = high_resolution_timer()
+    timer.__enter__()
     try:
         if isinstance(incoming,FramedChannel):
             incoming.close_sender()
@@ -297,6 +301,7 @@ def _worker(factory: Callable[[], ArenaHandler], incoming, outgoing) -> None:
         for channel in (incoming,outgoing):
             if isinstance(channel,FramedChannel):
                 channel.close()
+        timer.__exit__(None, None, None)
 
 
 class ArenaOwner:

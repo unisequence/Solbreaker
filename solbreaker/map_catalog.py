@@ -1,9 +1,9 @@
 """Validated local map assets for the pinned Blitz client.
 
 The catalog is read from the installed game's maps.yaml and scene metadata.
-Only maps whose scene and terrain metadata and first-wave spawn records match
-the loader's required structure are admitted here. Physical spawn clearance
-and native driving are tracked separately in the map validation notes.
+Only maps with usable scenes, terrain metadata and training spawns are admitted
+here. Physical spawn clearance and native driving are tracked separately in the
+map validation notes.
 """
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -13,6 +13,7 @@ import struct
 
 import yaml
 
+from . import classic_maps
 from .dava_scene import active_nodes, components, scene
 from .dvpl import read
 from .base_capture import CapturePoint
@@ -22,6 +23,7 @@ from .supremacy import StrategicPoint
 
 
 _SUPPORTED = {
+    **{key: info[0] for key, info in classic_maps.MAPS.items()},
     "karelia": 1, "desert_train": 2, "erlenberg": 3, "karieri": 4,
     "amigosville": 5, "rudniki": 6, "medvedkovo": 7, "fort": 8,
     "himmelsdorf": 9, "mountain": 10, "savanna": 11, "plant": 12,
@@ -48,6 +50,9 @@ _SUPPORTED = {
 }
 MAP_CATALOG_RESOURCE = "maps.yaml.dvpl"
 _HIDDEN_MAPS = frozenset(key for key, ident in _SUPPORTED.items() if 44 <= ident <= 72)
+# The raw 7.8 catalog omits the training flag on Ordeal. Only the classic
+# installer can expose this row to a client after the assets are ready.
+_UNLISTED_MAPS = _HIDDEN_MAPS | {"ordeal"}
 # Stable IDs also identify the variant in native replay recordings.
 WEATHER_MAPS = {
     'rudniki_evening': (101, 'rudniki', 'evening'),
@@ -65,7 +70,7 @@ _WINTER_MAPS = frozenset(_SUPPORTED[key] for key in (
 ))
 _DESERT_MAPS = frozenset(_SUPPORTED[key] for key in (
     'desert_train', 'desert_train_02', 'desert_train_03', 'savanna', 'savanna_old',
-    'canyon', 'holmeisk',
+    'canyon', 'holmeisk', 'lake',
 ))
 
 
@@ -272,8 +277,13 @@ def training_map_catalog(game):
         row = maps.get(key)
         if (key == SENSE_LOBBY_KEY or not isinstance(row, dict) or type(row.get("id")) is not int
                 or row["id"] != expected_id
-                or (key not in _HIDDEN_MAPS and row.get("avaliableInTrainingRoom") is not True)):
+                or (key not in _UNLISTED_MAPS and row.get("avaliableInTrainingRoom") is not True)):
             continue
+        if key in classic_maps.MAPS:
+            converted = row.get("spriteFrame") == classic_maps.frame_index(key)
+            if (not classic_maps.matches(row, key)
+                    or not classic_maps.present(Path(game), key, converted=converted)):
+                continue
         if row["id"] in result:
             raise ValueError("Training map catalog contains a duplicate map ID")
         result[row["id"]] = key
@@ -315,10 +325,13 @@ def _load_map_spec(game, key):
     if not isinstance(row, dict):
         raise ValueError(f"Pinned map catalog has no entry for {key}")
     if (row.get("id") != _SUPPORTED[key]
-            or (key not in _HIDDEN_MAPS and key != SENSE_LOBBY_KEY
+            or (key not in _UNLISTED_MAPS and key != SENSE_LOBBY_KEY
                 and row.get("avaliableInTrainingRoom") is not True)):
         raise ValueError(f"Pinned map metadata does not admit {key} for training")
 
+    classic = key in classic_maps.MAPS
+    if classic and not classic_maps.matches(row, key):
+        raise ValueError(f"Pinned classic map {key} has unexpected metadata")
     local_name = row.get("localName")
     if not isinstance(local_name, str):
         raise ValueError(f"Pinned map {key} has no local scene name")
@@ -362,7 +375,7 @@ def _load_map_spec(game, key):
             capture_bonus=int(properties.get('bonusCapture', 0)),
             loss_penalty=int(properties.get('penaltyLoss', 0)))
 
-    for node, comps in active_nodes(data.get("#hierarchy", []), tag):
+    for node, comps in active_nodes(data.get("#hierarchy", []), tag, classic=classic):
         properties = comps.get('CustomPropertiesComponent', {}).get('cpc.properties.archive', {})
         if (point := strategic_point(comps)) is not None:
             strategic_points.append(point)
@@ -383,16 +396,21 @@ def _load_map_spec(game, key):
             render = comps.get("RenderComponent", {}).get("rc.renderObj", {})
             if isinstance(render.get("bbox"), bytes):
                 landscapes.append(render)
-    if len(borders) != 1 or len(terrain_data) != 1 or len(landscapes) != 1:
+    if (len(landscapes) != 1 or len(terrain_data) != (0 if classic else 1)
+            or (len(borders) != 1 and not (key == "ordeal" and not borders))):
         raise ValueError(f"Pinned map {key} has ambiguous border or terrain metadata")
-    border_raw = borders[0].get("mbc.rect")
     bbox_raw = landscapes[0]["bbox"]
-    if not isinstance(border_raw, bytes) or len(border_raw) != 16:
-        raise ValueError(f"Pinned map {key} has an invalid border")
     if len(bbox_raw) != 24:
         raise ValueError(f"Pinned map {key} has an invalid landscape bounds")
-    bounds = struct.unpack("<4f", border_raw)
     bbox = struct.unpack("<6f", bbox_raw)
+    if borders:
+        border_raw = borders[0].get("mbc.rect")
+        if not isinstance(border_raw, bytes) or len(border_raw) != 16:
+            raise ValueError(f"Pinned map {key} has an invalid border")
+        bounds = struct.unpack("<4f", border_raw)
+    else:
+        # The 7.8 ordeal scene has no MapBorderComponent.
+        bounds = bbox[0], bbox[1], bbox[3], bbox[4]
     if not all(math.isfinite(value) for value in (*bounds, *bbox)):
         raise ValueError(f"Pinned map {key} has non-finite bounds")
     x0, z0, y0, x1, z1, y1 = bbox
@@ -401,7 +419,15 @@ def _load_map_spec(game, key):
     if not math.isclose(x1 - x0, z1 - z0, rel_tol=0, abs_tol=1e-4):
         raise ValueError(f"Pinned map {key} has a non-square heightmap domain")
 
-    terrain = terrain_data[0]
+    if classic:
+        # v30 predates TerrainDataComponent. Companion names follow the scene
+        # stem (asia also contains older, unrelated 10_asia.* files).
+        stem = relative_scene.stem
+        terrain = {"tdc.lkaPaths": {"": f"blitz/{stem}.lka"},
+                   "tdc.mkmPath": f"blitz/{stem}.mkm",
+                   "tdc.mapEffectsPath": "blitz/map_effects.yaml"}
+    else:
+        terrain = terrain_data[0]
     lka_paths = terrain.get("tdc.lkaPaths")
     lka_relative = lka_paths.get(tag) if isinstance(lka_paths, dict) else None
     if (lka_relative is None and isinstance(lka_paths, dict)
@@ -494,6 +520,7 @@ def _load_map_spec(game, key):
                    scene_path, geometry_path, lka_path, heightmap_path,
                    mkm_path, effects_path, bounds, bbox, points,
                    "maps.yaml with local camera-clearance adjustment" if key in _LOCAL_SPAWN_ADJUSTMENTS
+                   else "maps.yaml with classic 7v7 adjustments" if key in ("asia", "ordeal")
                    else "maps.yaml", capture_point=capture_points[0] if len(capture_points) == 1 else None,
                    strategic_points=strategic_points,
                    native_strategic_points=native_strategic_points)
@@ -506,25 +533,16 @@ def _spawn_points(key, row):
     teams = []
     for side in ("allies", "enemies"):
         groups = metadata.get(side)
-        group = next((item for item in groups if item.get("respawnNumber") == 1), None) \
-            if isinstance(groups, list) else None
-        if group is None and isinstance(groups, list):
-            # Lagoon's training data contains allied first-wave points and
-            # enemy second-wave points only. The latter still form a valid
-            # opposing spawn set for the local training arena.
-            valid = [item for item in groups if isinstance(item, dict)
-                     and type(item.get("respawnNumber")) is int]
-            group = min(valid, key=lambda item: item["respawnNumber"]) if valid else None
-        raw_points = group.get("points") if isinstance(group, dict) else None
-        if not isinstance(raw_points, list):
+        # Lagoon has only a second wave for the opposing team.
+        waves = sorted((item for item in (groups if isinstance(groups, list) else ())
+                        if isinstance(item, dict) and type(item.get("respawnNumber")) is int
+                        and item["respawnNumber"] >= 1), key=lambda item: item["respawnNumber"])
+        if not waves:
             raise ValueError(f"Pinned map {key} has no first-wave {side} spawns")
-        points = []
-        for point in raw_points:
-            if (not isinstance(point, list) or len(point) != 2
-                    or any(type(value) not in (int, float) or not math.isfinite(value)
-                           for value in point)):
-                raise ValueError(f"Pinned map {key} has malformed {side} spawns")
-            points.append((float(point[0]), float(point[1])))
+        if key in ("asia", "ordeal"):
+            points = _classic_spawns(key, [_wave_points(key, side, wave) for wave in waves])
+        else:
+            points = _wave_points(key, side, waves[0])
         teams.append(tuple(points))
     for (team, slot), (expected, replacement) in _LOCAL_SPAWN_ADJUSTMENTS.get(key, {}).items():
         points = list(teams[team-1])
@@ -533,3 +551,41 @@ def _spawn_points(key, row):
         points[slot] = replacement
         teams[team-1] = tuple(points)
     return tuple(teams)
+
+
+def _wave_points(key, side, wave):
+    raw = wave.get("points")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"Pinned map {key} has no {side} spawns")
+    points = []
+    for point in raw:
+        if (not isinstance(point, list) or len(point) != 2
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in point)):
+            raise ValueError(f"Pinned map {key} has malformed {side} spawns")
+        points.append((float(point[0]), float(point[1])))
+    return points
+
+
+def _classic_spawns(key, waves):
+    """Fill seven slots from nearby authored reinforcements."""
+    def center(group):
+        return tuple(sum(p[i] for p in group) / len(group) for i in (0, 1))
+
+    limit = map_team_capacity(_SUPPORTED[key])
+    if key == 'asia':
+        origin = center(waves[0])
+        extra = (point for wave in waves[1:] for point in wave)
+        return (waves[0] + sorted(extra, key=lambda p: math.dist(origin, p)))[:limit]
+    # Ordeal packs some starts only 4 m apart. Spread each group around its
+    # original centre and skip overlaps so heavy tanks can deploy together.
+    result = []
+    for wave in waves:
+        cx, cz = center(wave)
+        for x, z in wave:
+            candidate = cx + (x-cx)*1.6, cz + (z-cz)*1.6
+            if all(math.dist(candidate, p) >= 10. for p in result):
+                result.append(candidate)
+            if len(result) == limit:
+                return result
+    return result

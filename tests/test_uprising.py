@@ -14,7 +14,8 @@ from solbreaker.arena_commands import decode_input, decode_uprising_target, appl
 from solbreaker.arena_owner import Command
 from solbreaker.arena_owner_game import _KINDS
 from solbreaker.arena_owner_service import _INPUT_OPS
-from solbreaker.battle import (allied_reload_message, arena_update, consumable_message, create_avatar, create_avatar_cell,
+from solbreaker.battle import (allied_reload_message, arena_update, avatar_method, consumable_message,
+                               create_avatar, create_avatar_cell,
                                enemy_reload_visibility_message, event_messages,
                                initial_messages, pb_blob, pb_int, provision_effect_message,
                                reconnect_message_parts, shooting_message,
@@ -687,7 +688,11 @@ class UprisingTests(TestCase):
         world.relocate_training_body.assert_called_once_with(target.entity_id, target.pose, motion=Motion())
         self.assertEqual(target.speed, 0.)
         self.assertEqual(slot.ready_at, 41.)
-        self.assertTrue(any(event.kind == 'orientation_rebased' for event in arena.drain_events()))
+        events = arena.drain_events()
+        self.assertTrue(any(event.kind == 'orientation_rebased' for event in events))
+        payload = event_messages(arena, arena.players[2], events)
+        self.assertIn(avatar_method(18, struct.pack('<III', target.entity_id, 0x2bfb, 0)), payload)
+        self.assertNotIn(avatar_method(18, struct.pack('<III', hunter.entity_id, 0x2bfb, 0)), payload)
 
     def test_time_jump_restores_an_old_pose_health_and_track_state(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)

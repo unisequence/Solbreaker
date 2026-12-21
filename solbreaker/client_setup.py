@@ -97,6 +97,8 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         replay_ui.install(stage)
         scene_quality.install(stage)
         install_registration(stage)
+        from .client_classic_maps import install_available
+        install_available(stage, manifest, destination=destination)
         if windows:
             from .management_tasks import refresh_client_resources
             refresh_client_resources(stage, json.loads(manifest_path.read_text(encoding='utf-8')), 'original')

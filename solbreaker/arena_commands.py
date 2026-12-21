@@ -16,7 +16,7 @@ class ArenaCommand:
 
 # EquipmentParameters oneof in the pinned client. Each nested message has
 # one uint32 field, entity_id, encoded as an unsigned protobuf varint.
-_UPRISING_TARGET_FIELDS = {42: 1, 36: 2, 43: 4}
+_UPRISING_TARGET_FIELDS = {42: 1, 36: 2, 77: 2, 43: 4}
 
 
 def decode_uprising_target(ident, data):

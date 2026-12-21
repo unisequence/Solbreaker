@@ -324,6 +324,7 @@ class UnifiedPhysics:
         terrain = world.terrain
         cfg = {
             'gravity': float(world.GRAVITY),
+            'pitch_acceleration': float(world.pitch_acceleration),
             'skin': float(world.SKIN),
             'step': float(world.STEP),
             'support_reach': float(world.SUPPORT_REACH),

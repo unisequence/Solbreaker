@@ -25,7 +25,7 @@ from .build_info import COMPATIBILITY
 from .connection import atomic_write
 from .replay_inspector import ReplayError, load_replay
 from .replay_viewer import ViewerError, build_viewer_html, resolve_map
-from .desktop_i18n import tr
+from .desktop_i18n import bot_mode_names, tr
 from .roster import LARGE_BATTLE_SIZE, TEAM_SIZE
 
 ASSETS = Path(__file__).with_name('assets')
@@ -510,7 +510,7 @@ class SetupWizard(QDialog):
         self.fields['client'].textChanged.connect(self._update_step1_next)
         first.addLayout(form)
         first.addWidget(label(tr('На одном диске сборка и клиент используют общие файлы (~23 ГБ свободно). '
-                                  'Классические текстуры T49 П (~4 МБ) скачаются автоматически. '
+                                  'Лаунчер также запросит текстуры T49 П и три карты 7.8 (~92 МиБ). '
                                   'Дополнительные танки World of Tanks (~22 ГБ) опциональны и ставятся отдельно.'), 'muted'))
         if sys.platform != 'win32':
             first.addWidget(label(tr('Запуск игры в Linux'), 'subheading'))
@@ -1104,15 +1104,20 @@ class Window(QMainWindow):
         wrap = QWidget()
         wrap.setFixedSize(160, 42)
         wrap.setStyleSheet('background: transparent;')
-        version_text = re.sub(
+        full_version = re.sub(
             r'(a|b|rc)(\d+)$',
             lambda m: '-' + {'a': 'alpha', 'b': 'beta', 'rc': 'rc'}[m[1]] + '.' + m[2],
             __version__,
         )
-        btn = QPushButton(f'v{version_text} · ' + tr('Обновления'), wrap)
+        short_version = re.sub(
+            r'-(alpha|beta|rc)\.(\d+)$',
+            lambda m: {'alpha': 'a', 'beta': 'b', 'rc': 'rc'}[m[1]] + m[2],
+            __version__,
+        )
+        btn = QPushButton(f'v{short_version} · ' + tr('Обновления'), wrap)
         btn.setObjectName('versionBadge')
         btn.setGeometry(0, 4, 160, 34)
-        btn.setToolTip(f'Solbreaker {version_text} — ' + tr('Обновить'))
+        btn.setToolTip(f'Solbreaker {full_version} — ' + tr('Обновить'))
         btn.clicked.connect(self.start_update if self.update_kind else (lambda: self.select(2)))
         self.update_button = btn
 
@@ -1280,7 +1285,7 @@ class Window(QMainWindow):
 
         desc = label(tr(
             'Для игры нужна отдельная сборка Blitz 11.22 (~21 ГБ). '
-            'Обычный Blitz останется без изменений, а классические текстуры T49 П докачаются автоматически.'
+            'Обычный Blitz останется без изменений. Лаунчер также запросит текстуры T49 П и три карты 7.8 (~92 МиБ).'
         ))
         desc.setStyleSheet('color: #c9c5da; font-size: 14px;')
         col.addWidget(desc)
@@ -1563,6 +1568,9 @@ class Window(QMainWindow):
         self.remember_login.toggled.connect(self.change_login_preference)
         login_row.addWidget(self.remember_login)
         login_row.addStretch()
+        self.bot_mode_button = button(tr('Бой с ботами…'), self.choose_bot_mode)
+        self.bot_mode_button.setObjectName('heroLink')
+        login_row.addWidget(self.bot_mode_button)
         self.banner.bottom_controls.addLayout(login_row)
 
         # Compact quick tools row on banner
@@ -1673,6 +1681,33 @@ class Window(QMainWindow):
 
     def configure_server(self):
         self.start_wizard(reuse_client=prepared_client(self.manager.settings))
+
+    def choose_bot_mode(self):
+        import sqlite3
+        from .storage import local_bot_modes, save_local_bot_mode
+        if not self.own.isChecked() or self.manager.busy:
+            return
+        lab = Path(self.manager.settings.state).expanduser()
+        title = tr('Правила боя с ботами')
+        try:
+            accounts = local_bot_modes(lab)
+            index = 0
+            if len(accounts) > 1:
+                nicknames = [name for _, name, _ in accounts]
+                selected, ok = QInputDialog.getItem(self, title, tr('Выбери локального игрока'),
+                                                    nicknames, 0, False)
+                if not ok:
+                    return
+                index = nicknames.index(selected)
+            ident, _, current = accounts[index]
+            names = bot_mode_names()
+            options = list(names.values())
+            choice, ok = QInputDialog.getItem(self, title, tr('Режим следующего боя с ботами'),
+                                              options, options.index(names[current]), False)
+            if ok:
+                save_local_bot_mode(lab, ident, list(names)[options.index(choice)])
+        except (OSError, ValueError, sqlite3.Error) as error:
+            self.error(error)
 
     def change_login_preference(self, checked):
         try:
@@ -3200,6 +3235,12 @@ class Window(QMainWindow):
         self.server_choice.setEnabled(not self.manager.busy)
         self.server_setup_button.setEnabled(not self.manager.busy)
         status = self.manager.server_status()
+        offline = status in ('Сервер остановлен', 'Ошибка запуска сервера')
+        self.bot_mode_button.setVisible(local and states[2])
+        self.bot_mode_button.setEnabled(offline and not self.manager.busy)
+        self.bot_mode_button.setToolTip(
+            tr('Режим следующего боя с ботами')
+            if offline else tr('Когда сервер запущен, режим можно изменить в ангаре.'))
         can_prepare = local and self.manager.can_prepare_maps
         self.prepare_maps_button.setVisible(can_prepare)
         self.prepare_maps_button.setEnabled(not self.manager.busy and

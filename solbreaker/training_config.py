@@ -23,7 +23,8 @@ FILE_NAME = 'training.json'
 PROVING_GROUND_MODE = 8
 # HellGames is a registered arcade queue in the pinned client.
 SENSE_QUEUE = 23
-# Gravitizing (ID 42) hosts the standalone Tank Football mode card.
+# Hangar queue IDs are independent of the mode sent in CreateAvatar.
+# The stadium borrows card 42. Bots use queue 7 even for Gravitizing.
 FOOTBALL_QUEUE = 42
 FOOTBALL_ID = 110
 FOOTBALL_KEY = 'solbreaker_football'
@@ -31,7 +32,8 @@ PROVING_GROUND_ID = 107
 PROVING_GROUND_KEY = 'solbreaker_proving_ground'
 MAX_BYTES = 4096
 MODES = ('target', 'bots')
-BATTLE_MODES = ('elimination', 'encounter', 'supremacy', 'gravity', 'big_boss', 'mad_games', 'uprising')
+BATTLE_MODES = ('elimination', 'encounter', 'supremacy', 'gravity', 'big_boss', 'mad_games', 'uprising',
+                'gravitizing')
 SHARED_BATTLE_MODES = (*BATTLE_MODES, SENSE_MODE)
 # The player occupies one slot of team 1.
 MAX_ENEMIES = TEAM_SIZE
@@ -144,6 +146,11 @@ class TrainingConfig:
         if self.map is None:
             return None
         matches = [ident for ident, key in catalog.items() if key == self.map]
+        if not matches:
+            # A saved choice can outlive an optional 7.8 installation.
+            from .classic_maps import MAPS
+            if self.map in MAPS:
+                return None
         if len(matches) != 1:
             raise ValueError(f'Training map {self.map} is not in the map catalog')
         return matches[0]

@@ -322,6 +322,7 @@ solbreaker/assets/build-11.22.0.1379_7407169-files.json.gz
 solbreaker/assets/chevron-down-dark.svg
 solbreaker/assets/chevron-down-light.svg
 solbreaker/assets/clapper-icon.packed.webp
+solbreaker/assets/classic-7.8-files.json
 solbreaker/assets/engine-ids-11.22.json
 solbreaker/assets/fish-icon.packed.webp
 solbreaker/assets/icon-source.json
@@ -381,6 +382,8 @@ solbreaker/catalog.py
 solbreaker/certificate_authorities.py
 solbreaker/chat_commands.py
 solbreaker/cipher.py
+solbreaker/classic_map_sprites.py
+solbreaker/classic_maps.py
 solbreaker/cli.py
 solbreaker/client_atmosphere.py
 solbreaker/client_battle_settings.py
@@ -388,6 +391,7 @@ solbreaker/client_battle_setup.py
 solbreaker/client_boss_supply.py
 solbreaker/client_bot_mode.py
 solbreaker/client_branding.py
+solbreaker/client_classic_maps.py
 solbreaker/client_dll.py
 solbreaker/client_garage.py
 solbreaker/client_lock.py
@@ -414,6 +418,7 @@ solbreaker/consumables.py
 solbreaker/control_preferences.py
 solbreaker/crew.py
 solbreaker/datagram.py
+solbreaker/dava_classic_scene.py
 solbreaker/dava_proving_scene.py
 solbreaker/dava_scene.py
 solbreaker/desktop.py
@@ -436,6 +441,7 @@ solbreaker/flight.py
 solbreaker/football.py
 solbreaker/football_map.py
 solbreaker/garage.py
+solbreaker/gravity.py
 solbreaker/hit_effects.py
 solbreaker/housekeeping.py
 solbreaker/impact_native.py
@@ -666,6 +672,7 @@ tests/test_account_sync.py
 tests/test_autocannon.py
 tests/test_ammo_migration.py
 tests/test_ammo_resupply.py
+tests/test_alpha2_fixes.py
 tests/test_arena_input_queue.py
 tests/test_arena_owner_settlement.py
 tests/test_ballistics.py
@@ -676,6 +683,7 @@ tests/test_bot_combat.py
 tests/test_camouflage.py
 tests/test_captures.py
 tests/test_chat_commands.py
+tests/test_classic_maps.py
 tests/test_client_dll.py
 tests/test_client_garage.py
 tests/test_client_repairs.py
@@ -690,6 +698,7 @@ tests/test_discovery.py
 tests/test_engine_migration.py
 tests/test_flight.py
 tests/test_football.py
+tests/test_gravitizing.py
 tests/test_hit_marks.py
 tests/test_housekeeping.py
 tests/test_item_strings.py

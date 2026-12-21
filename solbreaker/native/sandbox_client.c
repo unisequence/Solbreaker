@@ -3617,7 +3617,7 @@ void THISCALL sandbox_boss_menu_open(void *menu, uint32_t action) {
      * (Proving Ground and the voting lobby) and virtual (Sense FFA). */
     if (avatar) {
         uint8_t mode = *(const uint8_t *)((uintptr_t)avatar + 0xd9);
-        if (mode == 1 || mode == 2 || mode == 8 || mode == 21 || mode == 23 || mode == 27 || mode == 42)
+        if (mode == 1 || mode == 2 || mode == 8 || mode == 21 || mode == 23 || mode == 24 || mode == 27 || mode == 42)
             ((ShowExit)(0x01656770u + delta))(menu);
     }
     boss_respawn_menu(menu, delta);
@@ -3696,8 +3696,9 @@ static const char *room_parse_options(const NativeString *value, RoomOptions *se
             if (room_prefix(text + 6, "big_boss]")) mode = 4;
             if (room_prefix(text + 6, "mad_games]")) mode = 5;
             if (room_prefix(text + 6, "uprising]")) mode = 6;
-            if (room_prefix(text + 6, "sense_leakage]")) mode = 7;
-            if (room_prefix(text + 6, "sense_watch]")) mode = 8;
+            if (room_prefix(text + 6, "gravitizing]")) mode = 7;
+            if (room_prefix(text + 6, "sense_leakage]")) mode = 8;
+            if (room_prefix(text + 6, "sense_watch]")) mode = 9;
         } else if (room_prefix(text, "[lives ")) {
             lives = room_prefix(text + 7, "unlimited]");
         } else if (room_prefix(text, "[ammo ")) {

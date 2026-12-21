@@ -56,7 +56,9 @@ RESULTS_RESOURCES = (RESULTS_FOOTER, RESULTS_LABEL, RESULTS_TABLE, RESULTS_ROW, 
 SENSE_RESULT_CONTESTANT_LIMIT = 18  # Archived matches can still have 18 contestants.
 EQUIPMENT_CATALOG = "XML/item_defs/vehicles/common/"
 GRAVITY_ABILITIES = EQUIPMENT_CATALOG + "consumables/lunar.xml.dvpl"
-SENSE_EFFECT_CATALOGS = (GRAVITY_ABILITIES, *(EQUIPMENT_CATALOG + path + ".xml.dvpl" for path in (
+GRAVITIZING_PROVISIONS = EQUIPMENT_CATALOG + "provisions/gravitizing.xml.dvpl"
+GRAVITY_CATALOGS = (GRAVITY_ABILITIES, GRAVITIZING_PROVISIONS)
+SENSE_EFFECT_CATALOGS = (*GRAVITY_CATALOGS, *(EQUIPMENT_CATALOG + path + ".xml.dvpl" for path in (
     "consumables/madgames", "consumables/hellgames", "consumables/bossmode",
     "provisions/madgames", "provisions/hellgames", "provisions/bossmode")))
 AVATAR_RATING = "UI/Screens3/Lobby/Hangar/PlayerAvatarWithRating.yaml.dvpl"
@@ -76,7 +78,7 @@ HIDDEN_SECTIONS = ("crew_skills", "clans", "tournaments")
 PROVING_GROUND_MAP_NAME = '#maps:solbreaker_proving_ground:06_rudniki_rd/solbreaker_proving_ground.sc2'
 SENSE_LOBBY_MAP_NAME = '#maps:solbreaker_sense_lobby:06_rudniki_rd/solbreaker_sense_lobby.sc2'
 LOCAL_MAP_STRING_PREFIXES = ("#maps:user_map:", "#maps:solbreaker_proving_ground:",
-                             "#maps:solbreaker_sense_lobby:")
+                             "#maps:solbreaker_sense_lobby:", "#maps:asia:", "#maps:ordeal:", "#maps:lake:")
 CAMO_SHOP = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflagesShop.yaml.dvpl"
 CAMO_PRICE_FOOTER = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflagesPriceFooter.yaml.dvpl"
 CAMO_ITEM = "UI/Screens3/Lobby/Inventory/Camouflages/CamouflageItem.yaml.dvpl"
@@ -94,7 +96,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 64
+SANDBOX_BINDINGS_VERSION = 65
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -309,7 +311,8 @@ BATTLE_LOADING_MODES = {
     'arcade': 'MadGames',
     'hellgames': 'Uprising',
     'bossmode': 'BigBoss',
-    'gravitizing': 'Gravity',
+    'Lunar': 'Gravity',
+    'gravitizing': 'Gravitizing',
     'virtual': 'Sense',
 }
 BATTLE_LOADING_STRINGS = {
@@ -371,6 +374,12 @@ def _sandbox_binding_strings(relative):
             for key, value in SANDBOX_BINDING_STRINGS[relative].items()}
 
 
+def _gravitizing_engines():
+    from .uprising import GRAVITIZING_UPGRADES
+
+    return {str(item.compact_id >> 8): item for item in GRAVITIZING_UPGRADES if item.family == 'engine'}
+
+
 def _local_labels(relative):
     from .client_battle_setup import STRINGS as setup_strings
 
@@ -400,6 +409,11 @@ def _local_labels(relative):
         **{key: values[index] for key, values in SENSE_ITEM_NOTICE_STRINGS.items()},
         **COMMUNITY_STRINGS[relative],
     }
+    for ident, engine in _gravitizing_engines().items():
+        speed = f'+{engine.speed_kmh:g}'
+        labels[f'Local/Gravitizing/Engine/{ident}'] = (
+            f'%(engine__power) к мощности двигателя.\n{speed} км/ч к максимальной скорости.' if index else
+            f'%(engine__power) to engine power.\n{speed} km/h to top speed.')
     labels['gameplaymode/Supremacy'] = labels['Local/BattleLoading/Supremacy']
     return labels
 
@@ -777,11 +791,21 @@ def _sense_effect_catalog(source, relative):
         if equipment.tag in names and (mode_filter := equipment.find('gameModeFilter')) is not None:
             if mode_filter.find('virtual') is None:
                 ElementTree.SubElement(mode_filter, 'virtual')
+    if relative == GRAVITIZING_PROVISIONS:
+        # Stock 11.22 cards point at the stronger Hellgames descriptions.
+        # Leave those strings alone and correct only the combined catalog.
+        engines = _gravitizing_engines()
+        for item in root:
+            ident = item.findtext('id')
+            if ident in engines:
+                item.find('description').text = f'Local/Gravitizing/Engine/{ident}'
+                item.find('display_params/engine__power').text = str(round((engines[ident].engine - 1.) * 100))
     if relative == GRAVITY_ABILITIES:
         jump = root.find('gravityJump')
         if jump is None or jump.findtext('id') != str(GRAVITY_JUMP_SPEC.ident):
             raise ValueError('Unsupported Lunar ability catalog')
-        # Match the thruster offered in battle. Blitz has four vehicle classes.
+        # Tier limits belong to the server's Lunar assignment.
+        # The same item can be issued independently by the other sandboxes.
         vehicle_filter = jump.find('vehicleFilter')
         vehicle_filter.clear()
         exclude = ElementTree.SubElement(vehicle_filter, 'exclude')
@@ -1338,6 +1362,9 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
         patches.update(_fallback_locale_patches(source, server_name(manifest)))
     else:
         patches.update(community_icon_patches())
+        for relative in GRAVITY_CATALOGS:
+            if (data/relative).is_file():
+                patches[relative] = patched_resource(data/relative, relative)
     for relative in SANDBOX_BINDING_STRINGS:
         strings = yaml.load(dvpl.read(data/relative), Loader=_StringsLoader)
         strings.update(CONSUMABLE_STRINGS[relative])

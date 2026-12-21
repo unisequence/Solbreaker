@@ -36,6 +36,14 @@ class SenseEffectTests(TestCase):
         self.assertIn(battle.arena_update(18, battle.pb_blob(17, mode)), result)
         self.assertNotIn(b'bossmode', result)
 
+    def test_shared_hellgames_cloak_uses_sense_effects(self):
+        cloak = uprising.MOONWALK.compact_id
+        effect = BattleEvent('uprising_cloak_fx', self.owner.entity_id,
+                             data={'compact_id': cloak, 'active': True, 'at': 1.})
+        expected = battle.provision_effect_message(self.owner.entity_id, cloak, argument=1)
+        self.assertIn(expected, battle.event_messages(self.arena, self.arena.players[1], (effect,)))
+        self.assertNotIn(expected, battle.event_messages(self.arena, self.arena.players[2], (effect,)))
+
     def test_owner_backend_keeps_cloaked_vehicle_motion_private(self):
         arena = self.arena
         arena.team_spotting = arena.sense_spotting = False

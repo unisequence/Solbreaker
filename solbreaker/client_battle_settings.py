@@ -109,7 +109,8 @@ def _difficulty_row(name, value, event, *, conditional=True):
     ], conditional=conditional)
 
 
-RULES_CAPTION = ('when localRules == 6 -> localize("Local/BattleSettings/Uprising"), '
+RULES_CAPTION = ('when localRules == 7 -> localize("Local/BattleSettings/Gravitizing"), '
+                 'localRules == 6 -> localize("Local/BattleSettings/Uprising"), '
                  'localRules == 5 -> localize("Local/BattleSettings/MadGames"), '
                  'localRules == 4 -> localize("Local/BattleSettings/BigBoss"), '
                  'localRules == 3 -> localize("Local/BattleSettings/Gravity"), '
@@ -123,13 +124,13 @@ ROOM_AMMO_VALUE = '(when roomAmmoOverride >= 0 -> roomAmmoOverride, roomInitialA
 ROOM_TEAM_VALUE = '(when roomTeamOverride >= 0 -> roomTeamOverride, roomInitialLargeTeams)'
 TEAM_VALUE = f'(when localBotSetup -> localLargeTeams, {ROOM_TEAM_VALUE})'
 ROOM_DIFFICULTY_VALUE = '(when roomDifficultyOverride >= 0 -> roomDifficultyOverride, roomInitialDifficulty)'
-ROOM_BOT_LIMIT = f'(when {ROOM_MODE_VALUE} >= 7 -> 9, {ROOM_TEAM_VALUE} == 1 -> 29, {TEAM_SIZE})'
+ROOM_BOT_LIMIT = f'(when {ROOM_MODE_VALUE} >= 8 -> 9, {ROOM_TEAM_VALUE} == 1 -> 29, {TEAM_SIZE})'
 ROOM_MINUTES_VALUE = '(when roomMinutesOverride >= -1 -> roomMinutesOverride, roomInitialMinutes)'
 ROOM_BOT_VALUES = {
     team: f'min({ROOM_BOT_LIMIT}, (when roomBots{team}Override >= 0 -> roomBots{team}Override, roomInitialBots{team}))'
     for team in (1, 2)
 }
-ROOM_RULES_CAPTION = (f'when {ROOM_MODE_VALUE} >= 7 -> localize("Local/Sense/Title"), '
+ROOM_RULES_CAPTION = (f'when {ROOM_MODE_VALUE} >= 8 -> localize("Local/Sense/Title"), '
                       + RULES_CAPTION[5:].replace('localRules', ROOM_MODE_VALUE)
                       .replace('/Capture"', '/Encounter"'))
 ROOM_SAVE_CAPTION = (
@@ -237,11 +238,11 @@ def _room_duration_settings(root):
         _button('Toggle', f'when {TEAM_VALUE} == 1 -> {label("ThirtyTanks")}, {label("StandardTeams")}',
                 'LocalRoomToggleTeams', 190)], conditional=False)
     for row in (teams, duration, ammo):
-        row['bindings'] = [['visible', f'{mode_value} < 7']]
+        row['bindings'] = [['visible', f'{mode_value} < 8']]
     pilot = _row('LocalSensePilot', 'Local/Sense/Watch', [
-        _button('Toggle', f'when {ROOM_MODE_VALUE} == 8 -> {label("AmmoOn")}, {label("AmmoOff")}',
+        _button('Toggle', f'when {ROOM_MODE_VALUE} == 9 -> {label("AmmoOn")}, {label("AmmoOff")}',
                 'LocalSenseTogglePilot', 190)], conditional=False)
-    pilot['bindings'] = [['visible', f'not localBotSetup and {ROOM_MODE_VALUE} >= 7']]
+    pilot['bindings'] = [['visible', f'not localBotSetup and {ROOM_MODE_VALUE} >= 8']]
     bots = [_counter_row(f'LocalRoomBots{team}',
                          f'Local/BattleSettings/{"Allies" if team == 1 else "Enemies"}', value,
                          f'LocalRoomBots{team}Less', f'LocalRoomBots{team}More', conditional=False)
@@ -260,8 +261,9 @@ def _room_duration_settings(root):
             button['components']['UILongTapComponent'] = {
                 'pressTimeout': .35, 'repeatDelay': .12, 'longTapEvent': event}
     # The native save callback reads this field separately from the notes.
-    mode_tag = ('(when localRoomRules == 8 -> "[mode sense_watch] ", '
-                'localRoomRules == 7 -> "[mode sense_leakage] ", '
+    mode_tag = ('(when localRoomRules == 9 -> "[mode sense_watch] ", '
+                'localRoomRules == 8 -> "[mode sense_leakage] ", '
+                'localRoomRules == 7 -> "[mode gravitizing] ", '
                 'localRoomRules == 6 -> "[mode uprising] ", '
                 'localRoomRules == 5 -> "[mode mad_games] ", '
                 'localRoomRules == 4 -> "[mode big_boss] ", '
@@ -399,16 +401,34 @@ def patch_form(document):
     _order_settings_rows(root)
 
 
-BOT_MODE_KEYS = ('Elimination', 'Encounter', 'Supremacy', 'Gravity', 'BigBoss', 'MadGames', 'Uprising')
+STANDARD_MODE_KEYS = ('Elimination', 'Encounter', 'Supremacy')
+BOT_MODE_KEYS = ('Elimination', 'Encounter', 'Supremacy', 'Gravity', 'BigBoss', 'MadGames', 'Uprising',
+                 'Gravitizing')
 MODE_KEYS = (*BOT_MODE_KEYS, 'Sense')
-MODE_ART = ('regular', 'regular', 'regular', 'moongame', 'bossmode', 'madgames', 'hellgames', 'sense_leakage')
+MODE_ART = ('regular', 'regular', 'regular', 'moongame', 'bossmode', 'madgames', 'hellgames',
+            'gravitizing', 'sense_leakage')
+MODE_DESCRIPTION_KEYS = {
+    'Elimination': '#arenas:type/noBase/description',
+    'Encounter': '#arenas:type/domination/description',
+    'Supremacy': '#arenas:type/supremacy/description',
+    'Gravity': 'hangar/battleType/moonFightShortDescription',
+    'BigBoss': 'hangar/battleType/bossmodeShortDescription',
+    'MadGames': 'hangar/battleType/MadGamesShortDescription',
+    'Uprising': 'hangar/battleType/hellgamesShortDescription',
+    'Gravitizing': 'hangar/battleType/gravitizingShortDescription',
+    'Sense': 'Local/BattleSettings/ModeDescriptionSense',
+}
 
 
 def _mode_picker(root):
-    """Show a preview over the same form while preserving its draft settings."""
+    """Show a categorized card-grid mode picker over the form while preserving draft settings."""
     local_vars = root['components']['UIDataLocalVarsComponent']['data']
-    local_vars[:] = [row for row in local_vars if row[1] not in ('modePickerOpen', 'modePreview')]
-    local_vars.extend([['bool', 'modePickerOpen', 'false'], ['int', 'modePreview', '0']])
+    local_vars[:] = [row for row in local_vars if row[1] not in ('modePickerOpen', 'modePreview', 'modeCategory')]
+    local_vars.extend([
+        ['bool', 'modePickerOpen', 'false'],
+        ['int', 'modePreview', '0'],
+        ['int', 'modeCategory', '0'],
+    ])
     root['children'][:] = [node for node in root['children'] if node.get('name') != 'LocalModePicker']
     for row in _walk(root):
         if row.get('name') in ('LocalRules', 'LocalRoomRules'):
@@ -437,80 +457,118 @@ def _mode_picker(root):
                 'drawType': 'DRAW_SCALE_TO_RECT'}},
         }
 
-    panels = []
-    neighbors = []
-    room_tabs = []
-    bot_tabs = []
-    tab_gap = 6
-    room_tab_width = min(150, (820 - tab_gap * (len(MODE_KEYS)-1)) // len(MODE_KEYS))
-    room_tabs_left = (840 - len(MODE_KEYS)*room_tab_width - (len(MODE_KEYS)-1)*tab_gap) / 2
-    bot_tab_width = min(150, (820 - tab_gap * (len(BOT_MODE_KEYS)-1)) // len(BOT_MODE_KEYS))
-    bot_tabs_left = (840 - len(BOT_MODE_KEYS)*bot_tab_width - (len(BOT_MODE_KEYS)-1)*tab_gap) / 2
-    for index, (key, art) in enumerate(zip(MODE_KEYS, MODE_ART)):
-        title = label('Title', key, 'header3 text-color-white', 286., 42.)
+    def title_expr(key):
         if key == 'Sense':
-            title['bindings'][0][1] = 'localize("Local/Sense/Title")'
+            return 'localize("Local/Sense/Title")'
+        base = f'localize("Local/BattleSettings/{key}")'
         if key == 'Encounter':
-            title['bindings'][0][1] = ('when localBotSetup -> localize("Local/BattleSettings/Capture"), '
-                                       + title['bindings'][0][1])
-        description = label('ModeSummary', f'ModeDescription{key}', 'text2-small text-color-white', 328., 40.)
-        panels.append({
-            'class': 'UIControl', 'name': f'ModeCard{index}', 'input': True,
-            'position': [277., 67.], 'size': [286., 374.],
+            return f'when localBotSetup -> localize("Local/BattleSettings/Capture"), {base}'
+        return base
+
+    def desc_expr(key):
+        return f'localize("{MODE_DESCRIPTION_KEYS.get(key, f"Local/BattleSettings/ModeDescription{key}")}")'
+
+    def make_card(prefix, index, key, art, col, row_idx):
+        card_w, card_h = 256., 104.
+        gap_x, gap_y = 14., 12.
+        x = 22. + col * (card_w + gap_x)
+        y = row_idx * (card_h + gap_y)
+        card_title = _boss_label('Title', key, 'header3 text-color-white', 10.,
+                                 align='LEFT', left=86., right=10., height=30.)
+        card_title['bindings'] = [['UITextComponent.text', title_expr(key)]]
+        card_desc = _boss_label('Summary', f'ModeDescription{key}', 'text2-small text-color-white', 40.,
+                                align='LEFT', left=86., right=10., height=52.)
+        card_desc['bindings'] = [['UITextComponent.text', desc_expr(key)]]
+        card_desc['components']['UITextComponent']['multiline'] = 'MULTILINE_ENABLED'
+        card_desc['components']['UITextComponent']['align'] = ['LEFT', 'TOP']
+        card_desc['components']['UITextComponent']['color'] = [.78, .85, .90, 1.]
+        selected_frame = {
+            'class': 'UIControl', 'name': 'SelectedBorder', 'input': False,
+            'position': [0., 0.], 'size': [card_w, card_h],
             'bindings': [['visible', f'modePreview == {index}']],
+            'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [1.0, .54, .14, 1.]}},
+        }
+        inner = {
+            'class': 'UIControl', 'name': 'Inner', 'input': False,
+            'position': [2., 2.], 'size': [card_w - 4., card_h - 4.],
+            'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [.08, .11, .14, 1.]}},
+            'children': [
+                artwork(art, 4., 4., 72., 92.),
+                card_title,
+                card_desc,
+            ],
+        }
+        card = {
+            'class': 'UIControl', 'name': f'{prefix}Card{index}', 'input': True,
+            'position': [x, y], 'size': [card_w, card_h],
             'components': {
-                'Background': {'drawType': 'DRAW_FILL', 'color': [.08, .11, .13, 1.]},
-                'UIInputEventComponent': {'onTouchUpInside': 'LocalApplyModePicker'},
+                'Background': {'drawType': 'DRAW_FILL', 'color': [.17, .24, .30, 1.]},
+                'UIInputEventComponent': {'onTouchUpInside': f'LocalPreviewMode{index}'},
                 'Sound': {'touchUpInside': 'GUI/buttons/choose'},
             },
-            'children': [
-                artwork(art, 18., 6., 250., 328.),
-                {'class': 'UIControl', 'name': 'CaptionShade', 'input': False,
-                 'position': [0., 278.], 'size': [286., 96.],
-                 'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [.04, .055, .07, .95]}}},
-                title, description,
-            ],
-        })
-        for offset, side, x in ((-1, 'Previous', 63.), (1, 'Next', 621.)):
-            neighbor_title = label('Title', key, 'header3 text-color-white', 204., 29.)
-            neighbor_title['bindings'][0][1] = title['bindings'][0][1]
-            room_preview = (index - offset) % len(MODE_KEYS)
-            bot_preview = (index - offset) % len(BOT_MODE_KEYS)
-            visible = f'not localBotSetup and modePreview == {room_preview}' if key == 'Sense' else (
-                f'modePreview == (when localBotSetup -> {bot_preview}, {room_preview})')
-            neighbors.append({
-                'class': 'UIControl', 'name': f'{side}Preview{index}', 'input': True,
-                'position': [x, 113.], 'size': [156., 233.],
-                'bindings': [['visible', visible]],
-                'components': {'UIInputEventComponent': {'onTouchUpInside': f'Local{side}Mode'}},
-                'children': [
-                    artwork(art, 0., 0., 156., 205.),
-                    {'class': 'UIControl', 'name': 'Shade', 'input': False,
-                     'size': [156., 233.], 'components': {
-                         'Background': {'drawType': 'DRAW_FILL', 'color': [.035, .05, .065, .65]}}},
-                    neighbor_title,
-                ],
-            })
-        tab_title = ('localize("Local/BattleSettings/ModeTabMadGames")'
-                     if key == 'MadGames' else title['bindings'][0][1])
-        room_tab = _button(f'ModeTab{index}', tab_title, f'LocalPreviewMode{index}', room_tab_width)
-        room_tab['children'][0]['components'] = {'UITextComponent': {'fitting': 'FITTING_REDUCE'}}
-        room_tab['bindings'] = [
-            ['classes', f'when modePreview == {index} -> '
-                        '"button button-color-orange", "button button-color-gray"'],
-            ['visible', 'not localBotSetup'],
+            'children': [selected_frame, inner],
+        }
+        if key == 'Sense':
+            card['bindings'] = [['visible', 'not localBotSetup']]
+        return card
+
+    def build_grid(name, category_index, indices):
+        cards = [
+            make_card(name, idx, MODE_KEYS[idx], MODE_ART[idx], pos % 3, pos // 3)
+            for pos, idx in enumerate(indices)
         ]
-        room_tabs.append(place(room_tab, room_tabs_left + (room_tab_width + tab_gap) * index, 461))
-        if key != 'Sense':
-            bot_tab = _button(f'BotModeTab{index}', tab_title, f'LocalPreviewMode{index}', bot_tab_width)
-            bot_tab['children'][0]['components'] = {'UITextComponent': {'fitting': 'FITTING_REDUCE'}}
-            bot_tab['bindings'] = [
-                ['classes', f'when modePreview == {index} -> '
-                            '"button button-color-orange", "button button-color-gray"'],
-                ['visible', 'localBotSetup'],
-            ]
-            bot_tabs.append(place(bot_tab, bot_tabs_left + (bot_tab_width + tab_gap) * index, 461))
-    tabs = [*room_tabs, *bot_tabs]
+        return {
+            'class': 'UIControl', 'name': name, 'input': False,
+            'position': [0., 124.], 'size': [840., 348.],
+            'bindings': [['visible', f'modeCategory == {category_index}']],
+            'children': cards,
+        }
+
+    all_indices = list(range(len(MODE_KEYS)))
+    std_indices = [i for i, key in enumerate(MODE_KEYS) if key in STANDARD_MODE_KEYS]
+    fun_indices = [i for i, key in enumerate(MODE_KEYS) if key not in STANDARD_MODE_KEYS]
+
+    grids = [
+        build_grid('GridAll', 0, all_indices),
+        build_grid('GridStandard', 1, std_indices),
+        build_grid('GridFun', 2, fun_indices),
+    ]
+
+    cat_tabs = []
+    cat_specs = (
+        (0, 'ModeCatAll', 'LocalModeCat0'),
+        (1, 'ModeCatStandard', 'LocalModeCat1'),
+        (2, 'ModeCatFun', 'LocalModeCat2'),
+    )
+    cat_w, cat_gap = 256., 14.
+    for cat_idx, str_key, event_name in cat_specs:
+        tab = _button(str_key, f'localize("Local/BattleSettings/{str_key}")', event_name, cat_w)
+        tab['size'] = [cat_w, 44.]
+        tab['components']['SizePolicy']['verticalValue'] = 44.
+        tab['bindings'] = [[
+            'classes',
+            f'when modeCategory == {cat_idx} -> "button button-color-orange", "button button-color-gray"',
+        ]]
+        cat_tabs.append(place(tab, 22. + cat_idx * (cat_w + cat_gap), 66.))
+
+    summary_panels = []
+    for index, key in enumerate(MODE_KEYS):
+        summary_label = _boss_label('Text', f'ModeDescription{key}', 'text2-small text-color-white', 4.,
+                                    align='LEFT', left=14., right=14., height=36.)
+        summary_label['bindings'] = [[
+            'UITextComponent.text',
+            f'({title_expr(key)}) + " — " + {desc_expr(key)}',
+        ]]
+        summary_panels.append({
+            'class': 'UIControl', 'name': f'ModeSummaryRow{index}', 'input': False,
+            'position': [22., 480.], 'size': [796., 44.],
+            'bindings': [['visible', f'modePreview == {index}']],
+            'components': {'Background': {'drawType': 'DRAW_FILL', 'color': [.055, .08, .10, 1.]}},
+            'children': [summary_label],
+        })
+
+    select_btn = _button('Select', 'localize("Local/BattleSettings/ModeSelect")', 'LocalApplyModePicker', 190)
+    select_btn['classes'] = 'button button-color-orange'
 
     root['children'].append({
         'class': 'UIControl', 'name': 'LocalModePicker', 'input': False,
@@ -530,14 +588,13 @@ def _mode_picker(root):
                 'Background': {'drawType': 'DRAW_FILL', 'color': [.09, .12, .14, 1.]},
             },
             'children': [
-                label('Heading', 'Rules', 'header2 text-color-white', 12., 48.), *neighbors, *panels,
-                place(_button('Previous', '"<"', 'LocalPreviousMode', 48), 228, 204),
-                place(_button('Next', '">"', 'LocalNextMode', 48), 564, 204),
-                *tabs,
+                label('Heading', 'Rules', 'header2 text-color-white', 12., 44.),
+                *cat_tabs,
+                *grids,
+                *summary_panels,
                 place(_button('Cancel', 'localize("Local/BattleSettings/ModeCancel")',
-                              'LocalCloseModePicker', 190), 221, 539),
-                place(_button('Select', 'localize("Local/BattleSettings/ModeSelect")',
-                              'LocalApplyModePicker', 190), 429, 539),
+                              'LocalCloseModePicker', 190), 221, 540),
+                place(select_btn, 429, 540),
             ],
         }],
     })
@@ -600,17 +657,21 @@ action LocalDifficultyNext()
 }
 action LocalOpenModePicker()
 {
-    ChangeData(modePreview, when localBotSetup -> localRules, @ROOM_MODE@ >= 7 -> 7, @ROOM_MODE@);
+    ChangeData(modePreview, when localBotSetup -> localRules, @ROOM_MODE@ >= 8 -> 8, @ROOM_MODE@);
+    ChangeData(modeCategory, 0);
     ChangeData(modePickerOpen, true);
 }
+action LocalModeCat0() { ChangeData(modeCategory, 0); }
+action LocalModeCat1() { ChangeData(modeCategory, 1); }
+action LocalModeCat2() { ChangeData(modeCategory, 2); }
 action LocalCloseModePicker() { ChangeData(modePickerOpen, false); }
-action LocalSenseTogglePilot() { ChangeData(roomModeOverride, when @ROOM_MODE@ == 8 -> 7, 8); }
+action LocalSenseTogglePilot() { ChangeData(roomModeOverride, when @ROOM_MODE@ == 9 -> 8, 9); }
 action LocalPreviousMode() { ChangeData(modePreview, (modePreview + @MODE_COUNT@ - 1) % @MODE_COUNT@); }
 action LocalNextMode() { ChangeData(modePreview, (modePreview + 1) % @MODE_COUNT@); }
 action LocalApplyModePicker()
 {
     if (localBotSetup) { ChangeData(localRules, modePreview); DirectEvent("LocalSync", "."); }
-    else { ChangeData(roomModeOverride, when modePreview == 7 and @ROOM_MODE@ == 8 -> 8, modePreview); }
+    else { ChangeData(roomModeOverride, when modePreview == 8 and @ROOM_MODE@ == 9 -> 9, modePreview); }
     ChangeData(modePickerOpen, false);
 }
 action LocalNoop() {}
@@ -704,7 +765,7 @@ STRINGS = {
            'Easy': 'Easy', 'Normal': 'Normal', 'Hard': 'Hard', 'Capture': 'Base capture',
            'Elimination': 'Elimination', 'Encounter': 'Encounter',
            'Supremacy': 'Supremacy', 'Gravity': 'Gravity Force', 'BigBoss': 'Big Boss', 'MadGames': 'Mad Games',
-           'Uprising': 'Uprising',
+           'Uprising': 'Uprising', 'Gravitizing': 'Gravitizing',
            'Save': 'Save', 'Saved': 'Settings saved', 'Create': 'Create',
            'Lives': 'Lives per tank', 'Duration': 'Battle duration', 'Minutes': 'min', 'ModeDefault': 'Mode default',
            'SingleLife': 'One life', 'Endless': 'Unlimited', 'NoTimer': 'No limit',
@@ -718,7 +779,7 @@ STRINGS = {
            'Easy': 'Лёгкая', 'Normal': 'Обычная', 'Hard': 'Сложная', 'Capture': 'Захват базы',
            'Elimination': 'Перестрелка', 'Encounter': 'Встречный бой',
            'Supremacy': 'Превосходство', 'Gravity': 'Гравитация', 'BigBoss': 'Большой босс', 'MadGames': 'Безумные игры',
-           'Uprising': 'Возрождение',
+           'Uprising': 'Возрождение', 'Gravitizing': 'Гравитайзинг',
            'Save': 'Сохранить', 'Saved': 'Настройки сохранены', 'Create': 'Создать',
            'Lives': 'Жизни на танк', 'Duration': 'Время боя', 'Minutes': 'мин', 'ModeDefault': 'По режиму',
            'SingleLife': 'Одна жизнь', 'Endless': 'Без ограничений', 'NoTimer': 'Без лимита',
@@ -730,20 +791,24 @@ STRINGS = {
 
 
 STRINGS['en'].update(PolygonSettings='Polygon settings', ModeCancel='Cancel', ModeSelect='Select', ModeTabMadGames='Mad Games',
+                     ModeCatAll='All modes', ModeCatStandard='Standard', ModeCatFun='Fun modes',
                      ModeDescriptionSense='Free-for-all with random abilities, respawns and map voting.',
                      ModeDescriptionElimination='Destroy the enemy team.',
                      ModeDescriptionEncounter='Capture the base or destroy the enemy team.',
                      ModeDescriptionSupremacy='Capture control points to earn team points.',
                      ModeDescriptionGravity='Low gravity and a jump ability.',
+                     ModeDescriptionGravitizing='Low gravity, three lives and a choice of upgrades after death.',
                      ModeDescriptionBigBoss='Five roles with special abilities and respawns.',
                      ModeDescriptionMadGames='Speed boosts, dashes and reinforced ramming.',
                      ModeDescriptionUprising='Three lives and abilities that grow stronger between respawns.')
 STRINGS['ru'].update(PolygonSettings='Настройки Полигона', ModeCancel='Отмена', ModeSelect='Выбрать', ModeTabMadGames='Безумие',
+                     ModeCatAll='Все режимы', ModeCatStandard='Обычные', ModeCatFun='Фан-режимы',
                      ModeDescriptionSense='Каждый за себя, случайные способности, возрождение и голосование за карту.',
                      ModeDescriptionElimination='Уничтожь команду противника.',
                      ModeDescriptionEncounter='Захвати базу или уничтожь противников.',
                      ModeDescriptionSupremacy='Захватывай точки и набирай очки команды.',
                      ModeDescriptionGravity='Низкая гравитация и прыжок танка.',
+                     ModeDescriptionGravitizing='Низкая гравитация, три жизни и выбор усилений после гибели.',
                      ModeDescriptionBigBoss='Пять ролей со способностями и возрождениями.',
                      ModeDescriptionMadGames='Ускорение, рывки и усиленный таран.',
                      ModeDescriptionUprising='Три жизни и выбор усилений перед возрождением.')
@@ -768,6 +833,10 @@ for locale, respawn, title in (('en', 'RESPAWN', 'Choose a role'), ('ru', 'РЕ�
                     strings[f'{key}L{level}'] = amount + unit
             else:
                 strings[key] = value + unit
+
+# Keep mixed-case titles for the desktop launcher before the DAVA
+# controls below convert headings to uppercase.
+BOT_MODE_NAMES = {locale: tuple(labels[key] for key in BOT_MODE_KEYS) for locale, labels in STRINGS.items()}
 
 for translations in STRINGS.values():
     for key, value in translations.items():
@@ -1031,7 +1100,7 @@ def patch_room(document):
                       if c.get('name') == 'HorizContainer2'), 1)
     panel['children'].insert(insert_at, row)
 
-BATTLE_SETTINGS_UI_VERSION = 83
+BATTLE_SETTINGS_UI_VERSION = 84
 
 
 def upgrade_form(lab, manifest, *, use_external_source=True):

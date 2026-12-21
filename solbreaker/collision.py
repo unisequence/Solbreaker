@@ -223,7 +223,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
 
     def __init__(self, assets, terrain, player_position=None, target_position=None, *, vehicles=None,
                  incremental=False, vehicle_assets=None, experimental_ground_impacts=None,
-                 visibility=False, gravity=9.81, collision_zone=None,
+                 visibility=False, gravity=9.81, pitch_acceleration=0., collision_zone=None,
                  large_battle=False, tank_collisions=True):
         self.tank_collisions = tank_collisions
         self.collision_zone = collision_zone
@@ -232,6 +232,9 @@ class CollisionWorld(_CollisionDynamicsMixin):
         if not math.isfinite(gravity) or gravity <= 0.:
             raise ValueError('World gravity must be positive and finite')
         self.GRAVITY = gravity
+        if not math.isfinite(pitch_acceleration) or pitch_acceleration < 0.:
+            raise ValueError('Airborne pitch acceleration must be finite and nonnegative')
+        self.pitch_acceleration = pitch_acceleration
         self.GROUND_LATERAL_GRIP = 1.8 * math.sqrt(gravity * CollisionWorld.GRAVITY)
         self.vehicle_assets = dict(vehicle_assets or {})
         available_cpus = (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity')
@@ -1024,7 +1027,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
             self.set_pose(self.bodies[entity], previous)
         return None
 
-    def can_resume_pose(self, entity, pose, *, grounded):
+    def can_resume_pose(self, entity, pose, *, grounded, recorded=False):
         """Validate the exact attitude and altitude against the live map."""
         if not self._inside(pose, entity):
             return False
@@ -1033,6 +1036,12 @@ class CollisionWorld(_CollisionDynamicsMixin):
             floor = self._unified_physics.ground_pose(entity, x, z, pose.yaw, y)
             gap = y - floor.position[1]
             compression = self.SUSPENSION_TRAVEL if grounded else 0.
+            if recorded and grounded:
+                # The recovery fit uses a level track footprint. On slopes
+                # the actual pitched hull can sit below it by more than the
+                # suspension travel (0.16–0.23 m on Mines). Only a recorded
+                # grounded pose may use the full support envelope.
+                compression = self.SUPPORT_REACH
             if gap < -compression - self.SKIN or (grounded and gap > self.SUPPORT_REACH):
                 return False
             return self._unified_physics.pose_clear(entity, pose)

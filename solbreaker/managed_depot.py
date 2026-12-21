@@ -130,6 +130,17 @@ def is_managed_source(path):
             and path.name == f'{STEAM_MANIFEST}-{marker["fingerprint"][:16]}')
 
 
+def original_download(path):
+    """Locate optional depots left alongside a launcher-managed download."""
+    if is_managed_source(path):
+        source = (_marker(path) or {}).get('source')
+        if isinstance(source, str):
+            candidate = Path(source)
+            if candidate.is_absolute() and candidate.name == DEPOT_FOLDER and '..' not in candidate.parts:
+                return candidate
+    return None
+
+
 def _tree(path):
     return resource_tree_facts(path, include_change_time=False)['fingerprint']
 

@@ -162,7 +162,8 @@ def build(tag, output, native_archive, linux_native=None, windows_physics=None,
         launcher = work/f'Solbreaker-{version}-linux-x86_64.zip'
         windows = work/f'Solbreaker-{version}-windows-x64.zip'
         server = work/f'Solbreaker-{version}-server-windows-x64.zip'
-        package(launcher, client_dll=client_dll, depot_bundle=depot['linux-x64'])
+        package(launcher, linux_native=linux_native, linux_contact=linux_contact,
+                client_dll=client_dll, depot_bundle=depot['linux-x64'])
         windows_inputs = dict(windows_native=native,
                               windows_runtime=work, windows_physics=windows_physics,
                               windows_armor=windows_armor, windows_contact=windows_contact)

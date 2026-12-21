@@ -2,6 +2,7 @@
 import math
 import random
 
+from ..gravity import PRACTICE_COOLDOWN
 from ..consumables import ConsumableSpec, ConsumableState, GRAVITY_JUMP_SPEC, READY
 from ..consumables import gravity_jump
 from .ability import Ability, Activation
@@ -200,7 +201,8 @@ class AbilityLoadouts:
         chosen = (pending[1] if pending and pending[0] == vehicle.generation
                   else self._draw(vehicle, vehicle.generation))
         vehicle.consumables = (*equipment, *((None,) * (3 - len(equipment))),
-                               *(ConsumableState(a.spec) for a in chosen))
+                               *(ConsumableState(a.spec, cooldown_limit=PRACTICE_COOLDOWN
+                                                 if a.spec is GRAVITY_JUMP_SPEC else None) for a in chosen))
         vehicle.sense_ability_life = vehicle.generation
         for ability, state in zip(chosen, vehicle.consumables[3:]):
             if ability.on_spawn:

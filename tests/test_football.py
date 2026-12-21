@@ -293,6 +293,83 @@ class FootballTests(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(active_bots), 10)
 
+    def test_stadium_descriptor_is_registered_and_checked_once(self):
+        import hashlib
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from solbreaker import dev_map
+        from solbreaker.football_map import DESCRIPTOR
+
+        with TemporaryDirectory() as tmp:
+            lab = Path(tmp).resolve()
+            client = lab / 'client'
+            client.mkdir()
+            descriptor = lab / DESCRIPTOR
+            descriptor.parent.mkdir()
+            manifest = {'client': str(client)}
+            self.assertEqual(dev_map.dev_map_specs_for_lab(manifest, lab), ())
+            resources = {}
+            for name in ('scene', 'geometry', 'heightmap'):
+                (client / name).write_bytes(name.encode())
+                resources[name] = hashlib.sha256(name.encode()).hexdigest()
+            descriptor.write_text(json.dumps(dict(format='solbreaker-dev-map/v1', name=KEY,
+                base_key=KEY, wire_id=MAP_ID, files=resources, team_spawns=SPAWNS)))
+            spec = MapSpec(KEY, MAP_ID, '', '', client, client/'scene', client/'geometry',
+                           None, client/'heightmap', None, None, (-190, -190, 190, 190), (), (), '')
+            with (patch.object(dev_map, 'load_map_spec', return_value=spec),
+                  patch.object(dev_map, '_check_landscape_heightmap')):
+                for explicit in (False, True):
+                    if explicit:
+                        manifest['dev_map_manifests'] = [DESCRIPTOR]
+                    loaded, = dev_map.dev_map_specs_for_lab(manifest, lab)
+                    self.assertEqual((loaded.key, loaded.map_id, loaded.team_spawns), (KEY, 110, SPAWNS))
+                (client/'geometry').write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                    dev_map.dev_map_specs_for_lab(manifest, lab)
+
+    def test_explicit_stadium_does_not_inherit_gravitizing(self):
+        arena = Arena([dict(id=1, nickname='Home')], b'', SimpleNamespace(height=lambda x, z: 0.),
+                      map_spec=Pitch(), now=1., solo=True, training=TrainingConfig(
+                          mode='bots', battle_mode='gravitizing', map=KEY, enemies=3, allies=2))
+        self.addCleanup(arena.close)
+        self.assertTrue(arena.football_mode)
+        self.assertFalse(arena.gravity_mode)
+        self.assertIsNone(arena.uprising)
+        self.assertEqual(arena.battle_mode, 'encounter')
+
+    def test_stadium_card_and_gravitizing_battle_use_distinct_routes(self):
+        from solbreaker import battle, profile
+        from solbreaker.training_config import FOOTBALL_ID, FOOTBALL_QUEUE
+
+        state = {'revision': 1, 'credits': 0}
+        inv = {'descriptor': '01', 'shells': []}
+        cfg = TrainingConfig(mode='bots', battle_mode='gravitizing', enemies=7, allies=6)
+        cache = profile.account_snapshot(None, None, state, inv, proving_ground=True,
+                                         bot_rules=cfg.battle_mode)['cache']['gameModes']
+        self.assertEqual(FOOTBALL_QUEUE, 42)
+        self.assertEqual(cache[42]['description'], profile.FOOTBALL_DESCRIPTION)
+        self.assertFalse(cache[42].get('arcadeAbilities'))
+        self.assertEqual(cache[7]['arcadeAbilities'], 'gravitizing')
+        self.assertEqual(cfg.for_game_mode(7), cfg)
+        self.assertEqual(cfg.for_game_mode(42).map_id({FOOTBALL_ID: KEY}), 110)
+        for queue, pitch, mode, size in ((42, Pitch(), 1, 6), (7, None, 42, 14)):
+            with self.subTest(queue=queue):
+                arena = Arena([dict(id=1, nickname='One')], b'', SimpleNamespace(height=lambda x, z: 0.),
+                              map_spec=pitch, now=1., solo=True, training=cfg.for_game_mode(queue))
+                self.addCleanup(arena.close)
+                self.assertEqual(arena.football_mode, queue == FOOTBALL_QUEUE)
+                self.assertEqual(arena.gravity_mode, queue == 7)
+                self.assertEqual(arena.uprising is not None, queue == 7)
+                self.assertEqual(len(arena.vehicles), size)
+                p = arena.players[1]
+                avatar = battle.create_avatar({'nickname': p.nickname}, p.avatar_id, arena.unique_id,
+                                              arena.client_map_id, game_mode=mode)
+                payload = battle.initial_messages(arena, p)
+                self.assertTrue(payload.startswith(avatar))
+                self.assertEqual(b'gravitizing' in payload, queue == 7)
+
     def test_football_queue_mode_defaults_to_3v3_on_stadium(self):
         from solbreaker.training_config import FOOTBALL_KEY, FOOTBALL_QUEUE
         cfg = TrainingConfig().for_game_mode(FOOTBALL_QUEUE)

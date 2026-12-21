@@ -107,6 +107,7 @@ def _dev_map_paths(manifest):
 
 
 def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
+    from .football_map import DESCRIPTOR as FOOTBALL_DESCRIPTOR, KEY as FOOTBALL_KEY
     from .lobbymap import DESCRIPTOR, KEY
 
     lab = Path(lab).resolve(strict=True)
@@ -122,8 +123,9 @@ def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
     with descriptor.open(encoding="utf-8") as stream:
         document = json.load(stream)
     names = ("physics_lab", "user_map", "solbreaker_proving_ground")
-    if descriptor_path == DESCRIPTOR:
-        names = (KEY,)
+    dedicated = {DESCRIPTOR: KEY, FOOTBALL_DESCRIPTOR: FOOTBALL_KEY}.get(descriptor_path)
+    if dedicated:
+        names = (dedicated,)
     if (not isinstance(document, dict) or document.get("format") not in
             ("solbreaker-dev-map/v1", "blitz-dev-map/v1")
             or document.get("name") not in names):
@@ -157,8 +159,8 @@ def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
     if not required <= checked:
         raise ValueError("Development map must hash its scene, geometry and heightmap")
     _check_landscape_heightmap(spec)
-    if descriptor_path == DESCRIPTOR and spec.key != KEY:
-        raise ValueError("Sense Leakage lobby must use its dedicated map")
+    if dedicated and spec.key != dedicated:
+        raise ValueError(f"{dedicated} must use its dedicated map")
     spawns = _team_spawns(document.get("team_spawns"), spec.bounds, 9 if spec.key == KEY else 7)
     return replace(spec, team_spawns=spawns,
                    spawn_source=f"{document['name']} dev overlay",
@@ -167,10 +169,11 @@ def _load_dev_map(manifest, lab, descriptor_path) -> MapSpec:
 
 def dev_map_specs_for_lab(manifest, lab) -> tuple[MapSpec, ...]:
     """Load every hash-checked development map opted into this isolated lab."""
+    from .football_map import DESCRIPTOR as FOOTBALL_DESCRIPTOR
     from .lobbymap import DESCRIPTOR as LOBBY_DESCRIPTOR
     from .proving_ground_map import DESCRIPTOR
     paths = _dev_map_paths(manifest)
-    for descriptor in (DESCRIPTOR, LOBBY_DESCRIPTOR):
+    for descriptor in (DESCRIPTOR, LOBBY_DESCRIPTOR, FOOTBALL_DESCRIPTOR):
         if descriptor not in paths and (Path(lab)/descriptor).exists():
             paths = (*paths, descriptor)
     specs = tuple(_load_dev_map(manifest, lab, path) for path in paths)

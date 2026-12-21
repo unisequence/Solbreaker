@@ -33,11 +33,22 @@ def finish(options):
     game = Path(options['game']) if not resource_client else None
     facts = inspect_game(game) if game is not None else None
     host = ipv4(options['host'])
-    if not options['skip_build']:
+    if options['skip_build']:
+        report('Проверяем нативные библиотеки…')
+        try:
+            verify_native()
+        except ValueError:
+            if sys.platform == 'win32':
+                raise
+            report('Нативные библиотеки не найдены — собираем…')
+            subprocess.run([sys.executable, ROOT/'tools/build_native.py', '--jobs', str(options['jobs'])], check=True)
+            report('Проверяем нативные библиотеки…')
+            verify_native()
+    else:
         report('Собираем нативные библиотеки физики…')
         subprocess.run([sys.executable, ROOT/'tools/build_native.py', '--jobs', str(options['jobs'])], check=True)
-    report('Проверяем нативные библиотеки…')
-    verify_native()
+        report('Проверяем нативные библиотеки…')
+        verify_native()
     if state.exists():
         manifest = json.loads((state/'manifest.json').read_text(encoding='utf-8'))
         if (not options['resume'] or (facts is not None and

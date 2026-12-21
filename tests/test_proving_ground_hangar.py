@@ -74,6 +74,23 @@ class ProvingGroundHangarTests(unittest.TestCase):
         self.assertEqual(base.server.training_config.map, 'rudniki')
         base.begin_load.assert_called_once()
 
+    def test_stadium_queue_overrides_gravitizing_without_altering_saved_recipe(self):
+        from solbreaker.training_config import FOOTBALL_ID, FOOTBALL_KEY, FOOTBALL_QUEUE
+
+        base = self.endpoint()
+        cfg = TrainingConfig(mode='bots', battle_mode='gravitizing', map='rudniki', allies=6, enemies=7)
+        base.server.training_config = cfg
+        with self.assertRaisesRegex(BattleRefused, 'not installed'):
+            base.start_battle(1, base.clients[1], map_id=-1, game_mode=FOOTBALL_QUEUE)
+        base.map_specs[FOOTBALL_ID] = SimpleNamespace(map_id=FOOTBALL_ID, key=FOOTBALL_KEY)
+        base.map_catalog[FOOTBALL_ID] = FOOTBALL_KEY
+        for queue, ident in ((FOOTBALL_QUEUE, FOOTBALL_ID), (7, 6)):
+            base.start_battle(1, base.clients[1], map_id=-1, game_mode=queue)
+            options = base.arenas.create.call_args.kwargs
+            self.assertEqual(options['map_spec'].map_id, ident)
+            self.assertEqual(options['training'], cfg.for_game_mode(queue))
+            self.assertEqual(base.server.training_config, cfg)
+
     def test_missing_map_refuses_stale_selection(self):
         base = self.endpoint()
         del base.map_catalog[PROVING_GROUND_ID]
@@ -81,9 +98,11 @@ class ProvingGroundHangarTests(unittest.TestCase):
             base.start_battle(1, base.clients[1], map_id=-1, game_mode=PROVING_GROUND_MODE)
         base.arenas.create.assert_not_called()
 
-    def test_random_bots_omit_proving_ground(self):
+    def test_random_bots_omit_special_maps(self):
+        from solbreaker import football_map, lobbymap
         base = self.endpoint()
-        base.server.training_config = TrainingConfig(mode='bots')
+        base.map_catalog.update({football_map.MAP_ID: football_map.KEY, lobbymap.MAP_ID: lobbymap.KEY})
+        base.server.training_config = TrainingConfig(mode='bots', battle_mode='gravitizing')
         with patch('secrets.choice', side_effect=lambda rows: rows[0]) as choice:
             base.start_battle(1, base.clients[1], map_id=-1, game_mode=7)
         self.assertEqual(choice.call_args.args[0], (6,))

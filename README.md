@@ -3,18 +3,18 @@
 ![Solbreaker](solbreaker/assets/launcher-cover.png)
 
 <!-- release-download:start -->
-[Download 0.8.0-alpha.1](https://github.com/unisequence/Solbreaker/releases/tag/v0.8.0-alpha.1)
+[Download 0.8.0-alpha.2](https://github.com/unisequence/Solbreaker/releases/tag/v0.8.0-alpha.2)
 <!-- release-download:end -->
 
 [All releases](https://github.com/unisequence/Solbreaker/releases) ·
 [Руководство на русском](README.ru.md) ·
 [Report a bug](https://github.com/unisequence/Solbreaker/issues/new/choose)
 
-**0.8.0-alpha.1** targets WoT Blitz **11.22.0.1379_7407169**. The stable 0.7.4 release uses Blitz 11.21. If you already play on 0.7.4, [upgrade your existing installation](docs/INSTALL.md#upgrading-from-blitz-1121) to reuse your game files and keep your profile and mods.
+**0.8.0-alpha.2** targets WoT Blitz **11.22.0.1379_7407169**. The stable 0.7.4 release uses Blitz 11.21. If you already play on 0.7.4, [upgrade your existing installation](docs/INSTALL.md#upgrading-from-blitz-1121) to reuse your game files and keep your profile and mods.
 
 Host your own WoT Blitz server with all tanks, 1,078 camouflages and 56 attachments unlocked. Play 7×7 bot battles, training rooms, Tank Football and **Proving Ground**. Custom tank presets and sandbox controls for flight, target spawning, teleportation and time stop are available from the start.
 
-For a fresh 11.22 install, open the **0.8.0-alpha.1** pre-release under [All releases](https://github.com/unisequence/Solbreaker/releases) and download **`Solbreaker.exe`** from **Assets**.
+For a fresh 11.22 install, open the **0.8.0-alpha.2** pre-release under [All releases](https://github.com/unisequence/Solbreaker/releases) and download **`Solbreaker.exe`** from **Assets**.
 
 ## Getting started on Windows 10 & 11
 

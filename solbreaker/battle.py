@@ -7,7 +7,7 @@ import math
 
 from .account import pickle_document, variable16
 from .battle_events import event_messages
-from . import big_boss, mad_games, uprising
+from . import big_boss, gravity, mad_games, uprising
 from .sense_leakage import media as sense_media
 from .mercury import packed_blob, variable8
 from .motion import vehicle_snapshot
@@ -24,7 +24,7 @@ VEHICLE_ID = 200
 TARGET_ID = 201
 SPACE_ID = 1
 FINISH_REASONS = {'capture': 2, 'timeout': 3, 'supremacy': 6, 'supremacy_timeout': 7,
-                  'leave': 5, 'disconnect': 5}
+                  'leave': 5, 'disconnect': 5, 'gravitizing_lives': 11}
 
 
 def varint(value):
@@ -162,7 +162,8 @@ def create_avatar(account, avatar_id=AVATAR_ID, arena_id=1, map_id=6, *, game_mo
     properties = (packed_blob(account["nickname"].encode())
                   + struct.pack("<QI", arena_id, map_id)
                   + packed_blob(pickle_document({"mouseEnabled": True}))
-                  + struct.pack("<BH", 0, 0)
+                  # Captured 11.22 Avatar base fields immediately before arenaExtraData.
+                  + struct.pack("<BH", 0, 5 if game_mode == uprising.GRAVITIZING_CLIENT_MODE else 0)
                   + packed_blob(pickle_document({}))
                   # +0xd8 is observer mode, NOT arena bonus type. Nonzero
                   # makes AvatarGameLogic ignore ammo, reload and health RPCs.
@@ -258,6 +259,15 @@ def provision_effect_message(entity_id, compact_id, *, argument=0):
     return avatar_method(45, packed_blob(pb_blob(1, child)))
 
 
+def uprising_effect_message(state, entity_id, compact_id, argument):
+    # 11.22 mode 42 uses the fixed-width Avatar18 equipment effect.
+    # Avatar45 alone draws Dust Devil in the scene without notifying the
+    # rotated player's HUD in Uprising.
+    if state is not None and (state.gravitizing or compact_id == uprising.TORNADO.compact_id):
+        return avatar_method(18, struct.pack('<III', entity_id, compact_id, argument))
+    return provision_effect_message(entity_id, compact_id, argument=argument)
+
+
 def sense_timed_ability_fx_message(entity_id, compact_id, active):
     # Stock short handlers use their own start/stop argument convention.
     # The local bridge reserves 2/3 for timed-only native extras.
@@ -341,8 +351,10 @@ def vehicle_client_effects_message(arena, entity_id, effects):
     # snapshot. The client extrapolates its clock during loading and can be
     # a few tick-sync wraps ahead, so leave room in its local expiry timer.
     entries = []
+    # In mode 42 the HUD displays the real 10 s or 13.3 s target timer.
+    margin = 0. if getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING else 30.
     for key, kind, start, end in effects:
-        times = b'\x0d' + struct.pack('<f', start-arena.epoch) + b'\x15' + struct.pack('<f', end-start+30.)
+        times = b'\x0d' + struct.pack('<f', start-arena.epoch) + b'\x15' + struct.pack('<f', end-start+margin)
         entries.append(packed_blob(pickle_document((key, pb_blob(2, pb_blob(kind, times))))))
     return b'\x12' + struct.pack('<I', entity_id) + variable8(158+17, bytes([len(entries)])+b''.join(entries))
 
@@ -351,11 +363,14 @@ def vehicle_property(entity_id, number, payload):
     return b"\x12" + struct.pack("<I", entity_id) + bytes([158 + number]) + payload
 
 
-def health_changed(entity_id, health, attacker=VEHICLE_ID, *, healing_marker=False):
+def health_changed(entity_id, health, attacker=VEHICLE_ID, *, healing_marker=False, reason=0):
     # Vehicle method 1 / 0x16a929c: i16 new HP, u32 attacker, u8 reason.
     # Send after property3: set_health caches old HP for the UI damage delta.
     # The remote VehicleUIObject displays a positive delta only for reason 6 or 7.
-    return b'\x12'+struct.pack('<IBhIB',entity_id,60,health,attacker,6 if healing_marker else 0)
+    # Mode 42 uses reason 1 for Blood Trail, 7 for Rewind, 9 for respawn.
+    if not reason and healing_marker:
+        reason = 6
+    return b'\x12'+struct.pack('<IBhIB',entity_id,60,health,attacker,reason)
 
 
 def received_damage_message(entity_id, attacker, damage, *, outcome=None, blocked_damage=0,
@@ -608,10 +623,12 @@ def battle_chat_config():
     return arena_update(25, pb_blob(22, b''.join(pb_int(field, 1) for field in (1, 3, 5, 6, 7))))
 
 
-# The loading screen styles distinguish the pinned client's regular,
-# training, and gravitizing modes. Supremacy uses the map's gameplay flag.
+# Arena and results IDs, never hangar queues. In particular, queue 42
+# routes to the stadium, while only Gravitizing sends 42 in CreateAvatar.
+# Supremacy uses the map's gameplay flag.
 BATTLE_CLIENT_MODES = {
-    'encounter': 1, 'sense_leakage': 21, 'gravity': 42,
+    'encounter': 1, 'sense_leakage': 21, gravity.MODE: gravity.CLIENT_GAME_MODE,
+    uprising.GRAVITIZING: uprising.GRAVITIZING_CLIENT_MODE,
     big_boss.MODE: big_boss.CLIENT_GAME_MODE,
     mad_games.MODE: mad_games.CLIENT_GAME_MODE,
     uprising.MODE: uprising.CLIENT_GAME_MODE,
@@ -630,7 +647,7 @@ def initial_messages(arena, player):
     elif arcade:
         game_mode = mad_games.CLIENT_GAME_MODE
     elif resurrection is not None:
-        game_mode = uprising.CLIENT_GAME_MODE
+        game_mode = BATTLE_CLIENT_MODES[resurrection.mode]
         lives = resurrection.remaining(player.vehicle_id)
     result = create_avatar({'nickname':player.nickname},player.avatar_id,arena.unique_id,
                            getattr(arena,'client_map_id',getattr(arena,'map_id',6)),
@@ -656,10 +673,19 @@ def initial_messages(arena, player):
         if boss.tickets:
             mode += pb_int(10, big_boss.TICKETS) + pb_int(11, big_boss.TICKETS)
         result += arena_update(18, pb_blob(17, mode))
+    elif resurrection is not None:
+        # Avatar48, op 18, GameModeData. Mode 42 selects Hellgames HUD
+        # and respawns, with its own item catalog and map capability flags.
+        name = b'gravitizing' if resurrection.gravitizing else uprising.CLIENT_GAMEPLAY
+        mode = (pb_int(4, future_respawns(uprising.STARTING_LIVES)) + pb_blob(5, name)
+                + pb_blob(7, uprising.CLIENT_GAMEPLAY) + pb_blob(8, name))
+        if resurrection.gravitizing:
+            mode += pb_int(9, 1) + pb_int(10, 300) + pb_int(11, 1000) + pb_int(12, 1)
+        else:
+            mode += pb_int(12, arena.base_capture is not None)
+        result += arena_update(18, pb_blob(17, mode))
     elif getattr(arena, 'gravity_mode', False):
-        # The native ShortClientEffect handler for consumable 44 is installed
-        # only for gameplayBehavior lunar (3). Keep the Gravity lobby mode.
-        mode = (pb_blob(5, b'gravitizing') + pb_blob(7, b'lunar') + pb_blob(8, b'lunar')
+        mode = (pb_blob(5, b'Lunar') + pb_blob(7, b'lunar') + pb_blob(8, b'lunar')
                 + pb_int(9, arena.supremacy is not None) + pb_int(12, arena.base_capture is not None))
         result += arena_update(18, pb_blob(17, mode))
     elif arcade:
@@ -668,12 +694,6 @@ def initial_messages(arena, player):
         arcade_name = mad_games.CLIENT_GAMEPLAY
         mode = (pb_blob(5, arcade_name) + pb_blob(7, arcade_name) + pb_blob(8, arcade_name)
                 + pb_int(9, arena.supremacy is not None) + pb_int(12, arena.base_capture is not None))
-        result += arena_update(18, pb_blob(17, mode))
-    elif resurrection is not None:
-        # Native mode table at 0x7088df maps hellgames to enum 23.
-        name = uprising.CLIENT_GAMEPLAY
-        mode = (pb_int(4, future_respawns(uprising.STARTING_LIVES)) + pb_blob(5, name) + pb_blob(7, name)
-                + pb_blob(8, name) + pb_int(12, arena.base_capture is not None))
         result += arena_update(18, pb_blob(17, mode))
     return result
 
@@ -728,6 +748,14 @@ def boss_lives_message(lives):
     # Private Avatar property 20 (respawnsLeft). The native HUD shows one
     # heart for the current tank, with additional hearts for future spawns.
     return b'\x13\xb2' + bytes([future_respawns(lives)])
+
+
+def gravitizing_team_lives(arena, team):
+    # Avatar48 op 21 is the team's remaining lives, including vehicles
+    # waiting for a respawn. The private heart counter is a separate field.
+    lives = arena.uprising_team_lives(team)
+    row = pb_int(1, team) + (pb_int(2, lives) if lives else b'')
+    return arena_update(21, pb_blob(18, row))
 
 
 def uprising_elixir_message(balance):
@@ -803,11 +831,11 @@ def vehicle_spawn_parts(arena, vehicle, alias, *, pose=None, health=None, viewer
         effects = boss.vehicle_effects(vehicle.entity_id)
     elif resurrection is not None:
         effects = resurrection.vehicle_effects(vehicle.entity_id)
-        if vehicle.entity_id in resurrection.curses and pose is vehicle.pose:
-            yield provision_effect_message(vehicle.entity_id, uprising.CURSE.compact_id)
+        if not resurrection.gravitizing and vehicle.entity_id in resurrection.curses and pose is vehicle.pose:
+            yield uprising_effect_message(resurrection, vehicle.entity_id, resurrection.curse.compact_id, 0)
         if pose is vehicle.pose and vehicle.mad_cloaked:
             if cloak := uprising.active_cloak(vehicle, arena.simulation_time):
-                yield provision_effect_message(entity, cloak.compact_id, argument=1)
+                yield uprising_effect_message(resurrection, entity, cloak.compact_id, 1)
     else:
         effects = mad_games.irradiation_effects(
             getattr(arena, 'mad_irradiated', {}).get(vehicle.entity_id))
@@ -848,6 +876,8 @@ def spawn_message_parts(arena, player, *, include_owner_state=True):
     boss = getattr(arena, 'big_boss', None)
     if boss is not None:
         parts.extend(team_points_message(team, score) for team, score in enumerate(boss.tickets, 1))
+    elif getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING:
+        parts.extend(gravitizing_team_lives(arena, team) for team in (1, 2))
     elif getattr(arena, 'unlimited_lives', False) and arena.supremacy is None:
         parts.append(team_kill_score(arena, player))
     for alias,v in present:
@@ -911,7 +941,9 @@ def _sense_item_snapshot(arena, player, vehicle):
 
 
 def _observer_health(arena, player, vehicle):
-    if (uprising.effects(arena) is not None and vehicle.team != player.team
+    effects = uprising.effects(arena)
+    # Gravitizing uses native modifier 88, including during reconnect.
+    if (effects is not None and not effects.gravitizing and vehicle.team != player.team
             and uprising.active(vehicle, uprising.PLAY_DEAD, arena.simulation_time)):
         return 0
     return vehicle.health
@@ -1069,14 +1101,15 @@ def _passive_ability_message(compact_id):
 
 
 def uprising_passive_message(state, entity):
+    passives = state.catalog if state.gravitizing else (uprising.ENEMY_RELOAD, uprising.DUPLET, uprising.GHOST)
     return b''.join(_passive_ability_message(upgrade.compact_id)
-                    for upgrade in (uprising.ENEMY_RELOAD, uprising.DUPLET, uprising.GHOST)
-                    if state.has(entity, upgrade))
+                    for upgrade in passives if not upgrade.cooldown and state.has(entity, upgrade))
 
 
 def uprising_shot_upgrade_messages(state, entity, now):
+    seconds = int if state.gravitizing else math.ceil
     return b''.join(consumable_message(compact_id, COOLDOWN if remaining else READY,
-                                       math.ceil(remaining), math.ceil(total))
+                                       seconds(remaining), seconds(total))
                     for compact_id, remaining, total in state.shot_upgrade_statuses(entity, now))
 
 
@@ -1093,6 +1126,9 @@ def active_equipment_message(arena, vehicle, equipment=None, *, entity_id=None):
     public_ids = {18: 9, 14: 10, 80: 189, 29: 63, 45: 105, 27: 61,
                   33: 66, 28: 62, 73: 169, 21: 49, 22: 53, 23: 54, 24: 55, 25: 57, 26: 58,
                   uprising.RESPAWN_CLOAK.ident: 94, 75: mad_games.REFLECTOR_MODIFIER}
+    combined = getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING
+    if combined:
+        public_ids.update(uprising.GRAVITIZING_INDICATORS)
     entries = []
     if equipment is None:
         equipment = tuple(row for row in arena.equipment_state(vehicle) if row[1] == ACTIVE)
@@ -1100,8 +1136,9 @@ def active_equipment_message(arena, vehicle, equipment=None, *, entity_id=None):
         # Public effects stop on COOLDOWN, even when the owning slot can
         # already return to READY under the sandbox cooldown limit.
         state = ACTIVE if state == ACTIVE else COOLDOWN
-        entries.append(struct.pack('<BBdf', public_ids[ident], state, started-arena.epoch,
-                                   duration if state == ACTIVE else 0.))
+        if state != ACTIVE and not (combined and ident in uprising.GRAVITIZING_INDICATORS):
+            duration = 0.
+        entries.append(struct.pack('<BBdf', public_ids[ident], state, started-arena.epoch, duration))
     payload = bytes([len(entries)]) + b''.join(entries)
     # Dynamic entity properties have a VARIABLE8 header outside createEntity.
     entity = vehicle_wire_id(arena, vehicle.entity_id) if entity_id is None else entity_id
@@ -1566,6 +1603,8 @@ def reconnect_message_parts(arena, player, *, refresh_period=True, kept_timed_fx
     if getattr(arena, 'mad_games_mode', False) and own.mad_revenge:
         parts.append(revenge_targets_message(arena, own))
     if (resurrection := getattr(arena, 'uprising', None)) is not None:
+        if resurrection.gravitizing:
+            parts.append(sandbox_advertisement(arena, account_id=player.account_id))
         parts.append(uprising_elixir_message(resurrection.elixir(own.entity_id)))
         time_left = max(0., arena.respawn_at.get(own.entity_id, 0.) - arena.simulation_time)
         if time_left and not arena.finished_at:
@@ -1584,6 +1623,8 @@ def reconnect_message_parts(arena, player, *, refresh_period=True, kept_timed_fx
         parts.append(gravity_traps_message(public_gravity_traps(arena)))
         if player.vehicle_id in boss.bosses:
             parts.append(boss_lives_message(boss.lives[player.vehicle_id]))
+    elif getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING:
+        parts.extend(gravitizing_team_lives(arena, team) for team in (1, 2))
     elif getattr(arena, 'unlimited_lives', False) and arena.supremacy is None:
         parts.append(team_kill_score(arena, player))
     battle_seconds = 0 if getattr(arena, 'endless', False) else arena.battle_seconds
@@ -1663,6 +1704,8 @@ def reconnect_message_parts(arena, player, *, refresh_period=True, kept_timed_fx
                     arena, 'track_repair_status', lambda _: ())(vehicle):
                 parts.append(module_repair_message(vehicle.entity_id, extra, progress, duration))
         parts.append(active_equipment_message(arena, vehicle))
+        if resurrection is not None and resurrection.gravitizing:
+            parts.append(vehicle_client_effects_message(arena, entity, resurrection.vehicle_effects(vehicle.entity_id)))
         parts.append(_sense_item_snapshot(arena, player, vehicle))
         if getattr(arena, 'sense_abilities', None) is not None:
             parts.append(vehicle_client_effects_message(arena, entity, _sense_effects(arena, vehicle.entity_id)))
@@ -1686,11 +1729,11 @@ def reconnect_message_parts(arena, player, *, refresh_period=True, kept_timed_fx
         if resurrection is not None and vehicle.team == player.team and vehicle.mad_cloaked:
             cloak = uprising.active_cloak(vehicle, arena.simulation_time)
             if cloak is not None:
-                parts.append(provision_effect_message(vehicle.entity_id, cloak.compact_id, argument=1))
-            if cloak is uprising.RESPAWN_CLOAK:
+                parts.append(uprising_effect_message(resurrection, vehicle.entity_id, cloak.compact_id, 1))
+            if cloak in uprising.RESPAWN_CLOAKS:
                 state = next(slot for slot in vehicle.consumables if slot and slot.spec is cloak)
                 parts.append(active_equipment_message(arena, vehicle,
-                    ((cloak.ident, ACTIVE, state.activated_at, cloak.duration),)))
+                    ((cloak.ident, ACTIVE, state.activated_at, state.duration),)))
         armor_state = movable_armor_states_message(vehicle, entity_id=entity)
         if armor_state:
             parts.append(armor_state)

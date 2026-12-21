@@ -13,7 +13,7 @@ class BattleProtocolTests(TestCase):
                    hits_received=0, piercings_received=0, vehicle_type=42, killer=0, credits=0)
         report = dict(vehicles=[own], vehicle_id=200, team=1, arena_type=15, winner=0,
                       created=1, duration=60, bonus_type=2, reason='timeout', credits=0)
-        for mode, ident in (('encounter', 1), ('gravity', 42), ('mad_games', 8),
+        for mode, ident in (('encounter', 1), ('gravity', 24), ('mad_games', 8),
                             ('big_boss', 27), ('uprising', 23), ('sense_leakage', 21)):
             with self.subTest(mode=mode):
                 data = results.protobuf(dict(report, battle_mode=mode))

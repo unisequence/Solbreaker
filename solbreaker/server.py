@@ -62,6 +62,7 @@ class LocalServer:
         from .tls import server_context
         self.http_tls_context = server_context(lab, self.manifest, self.network)
         resource_client = resource_client or self.manifest.get('resource_client')
+        self.resource_client = resource_client
         if resource_client is None:
             validate_snapshot(self.manifest)
         else:
@@ -391,9 +392,13 @@ class LoginEndpoint(asyncio.DatagramProtocol):
 
 
 async def serve(lab: Path, *, sandbox=False, resource_client=None):
+    from .platform_io import high_resolution_timer
+
     server = LocalServer(lab, sandbox=sandbox, resource_client=resource_client)
     transports = []
     listeners = []
+    timer = high_resolution_timer()
+    timer.__enter__()
     try:
         endpoint = BaseEndpoint(server)
         if endpoint.progression is not None:
@@ -448,6 +453,7 @@ async def serve(lab: Path, *, sandbox=False, resource_client=None):
         finally:
             server.accounts.close()
             server.event('stopped')
+            timer.__exit__(None, None, None)
 
 
 async def serve_cli(lab: Path, *, stop_on_stdin=False, sandbox=False, resource_client=None):

@@ -110,9 +110,9 @@ def scene(path):
         raise ValueError('Invalid scene magic')
     version = reader.number('I')
     node_count = reader.number('I')
-    # Pinned vehicle scenes share the archive envelope and world transforms.
-    # 35/41/43 use 12-byte descriptors; 47/48/49 use 20-byte descriptors.
-    if version not in (35, 41, 43, 47, 48, 49):
+    # Blitz 7.8 map scenes (v30) share the KA v2 envelope with later builds.
+    # 30/35/41/43 use 12-byte descriptors; 47/48/49 use 20-byte descriptors.
+    if version not in (30, 35, 41, 43, 47, 48, 49):
         raise ValueError(f'Unsupported pinned scene version {version}')
     reader.load()  # Scene metadata.
     reader.take(reader.number('I'))  # Version-specific file descriptors.
@@ -258,10 +258,15 @@ def state_names(switch):
     return set(names), names[active] if 0 <= active < count else None
 
 
-def active_nodes(nodes, tag='rd0'):
+def active_nodes(nodes, tag='rd0', *, classic=False):
     for node in nodes:
         comps = components(node)
         labels = comps.get('LabelComponent', {}).get('lc.labels', [])
+        if classic and not labels:
+            # 7.8 filters tutorial entities through custom properties.
+            props = comps.get('CustomPropertiesComponent', {}).get('cpc.properties.archive', {})
+            if props.get('tags'):
+                labels = (props['tags'],)
         if labels and tag not in labels:
             continue
         yield node, comps
@@ -274,4 +279,4 @@ def active_nodes(nodes, tag='rd0'):
             hidden, shown = state_names(comps['StateSwitcherComponent'])
             children = [child for child in children
                         if child['name'] not in hidden or child['name'] == shown]
-        yield from active_nodes(children, tag)
+        yield from active_nodes(children, tag, classic=classic)

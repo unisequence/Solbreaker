@@ -242,10 +242,13 @@ class RequiredAssetsDialog(QDialog):
 
     def show_steam_line(self, raw):
         line = raw.decode('cp437' if b'\xdb' in raw else 'utf-8', errors='replace').rstrip('\r\n')
-        if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
+        if line.startswith(('Use the Steam Mobile App to sign in with this QR code:', 'The QR code has changed:')):
             self.qr_rows = []
             self.qr.hide()
-            self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
+            if line.startswith('The QR code has changed:'):
+                self.status.setText(tr('QR-код обновился — отсканируй новый QR-код в мобильном приложении Steam.'))
+            else:
+                self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
             self.log_panel.append(line)
             return
         if QR_ROW.fullmatch(line) and (self.qr_rows is not None or self.qr.isVisible()):
@@ -294,8 +297,9 @@ class RequiredAssetsDialog(QDialog):
             return
         self.qr.hide()
         self.progress.hide()
-        hint = friendly_depot_error(self.steam_error, app_name='World of Tanks')
+        hint = friendly_depot_error(self.steam_error, app_name='WoT Blitz')
         message = tr(hint) if hint else tr(worker.error)
+        self.log_panel.expand()
         if self.steam_error and self.steam_error not in message:
             message = f'{message}\n{self.steam_error}'
         self.status.setText(message)
@@ -471,10 +475,13 @@ class RestoreStockExeDialog(QDialog):
 
     def show_steam_line(self, raw):
         line = raw.decode('cp437' if b'\xdb' in raw else 'utf-8', errors='replace').rstrip('\r\n')
-        if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
+        if line.startswith(('Use the Steam Mobile App to sign in with this QR code:', 'The QR code has changed:')):
             self.qr_rows = []
             self.qr.hide()
-            self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
+            if line.startswith('The QR code has changed:'):
+                self.status.setText(tr('QR-код обновился — отсканируй новый QR-код в мобильном приложении Steam.'))
+            else:
+                self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
             self.log_panel.append(line)
             return
         if QR_ROW.fullmatch(line) and (self.qr_rows is not None or self.qr.isVisible()):
@@ -516,8 +523,9 @@ class RestoreStockExeDialog(QDialog):
             return
         self.qr.hide()
         self.progress.hide()
-        hint = friendly_depot_error(self.steam_error, app_name='World of Tanks')
+        hint = friendly_depot_error(self.steam_error, app_name='WoT Blitz')
         message = tr(hint) if hint else tr(worker.error)
+        self.log_panel.expand()
         if self.steam_error and self.steam_error not in message:
             message = f'{message}\n{self.steam_error}'
         self.status.setText(message)

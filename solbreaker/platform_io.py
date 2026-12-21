@@ -373,3 +373,27 @@ def private_lock(private, filename):
         yield
     finally:
         os.close(descriptor)
+
+
+@contextmanager
+def high_resolution_timer(period_ms: int = 1):
+    """Request 1 ms timer resolution on Windows so 60 Hz simulation ticks do not stall."""
+    if _platform() != 'win32':
+        yield
+        return
+    winmm = None
+    enabled = False
+    try:
+        import ctypes
+        winmm = ctypes.windll.winmm
+        enabled = winmm.timeBeginPeriod(int(period_ms)) == 0
+    except (AttributeError, OSError):
+        enabled = False
+    try:
+        yield
+    finally:
+        if enabled and winmm is not None:
+            try:
+                winmm.timeEndPeriod(int(period_ms))
+            except (AttributeError, OSError):
+                pass

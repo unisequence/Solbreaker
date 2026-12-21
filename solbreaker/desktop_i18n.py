@@ -7,7 +7,23 @@ import re
 
 from PySide6.QtWidgets import QApplication
 
+
+def bot_mode_names():
+    # Keep Gravitizing and the other rule names identical to the native picker.
+    from .client_battle_settings import BOT_MODE_NAMES
+    from .training_config import BATTLE_MODES
+    app = QApplication.instance()
+    locale = 'en' if app is not None and app.property('solbreaker_language') == 'en' else 'ru'
+    return dict(zip(BATTLE_MODES, BOT_MODE_NAMES[locale], strict=True))
+
+
 ENGLISH = {
+    'Бой с ботами…': 'Bot battle…',
+    'Правила боя с ботами': 'Bot battle rules',
+    'Выбери локального игрока': 'Choose a local player',
+    'Режим следующего боя с ботами': 'Next bot battle mode',
+    'Когда сервер запущен, режим можно изменить в ангаре.':
+        'While the server is running, choose the mode in the Garage.',
     'Для игры нужно обновить клиент до 11.22': 'Update the client to 11.22 to play',
     'Загрузим только изменения. Профиль и установленные моды сохранятся.':
         'Only changes will be downloaded. Your profile and installed mods will be kept.',
@@ -380,6 +396,7 @@ ENGLISH = {
     'Папка загрузки должна быть отдельно от клиента, сервера и хранилища.': 'The download folder must be separate from the client, server and resource store.',
     'Подключаемся к Steam…': 'Connecting to Steam…',
     'Отсканируй QR-код в мобильном приложении Steam.': 'Scan the QR code with the Steam mobile app.',
+    'QR-код обновился — отсканируй новый QR-код в мобильном приложении Steam.': 'QR code refreshed — scan the new QR code with the Steam mobile app.',
     'QR-код входа в Steam': 'Steam sign-in QR code',
     'Загружаем манифест сборки…': 'Downloading the build manifest…',
     'Скачиваем сборку — {percent:.1f}%': 'Downloading the build — {percent:.1f}%',
@@ -584,6 +601,7 @@ ENGLISH = {
     'Файлы Solbreaker заблокированы антивирусом': 'Solbreaker files blocked by antivirus',
     'Не найдены системные библиотеки: {files}.\n\nОбычно их удаляет Защитник Windows. Добавь папку\n{folder}\nв исключения антивируса и переустанови или восстанови Solbreaker.': 'Missing native libraries: {files}.\n\nWindows Defender usually quarantines them. Add the folder\n{folder}\nto antivirus exclusions and reinstall or repair Solbreaker.',
     'Похоже, антивирус (Защитник Windows) удалил или заблокировал системную библиотеку Solbreaker (d3d11.dll или библиотеку физики). Добавь папку Solbreaker в исключения Защитника Windows и переустанови/восстанови файлы.': 'Windows Defender appears to have removed or blocked a Solbreaker library (d3d11.dll or a physics DLL). Add the Solbreaker folder to Windows Defender exclusions and reinstall or repair the files.',
+    'Не найдены или несовместимы нативные библиотеки физики. Запусти tools/build_native.py (нужны gcc/g++ и cargo) или обнови сборку.': 'Native physics libraries are missing or incompatible. Run tools/build_native.py (requires gcc/g++ and cargo) or reinstall the release bundle.',
     'ГБ': 'GB',
     'МБ': 'MB',
     ' · {speed:.1f} МБ/с': ' · {speed:.1f} MB/s',
@@ -594,7 +612,7 @@ ENGLISH = {
     'Скачать WoT Blitz 11.22 через Steam': 'Download WoT Blitz 11.22 via Steam',
     'Папка WoT Blitz 11.22': 'WoT Blitz 11.22 folder',
     'Папка игровой копии Solbreaker': 'Solbreaker game copy folder',
-    'На одном диске сборка и клиент используют общие файлы (~23 ГБ свободно). Классические текстуры T49 П (~4 МБ) скачаются автоматически. Дополнительные танки World of Tanks (~22 ГБ) опциональны и ставятся отдельно.': 'On the same drive, the build and client share files (~23 GB free needed). Classic T49 P textures (~4 MB) download automatically. Optional World of Tanks vehicles (~22 GB) can be installed separately.',
+    'На одном диске сборка и клиент используют общие файлы (~23 ГБ свободно). Лаунчер также запросит текстуры T49 П и три карты 7.8 (~92 МиБ). Дополнительные танки World of Tanks (~22 ГБ) опциональны и ставятся отдельно.': 'On the same drive, the build and client share files (~23 GB free needed). The launcher will also request the T49 P textures and three 7.8 maps (~92 MiB). Optional World of Tanks vehicles (~22 GB) can be installed separately.',
     'В игре нажми «Создать аккаунт». Укажи любую почту (подтверждение не нужно), ник из 3–24 латинских букв, цифр или _ и новый пароль (данные настоящего Blitz не вводи). После входа выбери «Бой с ботами».': 'In the game, click “Create account”. Enter any email (no verification needed), a nickname of 3–24 Latin letters, digits or _, and a new password (do not use your real Blitz credentials). After signing in, choose “Bot Battle”.',
     'Отсутствуют системные библиотеки Solbreaker': 'Missing Solbreaker native libraries',
     'Не найдены файлы: {files}\nв папке {folder}.\n\nПроверь журнал Защитника Windows: если файлы попали в карантин, восстанови их или переустанови Solbreaker из официального релиза.': 'Missing files: {files}\nin {folder}.\n\nCheck Windows Defender Protection History: if the files were quarantined, restore them or reinstall Solbreaker from an official release.',
@@ -613,9 +631,10 @@ ENGLISH = {
     'Дополнительные танки World of Tanks уже установлены.': 'Optional World of Tanks vehicles are already installed.',
     'Дополнительные танки World of Tanks установлены.': 'Optional World of Tanks vehicles installed.',
     'Нет доступа к сборке в Steam. Добавь {app} (бесплатная игра) в библиотеку Steam на этом аккаунте и повтори.': 'No access to this build in Steam. Add {app} (free-to-play) to your Steam library on this account and try again.',
+    'Нет доступа к {app} на этом Steam-аккаунте. Добавь {app} в библиотеку Steam (для РФ/РБ игра скрыта в Steam — нужен аккаунт другого региона или старый аккаунт с игрой в библиотеке) и повтори.': 'No access to {app} on this Steam account. Add {app} to your Steam library (in RU/BY the game is region-locked on Steam — use an account from another region or an older account that already has it) and try again.',
     'Скачать WoT Blitz 11.22 — Solbreaker': 'Download WoT Blitz 11.22 — Solbreaker',
     'Скачать WoT Blitz 11.22 из Steam': 'Download WoT Blitz 11.22 from Steam',
-    'Сборка WoT Blitz 11.22 занимает около 21 ГБ (~23 ГБ на одном диске вместе с клиентом). Классические текстуры T49 П (~4 МБ) докачаются автоматически.': 'The WoT Blitz 11.22 build is about 21 GB (~23 GB total on the same drive with the client). Classic T49 P textures (~4 MB) download automatically.',
+    'Сборка WoT Blitz 11.22 занимает около 21 ГБ (~23 ГБ на одном диске вместе с клиентом). Лаунчер также запросит текстуры T49 П и три карты 7.8 (~92 МиБ).': 'The WoT Blitz 11.22 build is about 21 GB (~23 GB total on the same drive with the client). The launcher will also request the T49 P textures and three 7.8 maps (~92 MiB).',
     'Папка загрузки: {folder} — свободно на {drive}: {gb} ГБ (на одном диске с клиентом нужно ~23 ГБ).': 'Download folder: {folder} — {gb} GB free on {drive} (~23 GB needed on the same drive as the client).',
     'Файлы скачиваются напрямую с серверов Valve через открытую утилиту SteamRE/DepotDownloader. Пароль не запрашивается, а временная сессия удаляется сразу после загрузки. Подойдёт любой аккаунт Steam (в том числе новый) — WoT Blitz бесплатный.': 'Files are downloaded directly from Valve servers via the open-source SteamRE/DepotDownloader tool. No password is requested and the temporary session is deleted right after download. Any Steam account works (even a new one) — WoT Blitz is free.',
     'Выбрать папку загрузки…': 'Choose download folder…',
@@ -625,6 +644,9 @@ ENGLISH = {
     'Папка загрузки выбрана. Нажми «Скачать автоматически (Steam QR)».': 'Download folder selected. Click “Download automatically (Steam QR)”.',
     'Подготавливаем место на диске ({count} файлов)…': 'Allocating disk space ({count} files)…',
     'Получаем список файлов сборки…': 'Fetching build file list…',
+    'Докачиваем три карты Blitz 7.8 (~88 МиБ)…': 'Downloading three Blitz 7.8 maps (~88 MiB)…',
+    'Докачиваем классические карты — {percent:.1f}%': 'Downloading classic maps — {percent:.1f}%',
+    'Не удалось скачать дополнительные ресурсы. Основная сборка доступна.': 'Could not download optional resources. The main build is available.',
     'Докачиваем классические текстуры T49 П (~4 МБ)…': 'Downloading classic T49 P textures (~4 MB)…',
     'Докачиваем текстуры T49 П — {percent:.1f}%': 'Downloading T49 P textures — {percent:.1f}%',
     'Steam не завершил загрузку. Проверь соединение и повтори попытку. Подробности доступны в логе ниже.': 'Steam did not finish the download. Check your connection and try again. Details are available in the log below.',
@@ -674,7 +696,7 @@ ENGLISH = {
     '1. Открой приложение Steam на телефоне.\n\n2. Внизу нажми на значок щита Steam Guard.\n\n3. Наведи камеру на QR-код и подтверди вход.': '1. Open the Steam app on your phone.\n\n2. Tap the Steam Guard shield icon at the bottom.\n\n3. Scan the QR code and confirm sign-in.',
     'Открыть лаунчер': 'Open launcher',
     'Скачаем WoT Blitz 11.22': 'Download WoT Blitz 11.22',
-    'Для игры нужна отдельная сборка Blitz 11.22 (~21 ГБ). Обычный Blitz останется без изменений, а классические текстуры T49 П докачаются автоматически.': 'A separate Blitz 11.22 build (~21 GB) is required. Your regular Blitz stays untouched, and classic T49 P textures download automatically.',
+    'Для игры нужна отдельная сборка Blitz 11.22 (~21 ГБ). Обычный Blitz останется без изменений. Лаунчер также запросит текстуры T49 П и три карты 7.8 (~92 МиБ).': 'A separate Blitz 11.22 build (~21 GB) is required. Your regular Blitz stays untouched. The launcher will also request the T49 P textures and three 7.8 maps (~92 MiB).',
     'Папка игровой копии': 'Game copy folder',
     'Изменить': 'Change',
     'Скачать игру через Steam': 'Download game via Steam',

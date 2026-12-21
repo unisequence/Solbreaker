@@ -724,12 +724,13 @@ class SandboxTests(TestCase):
         vehicle.consumables = (ConsumableState(GRAVITY_JUMP_SPEC),)
         arena.sandbox_control(1, control)
         arena.sandbox_control(1, control)
-        world.add_flight_velocity.assert_called_once_with(vehicle.entity_id, (0., 5.8 * 2.25, 11.25))
+        world.add_flight_velocity.assert_called_once_with(
+            vehicle.entity_id, (0., 5.8 * 2.25 * math.sqrt(3.53 / 2.5), 11.25))
         self.assertEqual(vehicle.consumables[0].state_at(1.).state, COOLDOWN)
         self.assertEqual(arena.equipment_state(vehicle), ())
         fx = provision_effect_message(vehicle.entity_id, GRAVITY_JUMP_SPEC.compact_id)
         self.assertIn(fx, event_messages(arena, arena.players[1], arena.drain_events()))
-        lunar = pb_blob(5, b'gravitizing') + pb_blob(7, b'lunar') + pb_blob(8, b'lunar')
+        lunar = pb_blob(5, b'Lunar') + pb_blob(7, b'lunar') + pb_blob(8, b'lunar')
         self.assertIn(lunar, initial_messages(arena, arena.players[1]))
 
     def test_gravity_defender_burst_keeps_momentum_and_only_lifts_on_takeoff(self):
@@ -748,14 +749,14 @@ class SandboxTests(TestCase):
         arena = SimpleNamespace(world=world)
         scale = math.sqrt(40000. / 60400.) * 100. / 120.
         for shots in range(1, 11):
-            Arena._gravity_shell_impulse(arena, vehicle, SimpleNamespace(caliber=100.),
+            Arena._gravity_shell_impulse(arena, vehicle, SimpleNamespace(caliber=100., speed=2160., missile=None),
                                          (1., 0., 0.), recoil=True)
             self.assertFalse(motion.grounded)
             x, y, z = motion.velocity
-            self.assertAlmostEqual(x, 2. - shots * 4.5 * scale)
+            self.assertAlmostEqual(x, 2. - shots * .016 * 100**2 * 2160. / 60400.)
             self.assertAlmostEqual(y, scale * 1.25)
             self.assertEqual(z, -3.)
-            self.assertAlmostEqual(world.flight_spin(1)[2], shots * .45 * 4.5 * scale)
+            self.assertAlmostEqual(world.flight_spin(1)[2], shots * .45 * .016 * 100**2 * 2160. / 60400.)
         self.assertEqual(world._unified_physics.set_velocity.call_count, 10)
 
     def test_gravity_collisions_do_not_damage_hp_or_tracks(self):

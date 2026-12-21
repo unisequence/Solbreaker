@@ -28,7 +28,7 @@
 | `vampiric` | `vampiricBoost`, `vampiricCurseMedium`, `vampiricLifesteal`, `vampiricCurseWeak`, `vampiricDeath` |
 | `zombie` | `zombieMark`, `humanMark` |
 
-`comeBackKit` обслуживает экономику и возрождение Uprising. У FFA собственный жизненный цикл. Каталоги `gravitizing`, `vampiric` и `zombie` есть в ресурсах Blitz. У Solbreaker сейчас нет отдельных серверных обработчиков этих записей. Схожие механики попадут в розыгрыш через серверные реализации, перечисленные выше.
+У FFA собственный жизненный цикл. Выбор улучшений, `comeBackKit` и варианты способностей из каталога `gravitizing` остаются в «Гравитайзинге». Каталоги `vampiric` и `zombie` из ресурсов Blitz тоже исключены из розыгрыша. Схожие механики доступны через серверные реализации, перечисленные выше.
 
 ## Новый адаптер
 

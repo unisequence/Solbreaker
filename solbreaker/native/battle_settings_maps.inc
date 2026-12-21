@@ -1,4 +1,4 @@
-# Native picker identifiers for pinned 11.21 maps.yaml.
+# Native picker identifiers for pinned 11.22 maps and optional classic maps.
 # The private user_map row matches tools/register_user_map_picker.py.
 .balign 4
 map_keys:
@@ -17,10 +17,13 @@ map_keys:
     .long 13, map_key_13-0x400000
     .long 14, map_key_14-0x400000
     .long 15, map_key_15-0x400000
+    .long 17, map_key_17-0x400000
     .long 19, map_key_19-0x400000
     .long 20, map_key_20-0x400000
     .long 21, map_key_21-0x400000
+    .long 22, map_key_22-0x400000
     .long 23, map_key_23-0x400000
+    .long 24, map_key_24-0x400000
     .long 25, map_key_25-0x400000
     .long 26, map_key_26-0x400000
     .long 27, map_key_27-0x400000
@@ -59,10 +62,13 @@ map_key_12: .asciz "#maps:plant:11_plant_pn/11_plant_pn.sc2"
 map_key_13: .asciz "#maps:idle:08_idle_id/08_idle_id.sc2"
 map_key_14: .asciz "#maps:holland:16_holland_hl/16_holland_hl.sc2"
 map_key_15: .asciz "#maps:port:14_port_pt/14_port_pt.sc2"
+map_key_17: .asciz "#maps:asia:10_asia_as/10_asia_as.sc2"
 map_key_19: .asciz "#maps:malinovka:12_malinovka_ma/12_malinovka_ma.sc2"
 map_key_20: .asciz "#maps:pliego:13_pliego_pl/13_pliego_pl.sc2"
 map_key_21: .asciz "#maps:canal:18_canal_cn/18_canal_cn.sc2"
+map_key_22: .asciz "#maps:ordeal:15_ordeal_ord/15_ordeal_ord.sc2"
 map_key_23: .asciz "#maps:italy:22_italy_it/22_italy_it.sc2"
+map_key_24: .asciz "#maps:lake:20_lake_lk/20_lake_lk.sc2"
 map_key_25: .asciz "#maps:milbase:24_milibase_mlb/24_milibase_mlb.sc2"
 map_key_26: .asciz "#maps:lagoon:15_lagoon_ln/15_lagoon_ln.sc2"
 map_key_27: .asciz "#maps:canyon:25_canyon_ca/25_canyon_ca.sc2"

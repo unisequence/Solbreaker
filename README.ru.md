@@ -3,18 +3,18 @@
 ![Solbreaker](solbreaker/assets/launcher-cover.png)
 
 <!-- release-download:start -->
-[Скачать 0.8.0-alpha.1](https://github.com/unisequence/Solbreaker/releases/tag/v0.8.0-alpha.1)
+[Скачать 0.8.0-alpha.2](https://github.com/unisequence/Solbreaker/releases/tag/v0.8.0-alpha.2)
 <!-- release-download:end -->
 
 [Все релизы](https://github.com/unisequence/Solbreaker/releases) ·
 [English](README.md) ·
 [Сообщить об ошибке](https://github.com/unisequence/Solbreaker/issues/new/choose)
 
-**0.8.0-alpha.1** работает с WoT Blitz **11.22.0.1379_7407169**. В стабильной 0.7.4 используется Blitz 11.21. Если уже играешь на 0.7.4, [обнови существующую установку](docs/INSTALL.ru.md#переход-с-blitz-1121). Лаунчер использует имеющиеся файлы игры и сохранит профиль и моды.
+**0.8.0-alpha.2** работает с WoT Blitz **11.22.0.1379_7407169**. В стабильной 0.7.4 используется Blitz 11.21. Если уже играешь на 0.7.4, [обнови существующую установку](docs/INSTALL.ru.md#переход-с-blitz-1121). Лаунчер использует имеющиеся файлы игры и сохранит профиль и моды.
 
 На своём сервере WoT Blitz тебе доступны все танки, 1078 камуфляжей и 56 обвесов. Можно играть 7×7 с ботами, создавать тренировочные комнаты, играть в танковый футбол и выезжать на **Испытательный полигон**. Пресеты характеристик и песочница с полётами, мишенями, телепортом и остановкой времени доступны с первого запуска.
 
-Для новой установки 11.22 открой пререлиз **0.8.0-alpha.1** в разделе [Все релизы](https://github.com/unisequence/Solbreaker/releases) и скачай **`Solbreaker.exe`** из **Assets**.
+Для новой установки 11.22 открой пререлиз **0.8.0-alpha.2** в разделе [Все релизы](https://github.com/unisequence/Solbreaker/releases) и скачай **`Solbreaker.exe`** из **Assets**.
 
 ## Как начать играть на Windows 10 и 11
 

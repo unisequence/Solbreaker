@@ -90,6 +90,9 @@ def main(argv=None):
     t49 = commands.add_parser('restore-t49-textures', help='Restore T49 P textures from an owned Steam depot')
     t49.add_argument('--lab', type=Path, required=True)
     t49.add_argument('--source', type=Path, required=True)
+    classic = commands.add_parser('install-classic-maps', help='Import the three classic maps from an owned Blitz 7.8 depot')
+    classic.add_argument('--lab', type=Path, required=True)
+    classic.add_argument('--source', type=Path, required=True)
     stock_exe = commands.add_parser(
         'restore-stock-exe',
         help='Download only stock 11.22 wotblitz.exe (~74 MB) via DepotDownloader QR',
@@ -213,6 +216,9 @@ def main(argv=None):
                 configure_environment({}, args.lab, manifest)
         elif args.command == 'restore-t49-textures':
             from .client_t49_textures import restore
+            result = restore(args.lab, args.source)
+        elif args.command == 'install-classic-maps':
+            from .client_classic_maps import restore
             result = restore(args.lab, args.source)
         elif args.command == 'restore-stock-exe':
             from .connection import ensure_lab

@@ -465,7 +465,17 @@ impl UnifiedWorld {
                     }
                 }
                 let rb_mut = &mut self.rigid_body_set[work.rb_handle];
-                if restore_damping {
+                if self.pitch_acceleration > 0.0 && !work.now_grounded {
+                    // Mode 42 flight fits g down plus the projection of
+                    // another 5 m/s² down onto the hull's local +Z axis.
+                    let forward = rb_mut.rotation() * Vector3::z();
+                    // A newly installed body has no computed inverse mass
+                    // until Rapier runs its first substep. Integrate the
+                    // acceleration directly, including that first substep.
+                    let dv = forward * (-self.pitch_acceleration * forward.y * h);
+                    rb_mut.set_linear_damping(0.0);
+                    rb_mut.set_linvel(rb_mut.linvel() + dv, true);
+                } else if restore_damping || (self.pitch_acceleration > 0.0 && !work.was_grounded) {
                     rb_mut.set_linear_damping(0.003);
                 }
                 rb_mut.apply_impulse(work.linear_impulse, true);

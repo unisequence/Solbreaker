@@ -8,6 +8,7 @@ import math
 import struct
 import zlib
 
+from . import uprising
 from .account import account_method, pickle_document, variable16
 from .battle import (BATTLE_CLIENT_MODES, FINISH_REASONS, pb_int, pb_blob, participant_ids,
                      tied_ffa_side, viewer_team, viewer_winner)
@@ -53,6 +54,8 @@ def snapshot(arena, account_id, credits=None):
         winner=viewer_winner(arena, player, arena.winner), reason=arena.finish_reason, credits=credits, vehicles=vehicles)
     if getattr(arena, 'battle_mode', None) in BATTLE_CLIENT_MODES:
         report['battle_mode'] = arena.battle_mode
+        if arena.battle_mode == uprising.GRAVITIZING:
+            report['bonus_type'] = uprising.GRAVITIZING_CLIENT_MODE
     if player.inventory_id is not None and account_id not in getattr(arena, 'training_swappers', ()):
         own = next(v for v in vehicles if v['entity_id']==player.vehicle_id)
         report.update(inventory_id=player.inventory_id, vehicle_xp=own['xp'], free_xp=own['free_xp'])
@@ -115,7 +118,10 @@ def protobuf(report):
     reason = FINISH_REASONS.get(report['reason'],1)
     data = b''.join(pb_int(k,v) for k,v in {1:report['arena_type'],
         2:report['created'], 3:_winner(report, own), 4:reason,
-        5:report['duration'], 6:report['bonus_type']}.items())
+        5:report['duration']}.items())
+    # In 11.22 Gravitizing results the game mode goes in field 9 only.
+    if report.get('battle_mode') != uprising.GRAVITIZING:
+        data += pb_int(6, report['bonus_type'])
     sense = report.get('battle_mode') == SENSE_MODE
     # Without BattleResultsClient.gameModeID, the native results view falls
     # back to the map's gameplay (e.g. Supremacy instead of Big Boss).

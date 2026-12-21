@@ -7,7 +7,7 @@ import random
 import time
 import uuid
 
-from . import big_boss, diagnostics, mad_games, proving_ground_rules, uprising
+from . import big_boss, diagnostics, gravity, mad_games, proving_ground_rules, uprising
 from .ballistics import (Projectile, ReconContact, SweepCache, TrackContact, advance, body_states,
                          interpolate, missile_guidance_target)
 from .arena_commands import decode_graviton_aim, decode_uprising_target
@@ -147,7 +147,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             raise ValueError('Invalid recon setting')
         if type(bot_enabled) is not bool or bot_enabled and not solo:
             raise ValueError('Training bot is available only in solo battles')
-        from .training_config import SHARED_BATTLE_MODES, RoomBattleSettings, TrainingConfig
+        from .training_config import FOOTBALL_ID, SHARED_BATTLE_MODES, RoomBattleSettings, TrainingConfig
         if training is not None and (not solo or not isinstance(training, TrainingConfig)):
             raise ValueError('Invalid solo training configuration')
         training = training or TrainingConfig(mode='bots' if bot_enabled else 'target')
@@ -170,8 +170,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 raise ValueError('The proving ground reserves vacant team slots for practice targets')
             rules = 'elimination'
             self.time_stop_enabled &= solo
+        # A manually selected stadium also runs the dedicated football
+        # rules. Never mix a saved bot recipe into the stadium's HUD.
+        self.football_mode = getattr(map_spec, 'map_id', None) == FOOTBALL_ID
+        if self.football_mode:
+            rules = 'encounter'
         self.battle_mode = rules
-        self.gravity_mode = rules == 'gravity'
+        self.gravity_mode = rules in (gravity.MODE, uprising.GRAVITIZING)
         self.big_boss_mode = rules == big_boss.MODE
         self.mad_games_mode = rules == mad_games.MODE
         if result_id is not None and (type(result_id) is not str or len(result_id) != 32
@@ -208,8 +213,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.large_teams = self.unlimited_ammo = False
             self.endless = settings.minutes == 0
             self.unlimited_lives = True
-        self.uprising = (uprising.BattleState(random.Random(self.result_id + ':uprising'))
-                         if rules == uprising.MODE else None)
+        self.uprising = (uprising.BattleState(random.Random(self.result_id + ':uprising'), mode=rules)
+                         if rules in uprising.MODES else None)
         self.mad_irradiated = {}
         self._mad_games_game = (bot_game or recon_game) if self.mad_games_mode else None
         self._uprising_game = (bot_game or recon_game) if self.uprising is not None else None
@@ -224,7 +229,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.unlimited_lives |= self.big_boss_mode
         if self.uprising is not None:
             self.unlimited_lives = False
-        self._gravity_game = bot_game if self.gravity_mode else None
+        self._gravity_game = (bot_game or recon_game) if rules == gravity.MODE else None
         self.practice = self.proving_ground is not None or sandbox_enabled and solo and not bot_enabled and not sense_mode
         account_ids = tuple(account['id'] for account in accounts)
         if scenario_editor_accounts is None:
@@ -278,7 +283,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             native_strategic_points = strategic_points
         mode_strategic_points = (strategic_points if rules == 'supremacy'
                                  else native_strategic_points if self.mad_games_mode else ())
-        capture_enabled = (rules in ('encounter', uprising.MODE)
+        capture_enabled = (rules in ('encounter', *uprising.MODES)
                            or self.mad_games_mode and not native_strategic_points)
         self.base_capture = BaseCapture(point) if point is not None and capture_enabled else None
         self.supremacy = Supremacy(mode_strategic_points) if mode_strategic_points else None
@@ -290,6 +295,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.battle_seconds = settings.minutes * 60
         elif self.big_boss_mode:
             self.battle_seconds = big_boss.DEFAULT_BATTLE_SECONDS
+        elif rules == uprising.GRAVITIZING:
+            self.battle_seconds = uprising.GRAVITIZING_DURATION
         self.epoch = time.monotonic() if now is None else now
         if not math.isfinite(self.epoch):
             raise ValueError('Invalid simulation start time')
@@ -399,7 +406,6 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.sense_rules = SenseModeRules(self)
         self.mode_rules = [self.sense_rules] if (self.sense_match or self.sense_lobby) else []
         self.football_rules = None
-        self.football_mode = self.map_id == 110
         if self.football_mode:
             from .football import FootballRules
             from .sense_leakage.media import Media
@@ -710,7 +716,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self.world = CollisionWorld(collision_scene,terrain,
                         vehicles={e:v.pose for e,v in self.vehicles.items()},incremental=incremental,
                         vehicle_assets=entity_assets, tank_collisions=not self.sense_lobby,
-                        gravity=(2.5 if self.gravity_mode else 6.0 if self.football_rules is not None
+                        pitch_acceleration=gravity.PITCH_ACCELERATION if self.gravity_mode else 0.,
+                        gravity=(gravity.GRAVITY if self.gravity_mode else 6.0 if self.football_rules is not None
                                  else CollisionWorld.GRAVITY),
                         large_battle=self.large_teams,
                         collision_zone=None)
@@ -908,13 +915,18 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _has_jump(self, definition):
         return self.football_rules is not None or (
-            self._gravity_game is not None
+            self._gravity_game is not None and definition is not None
+            and 5 <= getattr(definition, 'tier', 0) <= 10
             and vehicle_class(self._gravity_game, definition) in ('lightTank', 'mediumTank', 'AT-SPG'))
 
     def _consumable_limit(self, vehicle, spec):
-        if self.football_rules is not None and spec is GRAVITY_JUMP_SPEC:
-            return self.football_rules.JUMP_COOLDOWN
-        return sandbox.reload_limit(vehicle)
+        limit = sandbox.reload_limit(vehicle)
+        if spec is GRAVITY_JUMP_SPEC and not self.gravity_mode:
+            if self.football_rules is not None:
+                return self.football_rules.JUMP_COOLDOWN
+            # Proving Ground and Sense retain their local cooldown.
+            return min(limit, gravity.PRACTICE_COOLDOWN) if limit is not None else gravity.PRACTICE_COOLDOWN
+        return limit
 
     def _new_consumable(self, vehicle, spec):
         limit = self._consumable_limit(vehicle, spec)
@@ -1095,6 +1107,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         modifiers = [4] if self._fire_active(vehicle) else []
         modifiers.extend(extra for part,extra in _TRACK_EXTRAS.items()
                          if part in vehicle.tracks and vehicle.tracks[part].broken)
+        if vehicle.alive and self.uprising and self.uprising.gravitizing:
+            if vehicle.entity_id in self.uprising.curses:
+                modifiers.append(uprising.CURSE_MODIFIER)
+            if vehicle.entity_id in self.uprising.marks:
+                modifiers.append(uprising.MARK_MODIFIER)
+            modifiers.extend(modifier for ident, modifier in uprising.TIMED_MODIFIERS.items()
+                             if vehicle.consumable_status.get(ident) == ACTIVE)
         if vehicle.alive and (self.mad_games_mode or self.sense_match):
             if vehicle.entity_id in self.mad_irradiated:
                 modifiers.append(mad_games.IRRADIATED_MODIFIER)
@@ -2145,6 +2164,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if self.recon is not None:
                 for vehicle in self.vehicles.values():
                     self._update_recon_camouflage(vehicle, self.started)
+            if self.uprising and self.uprising.gravitizing:
+                for vehicle in self._mode_vehicles():
+                    if vehicle.alive:
+                        self._add_uprising_respawn_cloak(vehicle, now)
+                        self._consumables(vehicle, now)
             if self.mad_games_mode:
                 for vehicle in self._mode_vehicles():
                     mad_games.charge_shield(vehicle, now)
@@ -2265,7 +2289,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 state = next((s for s in vehicle.consumables if s and s.spec in big_boss.ACTIVE_SPECS), None)
                 if state is not None:
                     self._activate_boss_role_ability(vehicle, state, self.simulation_time)
-        elif self.gravity_mode or self.football_rules is not None:
+        elif self.battle_mode == gravity.MODE or self.football_rules is not None:
             self._gravity_jump(self.vehicle_for(account_id))
         elif self.mad_games_mode:
             vehicle = self.vehicle_for(account_id)
@@ -2389,7 +2413,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         self._damage_health(vehicle, vehicle.health, None, self.simulation_time,
                                             shell_hit=False, manual_respawn=True)
             return
-        if (not (self.sandbox_enabled or self.gravity_mode or self.big_boss_mode or self.mad_games_mode
+        if (not (self.sandbox_enabled or self.battle_mode == gravity.MODE or self.big_boss_mode or self.mad_games_mode
                  or (self.football_rules is not None and control.op == sandbox.OP_GRAVITY_JUMP)
                  or sandbox.salvo_report(self, account_id, control))
                 or control.token != sandbox.token(self)
@@ -2481,11 +2505,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         entity = vehicle.entity_id
         now = self.simulation_time
         state = next((s for s in vehicle.consumables if s and s.spec is GRAVITY_JUMP_SPEC), None)
-        if state is None or now < state.ready_at or self.world is None:
+        if (state is None or now < state.ready_at or self.world is None or not vehicle.alive
+                or not self.started or self.finished_at or self.battle_mode == uprising.GRAVITIZING):
             return False
         from .consumables import gravity_jump
         delta = gravity_jump(self.world, entity, vehicle.speed, vehicle.pose.yaw, vehicle.definition.mass,
-                             protect_landing=self.sense_match is not None)
+                             protect_landing=self.sense_match is not None, low_gravity=self.gravity_mode)
         if delta is not None:
             state.activate(now)
             self.emit('gravity_jump', entity, velocity=delta, compact_id=state.spec.compact_id)
@@ -2495,13 +2520,14 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _suspended_entities(self):
         return self.world.suspended_entities if isinstance(self.world, CollisionWorld) else ()
 
-    def _heal_health(self, source, target, amount):
+    def _heal_health(self, source, target, amount, *, reason=0):
         if not target.alive or target.entity_id in self._suspended_entities():
             return 0
         healed = min(target.max_health-target.health, round(amount))
         if healed > 0:
             target.health += healed
-            self.emit('health', source.entity_id, target.entity_id, health=target.health, healed=healed)
+            self.emit('health', source.entity_id, target.entity_id, health=target.health, healed=healed,
+                      **({'health_reason': reason} if reason else {}))
         return max(0, healed)
 
     def _restore_vehicle(self, entity, pose, *, replacement=None, custom_set=0):
@@ -2509,7 +2535,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         descriptor, shells, specs, camouflage = replacement if replacement is not None else (
             previous.descriptor, previous.loadout_shells,
             tuple(slot.spec if slot else None for slot in previous.consumables
-                  if slot is None or slot.spec is not uprising.RESPAWN_CLOAK), previous.camouflage)
+                  if slot is None or slot.spec not in uprising.RESPAWN_CLOAKS), previous.camouflage)
         restored = Vehicle(entity, previous.account_id, previous.nickname, previous.team,
                            descriptor, pose, loadout_ammo=previous.loadout_ammo,
                            loadout_shells=shells, camouflage=camouflage,
@@ -3243,9 +3269,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         return None, None, ray
 
     def shell_for(self, vehicle):
-        if vehicle.definition:
-            return next(s for s in vehicle.definition.weapon.shells if s.compact_id==vehicle.shell_id)
-        return self.shell
+        shell = (next(s for s in vehicle.definition.weapon.shells if s.compact_id == vehicle.shell_id)
+                 if vehicle.definition else self.shell)
+        return gravity.projectile(shell) if self.gravity_mode else shell
 
     def select_shell(self, account_id, setting, shell_id, now=None):
         self.step(time.monotonic() if now is None else now)
@@ -3487,12 +3513,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.salvo_direction = tuple(v / speed for v in velocity) if speed > 1e-6 else None
         vehicle.duplet_pending = (self.hell_effects is not None
                                   and not (barrel and barrel.locked)
-                                  and self.hell_effects.has(vehicle.entity_id, uprising.DUPLET))
+                                  and self.hell_effects.has(vehicle.entity_id, self.hell_effects.duplet))
         if following or vehicle.duplet_pending:
             # Group the weapon's stock burst for native prediction. Duplet
             # adds one projectile with its own timing and firing effect.
             delay = (self._SALVO_DELAY if salvo
-                     else (self._burst_duration(vehicle) if following else uprising.DUPLET_DELAY))
+                     else (self._burst_duration(vehicle) if following else self.hell_effects.duplet_delay))
             vehicle.burst_shell,vehicle.burst_effect = shell,shot_effect
             vehicle.burst_remaining = following + vehicle.duplet_pending
             vehicle.pump_at = vehicle.pump_total = 0.
@@ -3558,6 +3584,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         if bot.mad_cloaked and bot.flags & TrainingBot.REVERSE:
             return
+        if self.uprising and uprising.active(bot, uprising.PLAY_DEAD, now):
+            return
         visible,impact = self.aim_hit(bot)
         blocked = False
         gun = bot.gun
@@ -3604,18 +3632,20 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if self.mad_games_mode:
                 self._training_bot_mad_attack(bot, target, now)
             elif self.uprising is not None:
-                ability = next((slot for slot in bot.consumables if slot and slot.spec in uprising.ACTIVE_ABILITIES), None)
+                ability = next((slot for slot in bot.consumables if slot and slot.spec in uprising.ALL_ACTIVE_ABILITIES), None)
                 if ability is not None and now >= ability.ready_at:
                     if ability.spec in uprising.TARGETED_ABILITIES:
                         self._activate_uprising_targeted(bot, ability, now, target.entity_id)
                     elif ability.spec is uprising.BERSERK and bot.health > bot.max_health * .3:
                         self._activate_consumable(bot, ability, now)
                     elif ability.spec is uprising.PLAY_DEAD and bot.health < bot.max_health * .75:
-                        self._activate_uprising_play_dead(bot, ability, now)
+                        if self._activate_uprising_play_dead(bot, ability, now):
+                            return
                     elif ability.spec is uprising.TIME_JUMP:
                         frame = self.uprising.rewind_frame(bot.entity_id, now)
                         if frame is not None and frame.health - bot.health >= bot.max_health * .15:
-                            self._activate_uprising_time_jump(bot, ability, now)
+                            if self._activate_uprising_time_jump(bot, ability, now):
+                                return
             self._fire_vehicle(bot,now)
 
     def _training_bot_consumables(self, bot, target, now):
@@ -3651,7 +3681,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             elif (action == BOOST and in_duel
                   and slot.spec.reload_speed_factor > 1.
                   and slot.spec not in mad_games.ACTIVE_SPECS
-                  and slot.spec not in uprising.ACTIVE_ABILITIES
+                  and slot.spec not in uprising.ALL_ACTIVE_ABILITIES
                   and slot.spec not in big_boss.ACTIVE_SPECS):
                 self._activate_consumable(bot, slot, now)
                 in_duel = False
@@ -3762,16 +3792,16 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         length = math.hypot(*direction)
         if not mass or length <= 1e-8 or strength <= 0.:
             return
-        # Arcade tuning in m/s for a 40-tonne vehicle. A bounded mass
-        # multiplier keeps both heavy and light tanks responsive.
+        # Airborne impulses follow the barrel or incoming shot, without
+        # extra lift. Missiles and ground separation retain the local model.
         scale = strength * max(.6, min(1.45, math.sqrt(40_000. / mass)))
         if not recoil and shell.missile is not None:
-            speed, lift = 12., 3.2
+            speed, lift = 12. * scale, 3.2 * scale
         else:
-            scale *= max(.55, min(1.4, shell.caliber / 120.))
-            speed, lift = (4.5, 1.25) if recoil else (5.5, 1.6)
+            speed = strength * gravity.impulse_speed(shell.caliber, shell.speed, mass, recoil=recoil)
+            lift = (1.25 if recoil else 1.6) * scale * max(.55, min(1.4, shell.caliber / 120.))
         sign = -1. if recoil else 1.
-        x, y, z = (sign * scale * speed * axis / length for axis in direction)
+        x, y, z = (sign * speed * axis / length for axis in direction)
         angular_delta = None
         if recoil:
             yaw, pitch = vehicle.pose.yaw, vehicle.pose.pitch
@@ -3784,7 +3814,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.world.add_airborne_velocity(entity, (x, y, z), angular_delta=angular_delta)
             return
         # Give the hull time to move before ground braking takes over.
-        y = max(y, scale * lift)
+        y = max(y, lift)
         if not self.world.add_flight_velocity(entity, (x, y, z), angular_delta=angular_delta):
             self.world.add_ground_velocity(entity, x, z)
 
@@ -3881,7 +3911,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.salvo_direction = None
         vehicle.burst_remaining -= 1
         if vehicle.burst_remaining:
-            delay = (uprising.DUPLET_DELAY if vehicle.duplet_pending and vehicle.burst_remaining == 1
+            delay = (self.hell_effects.duplet_delay if vehicle.duplet_pending and vehicle.burst_remaining == 1
                      else self._burst_duration(vehicle))
             vehicle.reload_kind = 'interval'
             vehicle.reload_at = now+delay
@@ -3977,7 +4007,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             reason = 'Consumable is not installed or extra arguments are unsupported'
         elif state.spec is mad_games.URANIUM_SHIELD:
             reason = 'Uranium Shield activates automatically'
-        elif state.spec is uprising.RESPAWN_CLOAK:
+        elif state.spec in uprising.RESPAWN_CLOAKS:
             reason = 'Respawn cloak activates automatically'
         elif state.spec is big_boss.MEGASHOT or state.spec in big_boss.SHIELD_SPECS:
             reason = 'This ability activates on firing'
@@ -4129,6 +4159,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return False
         cost = (max(1, round(vehicle.max_health * mad_games.DISCHARGE_HP_COST))
                 if state.spec is mad_games.DISCHARGE else 0)
+        # The stock client rejects manual Shadow during spawn protection.
+        # Apply the same exclusion to bots and direct activation requests.
+        if (state.spec is uprising.GRAVITIZING_MOONWALK
+                and uprising.active(vehicle, uprising.GRAVITIZING_RESPAWN, at)):
+            return False
         if vehicle.health <= cost or not state.activate(at):
             return False
         if cost:
@@ -4215,13 +4250,14 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         item_traverse = item_mobility.traverse if item_mobility else 1.
         for at in timestamps:
             self._advance_pump(vehicle, at, now)
-            manual_cloak = self.hell_effects is not None and uprising.active(vehicle, uprising.MOONWALK, at)
+            manual_cloak = self.hell_effects is not None and any(
+                uprising.active(vehicle, spec, at) for spec in uprising.MANUAL_CLOAKS)
             # Modifiers come from active specs. Ready and cooling slots
             # contribute only identity factors and need no view or timer.
             active = None
             for state in vehicle.consumables:
                 if (state and state.uses and at < state.active_until
-                        and not (manual_cloak and state.spec is uprising.RESPAWN_CLOAK)):
+                        and not (manual_cloak and state.spec in uprising.RESPAWN_CLOAKS)):
                     if active is None:
                         active = [state.spec]
                     else:
@@ -4300,6 +4336,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle.consumable_aiming_time_factor = aim_factor
         vehicle.consumable_dispersion_factor = dispersion_factor
         if self.hell_effects is not None:
+            # Only the ordinary Duplet carries aim and dispersion penalties.
             duplet = self.hell_effects.has(vehicle.entity_id, uprising.DUPLET)
             aim_factor = uprising.DUPLET_AIM_FACTOR if duplet else 1.
             dispersion_factor = uprising.DUPLET_DISPERSION_FACTOR if duplet else 1.
@@ -4329,9 +4366,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if cloak is None:
                     cloak = next((spec for spec in reversed(uprising.CLOAKS)
                                   if vehicle.consumable_status.get(spec.ident) == ACTIVE),
-                                 uprising.RESPAWN_CLOAK)
+                                 self.uprising.respawn_cloak)
+                clock = next((s for s in vehicle.consumables if s and s.spec is cloak), None)
+                duration = clock.duration if clock else cloak.duration
+                if self.uprising.gravitizing and not vehicle.mad_cloaked and clock:
+                    duration = clock.ready_at - clock.active_until
                 self.emit('uprising_cloak_fx', vehicle.entity_id, compact_id=cloak.compact_id,
-                          active=vehicle.mad_cloaked, at=now)
+                          active=vehicle.mad_cloaked, at=now, duration=duration)
             self._publish_mad_visibility(vehicle, was_hidden, now)
         phased = bool(self.time_stop and self.time_stop.entity == vehicle.entity_id)
         for state in vehicle.consumables:
@@ -4344,13 +4385,18 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     and (previous == ACTIVE) != (status == ACTIVE)):
                 self.emit('sense_timed_ability_fx', vehicle.entity_id, compact_id=state.spec.compact_id,
                           active=status == ACTIVE, skip_owner=phased)
-            if state.spec is uprising.PLAY_DEAD and (previous == ACTIVE) != (status == ACTIVE):
+            if (state.spec is uprising.PLAY_DEAD and (previous == ACTIVE) != (status == ACTIVE)
+                    and not (self.uprising and self.uprising.gravitizing)):
                 self.emit('uprising_play_dead_fx', vehicle.entity_id, active=status == ACTIVE, health=vehicle.health)
             if state.spec is uprising.RESPAWN_CLOAK and not self.sense_match:
                 vehicle.consumable_status[state.spec.ident] = status
                 continue
             if previous != status or (refresh_cooldowns and status == COOLDOWN):
                 vehicle.consumable_status[state.spec.ident] = status
+                role = (self.uprising and self.uprising.gravitizing
+                        and state.spec.ident in uprising.GRAVITIZING_INDICATORS)
+                if role and state.spec.ident in uprising.TIMED_MODIFIERS and (previous == ACTIVE) != (status == ACTIVE):
+                    self._publish_state_modifiers(vehicle)
                 if self.sense_match and state.spec is big_boss.MEGASHOT and previous != status:
                     self._publish_state_modifiers(vehicle)
                 if not self.sense_match and state.spec is mad_games.CHAMELEON and vehicle.mad_cloaked != (status == ACTIVE):
@@ -4376,7 +4422,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         self.emit('mad_reflector_fx', vehicle.entity_id, active=status == ACTIVE,
                                   visible_teams=mad_games.visible_teams(vehicle), skip_owner=phased)
                 view = state.state_at(now)
+                # Rewind, Dust Devil and Blood Trail send a zero-length
+                # ACTIVE edge immediately followed by COOLDOWN.
+                instant = role and not state.duration and status == COOLDOWN and previous != COOLDOWN
                 self.emit('consumable_state', vehicle.entity_id, ident=state.spec.ident,
+                          **({'instant': True} if instant else {}),
                           compact_id=state.spec.compact_id, state=status,
                           remaining=view.remaining, total=view.total, at=now,
                           equipment=self.equipment_state(vehicle, now))
@@ -4506,13 +4556,23 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         now = self.simulation_time if now is None else now
         # With fast cooldowns a running boost may go straight to READY.
         # The client's public indicator needs the item ID to remove its icon.
-        return tuple((s.spec.ident, view.state, s.activated_at, s.active_until-s.activated_at)
+        rows = []
+        if self.uprising and self.uprising.gravitizing:
+            for slot in vehicle.consumables:
+                if not slot or not slot.uses or slot.spec not in uprising.GRAVITIZING_ABILITIES:
+                    continue
+                status = slot._status(now)
+                if status == ACTIVE:
+                    rows.append((slot.spec.ident, ACTIVE, slot.activated_at, slot.duration))
+                elif status == COOLDOWN:
+                    rows.append((slot.spec.ident, COOLDOWN, slot.active_until, slot.ready_at - slot.active_until))
+        return tuple(rows) + tuple((s.spec.ident, view.state, s.activated_at, s.active_until-s.activated_at)
                      for s in vehicle.consumables
                      if s and s.spec not in (GRAVITY_JUMP_SPEC, big_boss.BLAST_WAVE, big_boss.MEGASHOT)
                      and not (self.sense_abilities and s.spec not in mad_games.ACTIVE_SPECS
                               and s.spec in self.sense_abilities.specs(vehicle))
                      and s.spec not in big_boss.ROLE_SPECS
-                     and s.spec is not uprising.RESPAWN_CLOAK and s.spec not in uprising.ACTIVE_ABILITIES
+                     and s.spec not in uprising.RESPAWN_CLOAKS and s.spec not in uprising.ALL_ACTIVE_ABILITIES
                      and s.spec.action == 'boost'
                      and ((view := s.state_at(now)).state in (ACTIVE, COOLDOWN) or s.uses))
 
@@ -4964,7 +5024,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _damage_health(self, target, amount, source, at, *, shell_hit, hit_effect=None,
                        kinetic=False, manual_respawn=False, reflected=False, reflector_hit=False,
-                       ram_blast_energy=0., ammo_bay_exploded=False):
+                       ram_blast_energy=0., ammo_bay_exploded=False, reason=0):
         if self.sense_lobby:
             return 0
         """True clamped HP damage, shared death/stats, no invented impact RPC."""
@@ -4999,6 +5059,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             # Return fire is useful pressure, but an auxiliary tank must never
             # decide a round by delivering the lethal point of damage.
             amount = min(amount, max(0, target.health - 1))
+        if (self.uprising and self.uprising.gravitizing and amount >= target.health
+                and not (manual_respawn or ammo_bay_exploded)
+                and self.uprising.save_lethal_hit(target.entity_id)):
+            amount = target.health - 1
         damage = min(target.health, amount)
         if damage <= 0:
             return 0
@@ -5009,9 +5073,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             shooter.damage += damage
             self.emit('damage_statistics',shooter.entity_id,damage=shooter.damage)
             if self.uprising is not None:
-                reward = uprising.damage_reward(shooter.damage, damage)
-                if damage == target.health:
-                    reward += uprising.ELIXIR_PER_KILL
+                reward = self.uprising.damage_reward(shooter, damage, killed=damage == target.health)
                 self._award_elixir(shooter, reward)
             sources = [row for part,row in target.track_assist_sources.items()
                        if part in target.tracks and target.tracks[part].broken
@@ -5020,6 +5082,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if sources:
                 helper = self.vehicles[max(sources,key=lambda row:row[1])[0]]
                 helper.assisted_damage += damage
+                if self.uprising is not None and self.uprising.gravitizing:
+                    step = uprising.GRAVITIZING_ASSIST_HP
+                    reward = helper.assisted_damage // step - (helper.assisted_damage - damage) // step
+                    self._award_elixir(helper, reward)
                 self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage)
         health_before_hit = target.health
         target.health -= damage
@@ -5039,6 +5105,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._publish_mad_visibility(target, was_hidden, at)
         self.emit('health', source or 0, target.entity_id, health=target.health,
                   visible_teams=visible_teams,
+                  **({'health_reason': reason} if reason else {}),
                   **({'ammo_bay_exploded': True} if ammo_detonated else {}),
                   **({'received_damage': damage} if shell_hit and shooter is not None
                      and shooter.entity_id != target.entity_id else {}),
@@ -5122,9 +5189,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if respawning:
                 delay = sense_rules.RESPAWN_DELAY if self.sense_match else 3.
                 if self.uprising is not None:
-                    self.uprising.prepare_offers(target.entity_id, getattr(target.definition, 'tier', 10))
-                    if target.account_id is not None:
+                    if self.uprising.gravitizing:
+                        self._award_elixir(target, uprising.GRAVITIZING_DEATH_REWARD)
+                        delay = uprising.GRAVITIZING_CHOICE_SECONDS
+                    elif target.account_id is not None:
                         delay = uprising.CHOICE_SECONDS
+                    self.uprising.prepare_offers(target.entity_id, getattr(target.definition, 'tier', 10))
                 elif self.boss_role_picker and target.account_id is not None:
                     delay = 8.
                 self.respawn_at[target.entity_id] = at + delay
@@ -6151,7 +6221,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         for rules in self.mode_rules:
             rules.on_damage(self, target, amount, source, now, shell_hit=shell_hit)
 
-    def step(self, now, *, deadline=None):
+    def step(self, now, *, deadline=None, budget=None):
         if getattr(self, '_input_only', False):
             return
         if not math.isfinite(now):
@@ -6161,9 +6231,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if deadline is not None and (isinstance(deadline, bool) or
                 not isinstance(deadline, (int, float)) or not math.isfinite(deadline)):
             raise ValueError('Invalid simulation work deadline')
+        if budget is not None and (isinstance(budget, bool) or
+                not isinstance(budget, (int, float)) or not math.isfinite(budget) or budget < 0):
+            raise ValueError('Invalid simulation work budget')
+        work_budget = None
+        if budget is not None:
+            work_budget = budget
+        elif deadline is not None:
+            work_budget = max(0., deadline - time.monotonic())
         if self.step_budget is not None:
-            own_deadline = time.monotonic()+self.step_budget
-            deadline = own_deadline if deadline is None else min(deadline, own_deadline)
+            work_budget = self.step_budget if work_budget is None else min(work_budget, self.step_budget)
+        perf_deadline = None if work_budget is None else time.perf_counter() + work_budget
         elapsed = now-self.last_tick
         self.last_tick = now
         if not self.started:
@@ -6176,14 +6254,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         elapsed_bounded = min(elapsed,self.MAX_CATCHUP)
         self.dropped_time += elapsed-elapsed_bounded
         self.accumulator += elapsed_bounded
+        steps_done = 0
         while self.accumulator + 1e-9 >= self.STEP:
-            # A fixed step and its motion sample are atomic. Never start the
-            # next one after the callback's wall budget, including when step()
-            # is entered by a control/fire RPC rather than the server timer.
-            if deadline is not None and time.monotonic() >= deadline:
+            # A fixed step and its motion sample are atomic. Never start another
+            # step after the local perf_counter budget, but always allow at least
+            # one step so coarse OS clocks (e.g. 15.6 ms GetTickCount64 on Windows
+            # Python 3.12) or IPC jitter cannot starve the simulation to 0 steps.
+            if steps_done and perf_deadline is not None and time.perf_counter() >= perf_deadline:
                 break
             self.accumulator = max(0.,self.accumulator-self.STEP)
             self.step_count += 1
+            steps_done += 1
             self.simulation_time = self.started+self.step_count*self.STEP
             self._fixed_step(self.simulation_time)
             if self.time_stop is not None and not self.finished_at:
@@ -6191,7 +6272,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 # hull launched here first moves in the next physics step.
                 self.time_stop.tick(self.simulation_time)
             self._record_motion_frame(self.simulation_time)
-        if deadline is not None and self.accumulator > self.MAX_CATCHUP:
+        if perf_deadline is not None and self.accumulator > self.MAX_CATCHUP:
             # Deferred work must not grow without bound during an overload.
             # Report only wall time that will never be integrated; retaining
             # the rest preserves the next fixed-step sequence and sim clock.
@@ -6282,9 +6363,19 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if (not self.practice_clock_repeats and not self.endless and not self.finished_at
                 and not self.solo_victory_team
                 and now-self.started>=self.battle_seconds):
-            winner = (self.big_boss.leading_team() if self.big_boss is not None else
-                      self.supremacy.timeout_winner() if self.supremacy is not None else 0)
-            self.finish(winner, 'supremacy_timeout' if self.supremacy is not None else 'timeout', now)
+            reason = 'timeout'
+            if self.uprising and self.uprising.gravitizing:
+                # The last op 21 can include lives cleared at match end.
+                # Compare the live scoreboard before removing pending spawns.
+                first, second = (self.uprising_team_lives(team) for team in TEAMS)
+                winner = 1 if first > second else 2 if second > first else 0
+                if winner:
+                    reason = 'gravitizing_lives'
+            elif self.supremacy is not None:
+                winner, reason = self.supremacy.timeout_winner(), 'supremacy_timeout'
+            else:
+                winner = self.big_boss.leading_team() if self.big_boss is not None else 0
+            self.finish(winner, reason, now)
         if not self.finished_at:
             if self.uprising is not None:
                 self._advance_uprising_income(now)

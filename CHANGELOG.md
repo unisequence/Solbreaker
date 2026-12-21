@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0-alpha.2
+
+- Added native **Gravitizing** (`arenaBonusType = 42`) combining Uprising respawns, elixir, perks and abilities with low-gravity flight, calibrated from live 11.22 replays (`3.53 m/s²` gravity, `6.2784 m/s²` shell gravity, recoil and hit impulse scaled by caliber, shell velocity and vehicle mass). Fixed the Vortex indicator on respawned players.
+- Added classic Blitz `7.8` maps — **Lost Temple** (`10_asia_as`, id `17`), **Ordeal** (`15_ordeal_ord`, id `22`) and **Mirage** (`20_lake_lk`, id `24`) — with `SFV2` v30 scene support and clean-room Steam depot download from the `7.8` manifest (`1186116999894887093`).
+- Redesigned the in-game battle rules picker into a categorized card grid (`All modes`, `Standard`, `Fun modes`) using native Blitz mode descriptions.
+- Fixed Windows simulation tick stalls and `dropped_seconds` on Python 3.12 (#31) by measuring local step budgets with `time.perf_counter()`, guaranteeing at least one fixed step per tick and enabling `timeBeginPeriod(1)` on Windows for server and arena-owner processes.
+- Fixed Steam QR depot downloads in the launcher: redraw refreshed QR codes on `The QR code has changed:`, report region-locked / missing-license accounts (`is not available from this account`) clearly and auto-expand the log panel on failure.
+- Bundled Linux `.so` libraries in `linux-x86_64.zip`, added automatic native rebuild fallback on Linux in `tools/setup_state.py`, stopped showing Windows Defender hints on non-Windows hosts, and shortened the sidebar version badge so prerelease tags no longer clip (#30).
+
+### Русский
+
+- Добавили нативный режим **«Гравитайзинг»** (`arenaBonusType = 42`): три жизни, эликсир, перки и способности «Возрождения» в условиях низкой гравитации. Откалибровали физику по живым реплеям 11.22 (гравитация `3.53 м/с²`, баллистика `6.2784 м/с²`, отдача и импульс попадания с учётом калибра, скорости снаряда и массы). Исправили значок «Вихря» после возрождения.
+- Добавили классические карты из Blitz `7.8` — **«Затерянный храм»** (`10_asia_as`, id `17`), **«Испытание»** (`15_ordeal_ord`, id `22`) и **«Мираж»** (`20_lake_lk`, id `24`) — с поддержкой сцен `SFV2` v30 и докачкой через Steam-манифест `7.8` (`1186116999894887093`).
+- Обновили внутриигровой пикер правил боя: сетка карточек с вкладками «Все режимы», «Обычные» и «Фан-режимы» и родными описаниями режимов Блица.
+- Исправили просадки симуляции и рост `dropped_seconds` на Windows / Python 3.12 (#31): замер локального бюджета шага переведён на `time.perf_counter()`, гарантирован минимум один шаг за тик, на Windows включён `timeBeginPeriod(1)` для сервера и процесса арены.
+- Исправили загрузку через Steam QR в лаунчере: перерисовка при обновлении QR (`The QR code has changed:`), понятная подсказка при регион-локе / отсутствии лицензии (`is not available from this account`) и авто-раскрытие лога при ошибке.
+- Включили Linux `.so` в архив `linux-x86_64.zip`, добавили автосборку нативных библиотек на Linux при отсутствии в `tools/setup_state.py`, убрали упоминание Защитника Windows на не-Windows и сократили кнопку версии в сайдбаре, чтобы тег пререлиза не обрезался (#30).
+
 ## 0.8.0-alpha.1
 
 - Updated the server, client DLL and resources to Blitz `11.22.0.1379_7407169`. Added Cz30_TBT, Oth99_Relic, GB144_Cutter and A201_Jezevec.

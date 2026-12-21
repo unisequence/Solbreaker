@@ -177,6 +177,7 @@ pub(crate) struct FallWitness {
 pub struct UnifiedWorld {
     pub error: String,
     pub(crate) gravity: f64,
+    pub(crate) pitch_acceleration: f64,
     pub(crate) skin: f64,
     pub(crate) support_reach: f64,
     pub(crate) suspension_travel: f64,

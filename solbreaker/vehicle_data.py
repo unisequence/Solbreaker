@@ -389,6 +389,9 @@ class VehicleDefinition:
     flight_kind: str = ''
     # Optional SPAAG / SAM search radar range in meters from <radarRange> in vehicle XML.
     radar_range: float = 0.0
+    # Mode abilities are assigned after the equipment loadout is resolved.
+    equipment_reload_boost: float = 0.0
+    equipment_duration_factor: float = 1.0
 
     def __post_init__(self):
         if type(self.tier) is not int or not 1 <= self.tier <= 10:

@@ -51,6 +51,10 @@ def _public_equipment_change(w, arena, actor, entity, event):
     active = tuple(row for row in equipment if row[1] == ACTIVE)
     stopped = tuple(row for row in equipment if row[0] == event['ident'] and row[1] != ACTIVE)
     if stopped:
+        if event.get('instant'):
+            ident, _, at, _ = stopped[0]
+            start = w.active_equipment_message(arena, actor, ((ident, ACTIVE, at, 0.),), entity_id=entity)
+            return start + w.active_equipment_message(arena, actor, stopped + active, entity_id=entity)
         return (w.active_equipment_message(arena, actor, stopped, entity_id=entity)
                 + w.active_equipment_message(arena, actor, active, entity_id=entity))
     if any(row[0] == event['ident'] for row in active):
@@ -217,7 +221,8 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
             result += w.vehicle_property(entity, 3, struct.pack('<h', health))
             result += w.vehicle_property(entity, 1, b'\1')
             # Refresh observers' health/appearance listeners after reviving the model.
-            result += w.health_changed(entity, health, 0)
+            result += w.health_changed(entity, health, 0,
+                                       reason=9 if getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING else 0)
             # Update the roster alive flag as well as the world entity.
             # Native equipment input consults the arena's player record.
             result += w.arena_update(11, w.pb_blob(10, w.pb_blob(1, info)))
@@ -288,7 +293,8 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
             hell = uprising.effects(arena)
             result += w.enemy_reload_visibility_message(
                 hell is not None and hell.has(actor.entity_id, uprising.ENEMY_RELOAD))
-        if boss is not None or getattr(arena, 'mad_games_mode', False):
+        if (boss is not None or getattr(arena, 'mad_games_mode', False)
+                or getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING):
             ability = boss is not None or mad_games.irradiator_state(actor) is not None
             result += sandbox_advertisement(arena, account_id=player.account_id, ability=ability)
         if boss is not None and not d.get('respawn'):
@@ -582,9 +588,11 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
         healed = d.get('healed')
         health_value = -1 if d.get('ammo_bay_exploded') and d['health'] <= 0 else d['health']
         result += w.health_changed(client_target, health_value, 0 if hidden else client_actor,
+            reason=d.get('health_reason', 0),
             healing_marker=bool(healed and event.target != player.vehicle_id
                                 and arena.vehicles[event.target].team == player.team))
-        if healed and (own or event.target == player.vehicle_id):
+        # 11.22 already draws the restored HP for the native rewind.
+        if healed and d.get('health_reason') != 7 and (own or event.target == player.vehicle_id):
             result += b'\x13' + variable8(96, b'\x03TFS1HEAL' + struct.pack('<I', healed) + b'\0')
     elif kind == 'rotor_state':
         visible = d['visible_teams']
@@ -639,6 +647,8 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
             if d.get('ammo_bay_exploded'):
                 killed_pb += w.pb_int(5, 1)
             result += w.arena_update(6, w.pb_blob(6, killed_pb))
+            if victim is not None and getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING:
+                result += w.gravitizing_team_lives(arena, victim.team)
         if actor is not None:
             result += w.arena_update(5, w.pb_blob(5, w.pb_blob(1, w.pb_int(1, client_actor) + w.pb_int(2, actor.kills))))
             ctx.update_team_score = ctx.update_team_score or (
@@ -715,6 +725,8 @@ def _handle_boss_and_sense(w, ctx, event, actor, own, client_actor, d):
             slot = next((i for i, spec in enumerate(ability_specs(arena, actor))
                          if spec.ident == d['ident']), None)
             if slot is None:
+                if d.get('instant'):
+                    result += w.consumable_message(d['compact_id'], ACTIVE)
                 result += w.consumable_message(big_boss.hud_consumable_id(d['compact_id']),
                                                d['state'], d['remaining'], d['total'])
             else:
@@ -767,15 +779,16 @@ def _handle_uprising_and_mad(w, ctx, event, actor, own, client_actor, d, media):
         result += w.uprising_offers_message(d['offers'])
     elif kind == 'uprising_shot_upgrade':
         if own and getattr(arena, 'sense_abilities', None) is None:
-            seconds = math.ceil(d['cooldown'])
+            seconds = (int if uprising.effects(arena).gravitizing else math.ceil)(d['cooldown'])
             result += w.consumable_message(d['compact_id'], COOLDOWN, seconds, seconds)
-        if d['compact_id'] == uprising.INFERNO.compact_id:
+        if d['compact_id'] in (uprising.INFERNO.compact_id, uprising.GRAVITIZING_INFERNO.compact_id):
             result += w.uprising_inferno_effect_message(d['point'])
     elif kind == 'uprising_shot_upgrade_ready' and own:
         result += w.consumable_message(d['compact_id'], READY)
     elif kind == 'uprising_shot_upgrade_cooldown' and own:
+        seconds = int if uprising.effects(arena).gravitizing else math.ceil
         result += w.consumable_message(d['compact_id'], COOLDOWN,
-                                       math.ceil(d['remaining']), math.ceil(d['total']))
+                                       seconds(d['remaining']), seconds(d['total']))
     elif kind == 'uprising_inferno_fx' and not (own and d.get('skip_owner')):
         result += w.uprising_inferno_effect_message(d['point'])
     elif kind == 'uprising_lightning_fx' and not (own and d.get('skip_owner')):
@@ -790,6 +803,8 @@ def _handle_uprising_and_mad(w, ctx, event, actor, own, client_actor, d, media):
             result += w.uprising_offers_message(d['offers'])
             result += w.uprising_respawn_time_message(d['seconds'])
         result += w.uprising_wait_respawn_message(event.actor, event.target)
+        if arena.uprising.gravitizing:
+            result += w.gravitizing_team_lives(arena, actor.team)
     elif kind == 'mad_observation_warning' and own:
         result += w.observed_status_message(event.actor, d['observed'])
         if d['observed']:
@@ -835,12 +850,14 @@ def _handle_uprising_and_mad(w, ctx, event, actor, own, client_actor, d, media):
             if not hidden and w._can_view_reload(arena, player, actor):
                 ctx.allied_reload.add(event.actor)
     elif kind == 'uprising_cloak_fx' and actor.team == player.team:
-        result += w.provision_effect_message(event.actor, d['compact_id'], argument=int(d['active']))
-        if d['compact_id'] == uprising.RESPAWN_CLOAK.compact_id:
-            spec = uprising.RESPAWN_CLOAK
+        state = uprising.effects(arena)
+        result += w.uprising_effect_message(state, event.actor, d['compact_id'], int(d['active']))
+        spec = state.respawn_cloak
+        if d['compact_id'] == spec.compact_id:
             status = ACTIVE if d['active'] else COOLDOWN
             result += w.active_equipment_message(arena, actor,
-                ((spec.ident, status, d['at'], spec.duration),), entity_id=client_actor)
+                ((spec.ident, status, d['at'], d.get('duration', spec.duration)),),
+                entity_id=client_actor)
     elif kind == 'mad_revenge_targets' and own:
         ctx.update_revenge_targets = True
     elif kind == 'mad_reflector_fx':
@@ -885,11 +902,12 @@ def _handle_uprising_and_mad(w, ctx, event, actor, own, client_actor, d, media):
     elif kind == 'uprising_curse_fx':
         if not d['active'] or not mad_games.concealed(actor, player.team):
             # CurseEffectHandler starts with argument zero.
-            result += w.provision_effect_message(event.actor, uprising.CURSE.compact_id,
-                                                 argument=int(not d['active']))
+            state = uprising.effects(arena)
+            result += w.uprising_effect_message(state, event.actor, state.curse.compact_id, int(not d['active']))
     elif kind == 'uprising_tornado_fx':
         if not mad_games.concealed(actor, player.team):
-            result += w.provision_effect_message(client_actor, uprising.TORNADO.compact_id)
+            # Keep Sense's short effect on its own client bridge.
+            result += w.uprising_effect_message(arena.uprising, client_actor, uprising.TORNADO.compact_id, 0)
     elif kind == 'uprising_rewind_fx':
         if (not own or not d.get('skip_owner')) and not mad_games.concealed(actor, player.team):
             modifiers = w._visible_modifiers(arena, player, actor, d['modifiers'])

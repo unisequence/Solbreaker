@@ -14,12 +14,18 @@ from .modules import (AMMO_RACK_EXTRA as _AMMO_RACK_EXTRA, ENGINE_EXTRA as _ENGI
 
 
 class _ArenaUprisingMixin:
-    @staticmethod
-    def _add_uprising_respawn_cloak(vehicle, now):
-        cloak = ConsumableState(uprising.RESPAWN_CLOAK)
+    def uprising_team_lives(self, team):
+        """Count future lives on the respawn screen as well as active tanks."""
+        return sum(self.uprising.remaining(tank.entity_id) for tank in self._mode_vehicles()
+                   if tank.team == team and (tank.alive or tank.entity_id in self.respawn_at))
+
+    def _add_uprising_respawn_cloak(self, vehicle, now):
+        cloak = ConsumableState(self.uprising.respawn_cloak)
+        if self.uprising.gravitizing:
+            uprising.gravitizing_timers(cloak, vehicle.definition)
         cloak.activate(now)
         vehicle.consumables = tuple(slot for slot in vehicle.consumables
-                                    if slot is None or slot.spec is not uprising.RESPAWN_CLOAK) + (cloak,)
+                                    if slot is None or slot.spec not in uprising.RESPAWN_CLOAKS) + (cloak,)
 
     def select_uprising_upgrade(self, account_id, compact_id, selected, now=None):
         if self.uprising is None:
@@ -50,7 +56,7 @@ class _ArenaUprisingMixin:
         if (target is None or bot.mad_cloaked or not bot.flags & TrainingBot.REVERSE
                 or bot.health > bot.max_health * .5 or bot.reload_at <= now + 1.):
             return
-        shadow = next((slot for slot in bot.consumables if slot and slot.spec is uprising.MOONWALK), None)
+        shadow = next((slot for slot in bot.consumables if slot and slot.spec in uprising.MANUAL_CLOAKS), None)
         if shadow is not None and now >= shadow.ready_at:
             self._activate_consumable(bot, shadow, now)
 
@@ -106,7 +112,7 @@ class _ArenaUprisingMixin:
         frame = self.hell_effects.rewind_frame(entity, now)
         world = self.world
         if (not tank.alive or frame is None or world is None or now < ability.ready_at
-                or not world.can_resume_pose(entity, frame.pose, grounded=frame.motion.grounded)):
+                or not world.can_resume_pose(entity, frame.pose, grounded=frame.motion.grounded, recorded=True)):
             return False
         if not self._activate_consumable(tank, ability, now):
             return False
@@ -121,7 +127,7 @@ class _ArenaUprisingMixin:
             self.track_fall_peaks.pop((entity, part), None)
         hp = min(frame.health, tank.max_health)
         if hp > tank.health:
-            self._heal_health(tank, tank, hp - tank.health)
+            self._heal_health(tank, tank, hp - tank.health, reason=7 if self.hell_effects.gravitizing else 0)
         elif hp != tank.health:
             tank.health = hp
             self.emit('health', entity, entity, health=hp)
@@ -131,7 +137,7 @@ class _ArenaUprisingMixin:
         self._restore_uprising_rewind_modules(tank, frame, now)
         self.emit('orientation_rebased', entity, position=tank.pose.position,
                   yaw=tank.pose.yaw, pitch=tank.pose.pitch, roll=tank.pose.roll)
-        if self.sense_match:
+        if self.sense_match or self.hell_effects.gravitizing:
             self.emit('uprising_rewind_fx', entity, modifiers=self.state_modifiers(tank))
         return True
 
@@ -165,7 +171,7 @@ class _ArenaUprisingMixin:
             return False
         if state.spec is uprising.TORNADO:
             return self._activate_uprising_tornado(vehicle, state, target, now)
-        curse = state.spec is uprising.CURSE
+        curse = state.spec in uprising.CURSES
         effects = self.hell_effects
         range_origin = vehicle.pose.position if aim_ray is not None or requested is not None else ray[0]
         if curse and math.dist(range_origin, point) > uprising.CURSE_RANGE:
@@ -175,13 +181,17 @@ class _ArenaUprisingMixin:
             return False
         if not self._activate_consumable(vehicle, state, now):
             return False
-        applied = uprising.TargetAbility(vehicle.entity_id, vehicle.team, now, state.active_until)
+        end = state.active_until
+        if state.spec is uprising.GRAVITIZING_CURSE:
+            # The victim's clock is independent of the caster's instant use.
+            end = now + state.spec.duration * getattr(vehicle.definition, 'equipment_duration_factor', 1.)
+        applied = uprising.TargetAbility(vehicle.entity_id, vehicle.team, now, end)
         if curse:
             effects.curses[entity] = applied
-            self.emit('uprising_curse_fx', entity, active=True)
+            self._publish_uprising_target(entity, curse=True)
         else:
             effects.put_mark(entity, applied)
-            self.emit('uprising_mark_fx', entity, effects=effects.vehicle_effects(entity))
+            self._publish_uprising_target(entity)
             self._consumables(vehicle, now)
         return True
 
@@ -222,17 +232,28 @@ class _ArenaUprisingMixin:
         self.motion_frame = None
         self.emit('orientation_rebased', entity, position=pose.position,
                   yaw=pose.yaw, pitch=pose.pitch, roll=pose.roll)
-        if self.sense_match:
-            self.emit('uprising_tornado_fx', entity)
+        # The Dust Devil indicator belongs to the rotated vehicle. The
+        # caster gets a cooldown, never a self-targeted status effect.
+        self.emit('uprising_tornado_fx', entity)
         return True
+
+    def _publish_uprising_target(self, entity, *, curse=False):
+        state = self.hell_effects
+        if state.gravitizing:
+            self._publish_state_modifiers(self.vehicles[entity])
+        elif curse:
+            self.emit('uprising_curse_fx', entity, active=entity in state.curses)
+            return
+        # Both abilities share one authoritative Vehicle.clientEffects list.
+        self.emit('uprising_mark_fx', entity, effects=state.vehicle_effects(entity))
 
     def _clear_uprising_mark(self, entity, team=None):
         if self.hell_effects.remove_mark(entity, team):
-            self.emit('uprising_mark_fx', entity, effects=self.hell_effects.vehicle_effects(entity))
+            self._publish_uprising_target(entity)
 
     def _clear_uprising_curse(self, entity):
         if self.hell_effects.curses.pop(entity, None) is not None:
-            self.emit('uprising_curse_fx', entity, active=False)
+            self._publish_uprising_target(entity, curse=True)
 
     def _clear_sense_hell_life(self, entity):
         state = self.sense_hell
@@ -276,21 +297,23 @@ class _ArenaUprisingMixin:
             if not target.alive or not self._player_attached(target):
                 self._clear_uprising_curse(entity)
                 continue
-            if self.sense_match:
+            if self.sense_match or state.gravitizing:
                 # Account for the distance every physics step, but coalesce
                 # the resulting HP updates to at most ten per second.
                 if now <= curse.end + 1e-9 and not target.sandbox_god_mode:
                     old_x, _, old_z = before[entity].pose.position
                     x, _, z = target.pose.position
                     travelled = math.hypot(x - old_x, z - old_z)
-                    curse.damage_carry += travelled * target.max_health * uprising.CURSE_DAMAGE / uprising.CURSE_DISTANCE
+                    factor = uprising.GRAVITIZING_CURSE_DAMAGE if state.gravitizing else uprising.CURSE_DAMAGE
+                    curse.damage_carry += travelled * target.max_health * factor / uprising.CURSE_DISTANCE
                 last = curse.start if curse.last_damage_at is None else curse.last_damage_at
                 if now >= curse.end or now - last >= uprising.CURSE_DAMAGE_INTERVAL - 1e-9:
                     damage = int(curse.damage_carry + 1e-9)
                     if damage and not target.sandbox_god_mode:
                         curse.damage_carry -= damage
                         curse.last_damage_at = now
-                        self._damage_health(target, damage, curse.source, now, shell_hit=False)
+                        self._damage_health(target, damage, curse.source, now, shell_hit=False,
+                                            reason=1 if state.gravitizing else 0)
                 if now >= curse.end:
                     self._clear_uprising_curse(entity)
                 continue
@@ -307,7 +330,8 @@ class _ArenaUprisingMixin:
 
     def _install_uprising_ability(self, vehicle):
         limit = sandbox.reload_limit(vehicle)
-        uprising.install_ability(vehicle, self._uprising_game, cooldown_limit=limit)
+        uprising.install_ability(vehicle, self._uprising_game, mode=self.uprising.mode, cooldown_limit=limit)
+        self.uprising.configure_timers(vehicle)
 
     def _apply_uprising_inferno(self, shooter, event, fire_at):
         if self.hell_effects is None or not shooter.alive or not (event.collision or event.result.hit):
@@ -324,7 +348,19 @@ class _ArenaUprisingMixin:
         for target in self.vehicles.values():
             if (target.alive and target.team != shooter.team and not target.sandbox_god_mode
                     and math.dist(target.pose.position, event.point) <= upgrade.radius):
+                if upgrade is uprising.GRAVITIZING_INFERNO:
+                    self._inferno_impulse(target, event.point)
                 self._damage_health(target, damage, shooter.entity_id, now, shell_hit=False)
+
+    def _inferno_impulse(self, target, point):
+        if self.world is None or not target.definition:
+            return
+        x, y, z = (v - o for v, o in zip(target.pose.position, point))
+        y = max(1., y)
+        # burstForce is in client units. Isolated secondary victims of the
+        # blast in 11.22 receive roughly 1.1 MN s of radial momentum.
+        scale = uprising.INFERNO_MOMENTUM / (target.definition.mass * math.hypot(x, y, z))
+        self.world.add_flight_velocity(target.entity_id, (x * scale, y * scale, z * scale))
 
     def _queue_uprising_lightning(self, shooter, primary, shell, upgrade, cooldown, event, now):
         suspended = self._suspended_entities()

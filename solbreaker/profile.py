@@ -8,7 +8,8 @@ from .vehicles import stock_m2, stock_ammo
 
 TRAINING_RETURN = 'Local/BattleSettings/ReturnToBattle'
 # The abilities registry uses lunar, while the game-mode filter uses Lunar.
-ARCADE_ABILITIES = {'uprising': 'hellgames', 'mad_games': 'arcade', 'gravity': 'lunar'}
+ARCADE_ABILITIES = {'uprising': 'hellgames', 'mad_games': 'arcade', 'gravity': 'lunar',
+                    'gravitizing': 'gravitizing'}
 BOTS_TITLE = 'Local/BotsTitle'
 PROVING_GROUND_TITLE = 'Local/ProvingGround/Title'
 PROVING_GROUND_DESCRIPTION = 'Local/ProvingGround/Description'

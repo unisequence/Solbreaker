@@ -31,3 +31,4 @@ solbreaker/native/*/*.build.json
 
 /.venv-gui/
 /backups/
+/concepts/

@@ -193,6 +193,52 @@ mod tests {
     use tfs_sim_core::Pose;
 
     #[test]
+    fn low_gravity_free_flight_is_mass_independent_and_pitch_sensitive() {
+        for (mass, pitch) in [
+            (16000.0, 0.0_f64),
+            (76000.0, 0.0),
+            (33000.0, 0.33),
+            (49000.0, -0.5),
+        ] {
+            let bounds = [[-1., 0., -2.], [1., 1., 2.]];
+            let cfg = json!({
+                "gravity": 3.53, "pitch_acceleration": 5.0,
+                "bounds": [-60., -60., 60., 60.],
+                "terrain": {"body": 0, "size": 9, "origin": [-64., -64.],
+                            "dimensions": [128., 128.], "vertical": [0., 64.]},
+                "entities": [{
+                    "id": 1, "body": 1, "grounded": false,
+                    "pose": [0., 32., 0., 0., pitch, 0.],
+                    "mass": mass, "com": [0., 0., 0.], "inertia": [mass, mass, mass],
+                    "slope": 0.75, "clearance": 0.35,
+                    "a": [-1., -1., 1., 1.], "b": [-2., 2., -2., 2.],
+                    "p": [0., 0., 0., 0.], "weights": [1., 1., 1., 1.],
+                    "dynamic_bounds": bounds, "chassis_boxes": [bounds],
+                    "colliders": [{"kind": "box", "center": [0., 0.5, 0.],
+                                   "half_extents": [1., 0.5, 2.]}]
+                }]
+            });
+            let mut world = UnifiedWorld::create(&cfg, &[0; 81], &[]).unwrap();
+            let handle = world.tanks[&1].rb_handle;
+            world.rigid_body_set[handle].set_linvel(Vector3::new(8., 4., 1.), true);
+            for tick in 1..=120 {
+                let t = f64::from(tick) / 60.;
+                let result = world.step(1. / 60., &[]).unwrap()[0];
+                let [vx, vy, vz] = result.velocity;
+                assert!(!world.tanks[&1].grounded);
+                assert!((vx - 8.).abs() < 1e-8, "horizontal drag at t={t}: {vx}");
+                let down = 3.53 + 5. * pitch.sin().powi(2);
+                assert!(
+                    (vy - (4. - down * t)).abs() < 1e-8,
+                    "t={t} pitch={pitch} vy={vy}"
+                );
+                assert!((vz - (1. + 5. * pitch.sin() * pitch.cos() * t)).abs() < 1e-8);
+                assert!((result.pose.y - (32. + 4. * t - down * t * t / 2.)).abs() < 0.03);
+            }
+        }
+    }
+
+    #[test]
     fn heightfield_axes_match_scalar_terrain_height() {
         let size = 33usize;
         let mut heights = vec![0u16; size * size];

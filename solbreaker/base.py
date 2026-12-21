@@ -35,7 +35,7 @@ from .arena import ArenaManager
 from .arena_commands import apply_at_tick, decode_input
 from .vehicle_data import VehicleConfiguration
 from .terrain import MapTerrain
-from .map_catalog import WEATHER_MAPS, load_map_spec, training_map_catalog
+from .map_catalog import SENSE_LOBBY_KEY, WEATHER_MAPS, load_map_spec, training_map_catalog
 from .dev_map import dev_map_specs_for_lab
 from .training_config import (FOOTBALL_ID, FOOTBALL_KEY, FOOTBALL_QUEUE,
                               PROVING_GROUND_ID, PROVING_GROUND_KEY, PROVING_GROUND_MODE,
@@ -401,14 +401,19 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             raise ValueError('SOLBREAKER_MAX_ARENAS must be between 0 and 64')
         game = Path(server.manifest["game"])
         self.game = game
+        from . import classic_maps
+        self.map_catalog = training_map_catalog(game)
         dev_specs = dev_map_specs_for_lab(server.manifest, server.lab)
+        if not getattr(server, 'resource_client', None):
+            dev_specs += classic_maps.server_specs(server.lab, server.manifest, self.map_catalog)
         self.dev_map_specs = {spec.map_id: spec for spec in dev_specs}
         training_map = server.manifest.get('training_map', 'rudniki')
         self.map_spec = next((spec for spec in dev_specs
                               if spec.key == training_map), None)
         if self.map_spec is None:
+            if training_map in classic_maps.MAPS and training_map not in self.map_catalog.values():
+                training_map = 'rudniki'
             self.map_spec = load_map_spec(game, training_map)
-        self.map_catalog = training_map_catalog(game)
         for spec in dev_specs:
             existing = self.map_catalog.get(spec.map_id)
             if existing is not None and existing != spec.key:
@@ -1712,7 +1717,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     raise ValueError('Proving ground is not installed')
                 map_id = PROVING_GROUND_ID
             elif game_mode == FOOTBALL_QUEUE:
-                if FOOTBALL_ID not in self.map_catalog:
+                if self.map_catalog.get(FOOTBALL_ID) != FOOTBALL_KEY:
                     raise ValueError('Tank Football arena is not installed')
                 map_id = FOOTBALL_ID
                 training = TrainingConfig().for_game_mode(FOOTBALL_QUEUE)
@@ -1723,7 +1728,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     from secrets import choice
                     from .map_catalog import map_team_capacity
                     available = tuple(ident for ident, key in self.map_catalog.items()
-                        if key not in (PROVING_GROUND_KEY, FOOTBALL_KEY) and key not in WEATHER_MAPS
+                        if key not in (PROVING_GROUND_KEY, FOOTBALL_KEY, SENSE_LOBBY_KEY)
+                        and key not in WEATHER_MAPS
                         and (not training.large_teams or map_team_capacity(ident) >= 7)
                         and (training.battle_mode != 'supremacy' or self.resolve_map_spec(ident).strategic_points))
                     if not available:
@@ -1981,7 +1987,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                        room_mode=room_mode, room_settings=room_settings,
                        scenario_editor_accounts=(editor_owner,),
                        bot_game=self.game if (self.arenas.sandbox_enabled or
-                           room_mode in ('gravity', big_boss.MODE, mad_games.MODE, uprising.MODE,
+                           room_mode in ('gravity', big_boss.MODE, mad_games.MODE, *uprising.MODES,
                                          SENSE_MODE, SENSE_LOBBY_MODE)) else None)
         if practice:
             options.update(bot_game=self.game, bot_roster=())

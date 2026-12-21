@@ -274,7 +274,8 @@ class GameArenaHandler:
             payload = encode_arena_recon_snapshot(self.arena, view, player.vehicle_id)
             return HandlerOutput(self.arena.result_id, snapshot(self.arena), (), recon=payload)
         if command.op == 'step':
-            self.arena.step(command.at, deadline=command.deadline)
+            budget = None if command.deadline is None else max(0., command.deadline - command.at)
+            self.arena.step(command.at, budget=budget)
         elif command.op == 'training_park':
             self.arena.reserve_training_seat(command.account_id)
             active.remove(command.account_id)

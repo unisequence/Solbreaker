@@ -25,6 +25,7 @@ QR_ROW = re.compile(r'(?:██|  ){21,100}')
 DEPOT_ERROR_TOKENS = (
     'error', 'failed', 'exception', 'not enough', 'disk full', 'no space',
     'unable', 'access denied', 'unauthorized', 'timed out', 'timeout', 'no license',
+    'not available', 'missing license', 'no subscription',
 )
 
 
@@ -35,8 +36,11 @@ def friendly_depot_error(detail, *, app_name='WoT Blitz'):
         return None
     if any(tok in low for tok in ('not enough space', 'disk full', 'no space', 'not enough disk')):
         return 'Недостаточно места на диске. Выбери другую папку загрузки.'
-    if any(tok in low for tok in ('access denied', 'accessdenied', 'unauthorized', 'no license', 'not have a license')):
-        return tr('Нет доступа к сборке в Steam. Добавь {app} (бесплатная игра) в библиотеку Steam на этом аккаунте и повтори.').format(app=app_name)
+    if any(tok in low for tok in (
+        'access denied', 'accessdenied', 'unauthorized', 'no license', 'not have a license',
+        'not available from this account', 'missing license', 'no subscription',
+    )):
+        return tr('Нет доступа к {app} на этом Steam-аккаунте. Добавь {app} в библиотеку Steam (для РФ/РБ игра скрыта в Steam — нужен аккаунт другого региона или старый аккаунт с игрой в библиотеке) и повтори.').format(app=app_name)
     if any(tok in low for tok in ('timed out', 'timeout', 'expired')):
         return 'Истёк таймаут подключения или QR-кода. Повтори попытку.'
     if any(tok in low for tok in ('unable to connect', 'connection', 'network', 'ssl', 'tls')):
@@ -193,7 +197,7 @@ class DepotDialog(QDialog):
         intro.setContentsMargins(0, 0, 0, 0)
         intro.setSpacing(12)
         intro.addWidget(label(tr('Сборка WoT Blitz 11.22 занимает около 21 ГБ (~23 ГБ на одном диске вместе с клиентом). '
-                                 'Классические текстуры T49 П (~4 МБ) докачаются автоматически.'), 'muted'))
+                                 'Лаунчер также запросит текстуры T49 П и три карты 7.8 (~92 МиБ).'), 'muted'))
         intro.addWidget(label(tr(
             'Файлы скачиваются напрямую с серверов Valve через открытую утилиту SteamRE/DepotDownloader. '
             'Пароль не запрашивается, а временная сессия удаляется сразу после загрузки. '
@@ -431,6 +435,13 @@ class DepotDialog(QDialog):
         self.progress.setRange(0, 0)
         self.progress.show()
         self.status.setText(tr('Подключаемся к Steam…'))
+        arguments = ['-app', str(STEAM_APP), '-depot', str(STEAM_DEPOT),
+                     '-manifest', str(STEAM_MANIFEST), '-qr', '-remember-password', '-dir', str(target)]
+        if resuming:
+            arguments.append('-validate')
+        self._start_downloader(arguments)
+
+    def _start_downloader(self, arguments):
         process = self.downloader = QProcess(self)
         process.setWorkingDirectory(self.downloader_session.name)
         process.setProcessChannelMode(QProcess.MergedChannels)
@@ -438,10 +449,6 @@ class DepotDialog(QDialog):
         process.readyReadStandardOutput.connect(self.read_download)
         process.finished.connect(self.download_finished)
         process.errorOccurred.connect(self.download_process_error)
-        arguments = ['-app', str(STEAM_APP), '-depot', str(STEAM_DEPOT),
-                     '-manifest', str(STEAM_MANIFEST), '-qr', '-remember-password', '-dir', str(target)]
-        if resuming:
-            arguments.append('-validate')
         process.start(self.download_executable, arguments)
 
     def read_download(self, final=False):
@@ -460,9 +467,12 @@ class DepotDialog(QDialog):
         self.download_output = remaining[-8192:] if not final else b''
         for raw in lines:
             line = raw.decode('utf-8', errors='replace').rstrip('\r')
-            if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
+            if line.startswith(('Use the Steam Mobile App to sign in with this QR code:', 'The QR code has changed:')):
                 self.qr_rows = []
-                self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
+                if line.startswith('The QR code has changed:'):
+                    self.status.setText(tr('QR-код обновился — отсканируй новый QR-код в мобильном приложении Steam.'))
+                else:
+                    self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
                 self.log_panel.append(line)
                 continue
             if self.qr_rows is not None:
@@ -512,7 +522,9 @@ class DepotDialog(QDialog):
             self.intro_box.show()
             self.progress.setRange(0, 1000)
             self.progress.setValue(round(self.download_percent*10))
-            if self.download_stage == 't49':
+            if self.download_stage == 'classic':
+                self.status.setText(tr('Докачиваем классические карты — {percent:.1f}%').format(percent=self.download_percent))
+            elif self.download_stage == 't49':
                 self.status.setText(tr('Докачиваем текстуры T49 П — {percent:.1f}%').format(percent=self.download_percent))
             else:
                 self.status.setText(tr('Скачиваем сборку — {percent:.1f}%').format(percent=self.download_percent))
@@ -528,38 +540,37 @@ class DepotDialog(QDialog):
             self.stop.setEnabled(False)
             self.downloader.kill()
 
-    def _start_t49_textures_download(self):
-        """Fetch the 3 small (~4 MB) classic T49 P texture files reusing the active Steam session."""
-        from .client_t49_textures import DEPOT_MANIFEST as T49_MANIFEST, TEXTURES as T49_TEXTURES, USA as T49_USA
+    def _start_extra(self, stage):
+        """Use only the session created for this 11.22 download."""
         if not self.download_username or not self.download_executable or self.downloader_session is None:
             return False
-        t49_dir = self.download_target.parent / 't49-textures'
-        filelist = Path(self.downloader_session.name) / 't49-filelist.txt'
-        filelist.write_text(
-            '\n'.join((T49_USA / name).as_posix() for name in T49_TEXTURES) + '\n',
-            encoding='ascii',
-        )
-        self.download_stage = 't49'
+        if stage == 't49':
+            from .client_t49_textures import DEPOT_MANIFEST, TEXTURES, USA
+            target = self.download_target.parent/'t49-textures'
+            names = [(USA/name).as_posix() for name in TEXTURES]
+            message = tr('Докачиваем классические текстуры T49 П (~4 МБ)…')
+        else:
+            from .classic_maps import DEPOT_MANIFEST, DEPOT_DIRECTORY, inventory
+            target = self.download_target.parent/DEPOT_DIRECTORY
+            names = sorted(inventory())
+            message = tr('Докачиваем три карты Blitz 7.8 (~88 МиБ)…')
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError(f'Invalid optional depot directory: {target}')
+        filelist = Path(self.downloader_session.name)/f'{stage}-filelist.txt'
+        filelist.write_text('\n'.join(names) + '\n', encoding='ascii')
+        self.download_stage = stage
         self.download_percent = -1.
         self.download_output = b''
         self.download_error = ''
+        self.prealloc_count = 0
         self.progress.setRange(0, 0)
-        self.status.setText(tr('Докачиваем классические текстуры T49 П (~4 МБ)…'))
-        process = self.downloader = QProcess(self)
-        process.setWorkingDirectory(self.downloader_session.name)
-        process.setProcessChannelMode(QProcess.MergedChannels)
-        process.setStandardInputFile(QProcess.nullDevice())
-        process.readyReadStandardOutput.connect(self.read_download)
-        process.finished.connect(self.download_finished)
-        process.errorOccurred.connect(self.download_process_error)
-        arguments = [
+        self.status.setText(message)
+        self._start_downloader([
             '-app', str(STEAM_APP), '-depot', str(STEAM_DEPOT),
-            '-manifest', str(T49_MANIFEST),
+            '-manifest', str(DEPOT_MANIFEST),
             '-username', self.download_username, '-remember-password',
-            '-filelist', str(filelist),
-            '-dir', str(t49_dir),
-        ]
-        process.start(self.download_executable, arguments)
+            '-filelist', str(filelist), '-dir', str(target),
+        ])
         return True
 
     def download_finished(self, code, exit_status):
@@ -567,10 +578,17 @@ class DepotDialog(QDialog):
         stage = self.download_stage
         self.downloader.deleteLater()
         self.downloader = None
-        if (stage == 'blitz' and not self.closing and not self.download_cancelled
-                and not code and exit_status == QProcess.NormalExit
-                and self._start_t49_textures_download()):
-            return
+        failed = code or exit_status != QProcess.NormalExit
+        if not self.closing and not self.download_cancelled and not (stage == 'blitz' and failed):
+            if failed:
+                self.log_panel.append(tr('Не удалось скачать дополнительные ресурсы. Основная сборка доступна.'))
+            pending = {'blitz': ('t49', 'classic'), 't49': ('classic',), 'classic': ()}
+            for extra in pending[stage]:
+                try:
+                    if self._start_extra(extra):
+                        return
+                except (OSError, ValueError) as error:
+                    self.log_panel.append(str(error))
         if self.log_file is not None:
             try:
                 self.log_file.close()
@@ -601,13 +619,14 @@ class DepotDialog(QDialog):
         elif self.download_cancelled:
             self.progress.hide()
             self.status.setText(tr('Загрузка остановлена.'))
-        elif stage == 'blitz' and (code or exit_status != QProcess.NormalExit):
+        elif stage == 'blitz' and failed:
             self.progress.hide()
             detail = self.download_error
             hint = friendly_depot_error(detail) or friendly_error(detail)
             message = tr(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку. Подробности доступны в логе ниже.')
             self.status.setText(message)
             self.status.setToolTip(detail)
+            self.log_panel.expand()
         else:
             self.folder.setText(str(self.download_target))
             self.verify()

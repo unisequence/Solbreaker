@@ -242,6 +242,11 @@ def _autocannon_advertisement(arena, account_id):
     return out
 
 
+def _thruster_mode(arena):
+    # Gravitizing shares the flight physics, but its only binding is the native role.
+    return getattr(arena, 'gravity_mode', False) is True and getattr(arena, 'battle_mode', None) != 'gravitizing'
+
+
 def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim=False):
     # Avatar method 37 carries two vectors. The patched client consumes this
     # sentinel before the native method sees it.
@@ -256,7 +261,7 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
     if mode == 'sense_leakage' and resume_aim:
         return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<IBI', token(arena), 1, 0x800)) + heat
     capabilities = (SANDBOX_KEYS | FAST_RELOAD_KEY if arena.sandbox_enabled else 0) | (
-        GRAVITY_KEY if getattr(arena, 'gravity_mode', False) is True or ability
+        GRAVITY_KEY if _thruster_mode(arena) or ability
         or getattr(arena, 'football_mode', False) is True else 0)
     if arena.sandbox_enabled:
         capabilities |= TELEPORT_KEY | RESTORE_HP_KEY | GOD_MODE_KEY | CAP_TOGGLE_MAP_BORDER | CAP_TANK_STATS
@@ -279,7 +284,7 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
         capabilities |= CAP_TARGET_AI
     capabilities |= notice or smooth
     # A missing capability word enables legacy sandbox keys on the client.
-    explicit_flags = capabilities or heat or _salvo_vehicle(arena, account_id)
+    explicit_flags = capabilities or heat or mode == 'gravitizing' or _salvo_vehicle(arena, account_id)
     second = b'\1' + struct.pack('<I', capabilities) if explicit_flags else b'\0'
     return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second) + heat
 
@@ -502,7 +507,7 @@ def receive(endpoint, addr, client, arena, body, now):
         return True
     football_jump = getattr(arena, 'football_mode', False) is True and (
         control.op == OP_GRAVITY_JUMP or (not control.token and control.op == OP_STATE))
-    if not (football_jump or sense or arena.sandbox_enabled or getattr(arena, 'gravity_mode', False) is True or ability
+    if not (football_jump or sense or arena.sandbox_enabled or _thruster_mode(arena) or ability
             or automatic or salvo_report(arena, client.account_id, control)
             or (not control.token and _autocannon_barrel(arena, client.account_id) is not None)):
         return True

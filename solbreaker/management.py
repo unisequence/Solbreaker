@@ -59,7 +59,7 @@ DIAGNOSTIC_MESSAGES = (
      'wotblitz.exe не совпадает со стоковой сборкой 11.22. Можно докачать один wotblitz.exe (~74 МБ) через DepotDownloader (нужен QR в приложении Steam) или пересоздать клиент полностью.'),
     (('choose an absent client directory', 'client directory already exists'),
      'Папка клиента уже существует. Выбери новый путь для подготовки клиента.'),
-    (('[winerror 225]', 'virus or potentially unwanted software', 'native library missing',
+    (('[winerror 225]', 'virus or potentially unwanted software',
       'solbreaker_physics_core.dll', 'tfs_armor_query.dll', 'd3d11.dll', '_contact_queries.pyd',
       '[winerror 126]'),
      'Похоже, антивирус (Защитник Windows) удалил или заблокировал системную библиотеку Solbreaker (d3d11.dll или библиотеку физики). Добавь папку Solbreaker в исключения Защитника Windows и переустанови/восстанови файлы.'),
@@ -132,6 +132,12 @@ def has_prepared_copy(path):
 
 def friendly_error(detail):
     detail = str(detail).casefold()
+    if 'native library missing' in detail:
+        if sys.platform == 'win32':
+            return ('Похоже, антивирус (Защитник Windows) удалил или заблокировал системную библиотеку Solbreaker '
+                    '(d3d11.dll или библиотеку физики). Добавь папку Solbreaker в исключения Защитника Windows и переустанови/восстанови файлы.')
+        return ('Не найдены или несовместимы нативные библиотеки физики. '
+                'Запусти tools/build_native.py (нужны gcc/g++ и cargo) или обнови сборку.')
     for markers, message in DIAGNOSTIC_MESSAGES:
         if any(marker in detail for marker in markers):
             return message

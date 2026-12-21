@@ -291,6 +291,51 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(saved.play_mode, mode)
                 self.assertEqual(saved.connection, str(remote))
 
+    def test_local_bot_mode_uses_the_hangar_recipe_and_obeys_the_server_lock(self):
+        from contextlib import closing
+        from dataclasses import replace
+        from unittest.mock import patch
+        from solbreaker.battle_setup import BattleSetup
+        from solbreaker.desktop_i18n import bot_mode_names
+        from solbreaker.storage import AccountStore, account_access
+        from solbreaker.training_config import TrainingConfig
+
+        lab = self.root / 'state'
+        private = lab / 'private'
+        private.mkdir(parents=True)
+        (lab / 'manifest.json').write_text('{"game":"example"}')
+        (lab / 'connection.json').write_text('{"server_id":"local"}')
+        existing = TrainingConfig(mode='bots', battle_mode='gravity', allies=6, enemies=7,
+                                  difficulty='hard', minutes=3, map='mines')
+        setup = BattleSetup(custom=True)
+        with closing(AccountStore(private)) as store:
+            user = store.complete_registration('pilot@example.com', 'Pilot', bytes(16), bytes(32))
+            store.save_training_config(user.id, existing, setup=setup)
+        self.window.own.setChecked(True)
+        self.window.refresh_status()
+        button = self.window.bot_mode_button
+        self.assertFalse(button.isHidden())
+        self.assertTrue(button.isEnabled())
+        self.assertEqual(bot_mode_names()['gravitizing'], 'Гравитайзинг')
+        with patch('solbreaker.desktop.QInputDialog.getItem',
+                   side_effect=[('Pilot', True), ('Гравитайзинг', True)]) as pick:
+            button.click()
+            self.assertEqual(pick.call_args.args[3][pick.call_args.args[4]], 'Гравитация')
+        with closing(AccountStore(private)) as store:
+            self.assertEqual(store.training_config(user.id), replace(existing, battle_mode='gravitizing'))
+            self.assertEqual(store.battle_setup(user.id), setup)
+            self.assertIsNone(store.training_config(1))
+        with account_access(private):
+            self.window.refresh_status()
+            self.assertFalse(button.isEnabled())
+        self.window.language_picker.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertEqual(bot_mode_names()['gravitizing'], 'Gravitizing')
+        self.assertEqual(self.window.bot_mode_button.text(), 'Bot battle…')
+        self.window.remote.setChecked(True)
+        self.window.refresh_status()
+        self.assertTrue(self.window.bot_mode_button.isHidden())
+
     def test_home_server_picker_switches_mode_and_opens_the_matching_setup(self):
         from solbreaker.management import Settings
 
@@ -555,6 +600,72 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.window.heading.text(), 'С друзьями')
         self.assertEqual(Settings.load(self.config).gui_language, 'ru')
+
+    def test_classic_depot_reuses_active_session_after_optional_t49_failure(self):
+        from unittest.mock import Mock, patch
+        from PySide6.QtCore import QProcess
+        from solbreaker import classic_maps, client_t49_textures
+        from solbreaker.desktop_depot import DepotDialog
+
+        dialog = DepotDialog(self.window)
+        self.addCleanup(dialog.deleteLater)
+        dialog.download_lock = Mock()
+        dialog.download_executable = 'not-executed'
+        dialog.download_target = self.root/'11.22'
+        session = dialog.downloader_session = TemporaryDirectory(dir=self.root)
+        self.addCleanup(session.cleanup)
+        dialog.downloader = Mock()
+        dialog.downloader.readAllStandardOutput.return_value = b"Logging 'test_account' into Steam...\n"
+        requests = []
+
+        def capture(arguments):
+            self.assertNotIn('-qr', arguments)
+            self.assertIn('-remember-password', arguments)
+            self.assertNotIn('-password', arguments)
+            def value(flag):
+                return arguments[arguments.index(flag)+1]
+            self.assertEqual(value('-username'), 'test_account')
+            self.assertEqual((value('-app'), value('-depot')), ('444200', '444202'))
+            path = Path(value('-filelist'))
+            self.assertEqual(path.parent, Path(session.name))
+            requests.append((value('-manifest'), Path(value('-dir')), path.read_text().splitlines()))
+            dialog.downloader = Mock()
+            dialog.downloader.readAllStandardOutput.return_value = b''
+
+        with patch.object(dialog, '_start_downloader', capture), patch.object(dialog, 'verify') as verify:
+            dialog.download_finished(0, QProcess.NormalExit)
+            self.assertEqual(requests[0][0], client_t49_textures.DEPOT_MANIFEST)
+            self.assertEqual(len(requests[0][2]), 3)
+            dialog.download_finished(1, QProcess.NormalExit)
+            self.assertEqual(requests[1], ('1186116999894887093', self.root/'classic-maps-7.8',
+                                           sorted(classic_maps.inventory())))
+            verify.assert_not_called()
+            self.assertTrue(Path(session.name).exists())
+            dialog.download_finished(0, QProcess.NormalExit)
+            verify.assert_called_once_with()
+            self.assertEqual(Path(dialog.folder.text()), self.root/'11.22')
+            self.assertFalse(Path(session.name).exists())
+
+    def test_no_second_sign_in_or_extras_after_cancel(self):
+        from unittest.mock import Mock, patch
+        from PySide6.QtCore import QProcess
+        from solbreaker.desktop_depot import DepotDialog
+
+        for cancelled in (True, False):
+            dialog = DepotDialog(self.window)
+            self.addCleanup(dialog.deleteLater)
+            dialog.download_cancelled = cancelled
+            dialog.download_username = 'test_account' if cancelled else ''
+            dialog.download_target = self.root/'11.22'
+            dialog.download_executable = 'not-executed'
+            dialog.download_lock = Mock()
+            dialog.downloader_session = Mock()
+            dialog.downloader = Mock()
+            dialog.downloader.readAllStandardOutput.return_value = b''
+            with patch.object(dialog, '_start_downloader') as launch, patch.object(dialog, 'verify') as verify:
+                dialog.download_finished(0, QProcess.NormalExit)
+                launch.assert_not_called()
+                self.assertEqual(verify.called, not cancelled)
 
     def test_download_cleanup_failure_releases_the_lock_and_restores_controls(self):
         from unittest.mock import Mock

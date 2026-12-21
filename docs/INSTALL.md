@@ -45,7 +45,7 @@ reopen the same installation and click **Update to 11.22** again.
 
 ## Windows (Native)
 
-1. Download **`Solbreaker.exe`** from the **0.8.0-alpha.1** pre-release on
+1. Download **`Solbreaker.exe`** from the **0.8.0-alpha.2** pre-release on
    [GitHub Releases](https://github.com/unisequence/Solbreaker/releases).
    Because the binary is unsigned, Windows may show a blue **SmartScreen**
    prompt — click **More info → Run anyway**.
@@ -54,8 +54,8 @@ reopen the same installation and click **Update to 11.22** again.
    verifies SHA-256, extracts it, creates a desktop shortcut and launches the GUI.
 3. On first launch, click **Download game via Steam** and scan the QR code in
    the Steam mobile app (or expand **No phone?** for the PC Steam console).
-   Classic T49 P textures (~4 MB) download and apply automatically in the same
-   session.
+   The launcher uses the active DepotDownloader session to request T49 P
+   textures and three optional Blitz 7.8 maps (~92 MiB combined).
 4. On the same NTFS drive, the build and client share unchanged files via
    hardlinks (~23 GB total). Installing across two different drives requires
    ~45 GB during copying.
@@ -93,6 +93,33 @@ terminal:
 
 On Linux, large game assets are symlinked — keep the original 11.22 folder in
 place.
+
+## Classic maps from Blitz 7.8
+
+The map picker can show **Lost Temple** (`asia`, 17), **Trial by Fire**
+(`ordeal`, 22) and **Mirage** (`lake`, 24). The launcher requests only the
+397 listed files (~88 MiB) from Steam app `444200`, depot `444202`, manifest
+`1186116999894887093`. They stay in `classic-maps-7.8/Data` next to the
+download. A failed optional download leaves the 11.22 build usable.
+
+To install from an existing 7.8 extract, close the game and local server.
+Run this from the Solbreaker directory with the project's Python interpreter.
+
+```sh
+python -m solbreaker install-classic-maps --lab ./lab-client --source /path/to/7.8
+```
+
+Pass the directory **containing** `Data`. The catalog, English and Russian
+labels, map folders, related FX and UI files must match the pinned depot.
+The inventory is in `solbreaker/assets/classic-7.8-files.json`. If shared
+textures are absent, the installer uses local 11.22 replacements and reports
+their names under `substitutions`. Reimporting the complete depot restores
+the original textures. A checksum mismatch rejects the affected input.
+
+Start the local server with `--resource-client ./lab-client` to use the same
+map catalog. A standalone server can instead read `classic-maps-7.8/Data`
+beside its state directory or game resources. Each player needs the same
+maps installed locally before joining. The server sends no map files.
 
 ## If an update was interrupted
 

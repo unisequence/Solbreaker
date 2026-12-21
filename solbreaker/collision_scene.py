@@ -3,11 +3,11 @@ from dataclasses import dataclass
 from functools import cached_property
 import math
 from pathlib import Path
-import struct
 import time
 
 import numpy as np
 
+from . import classic_maps
 from .dava_scene import Archive, active_nodes, components, geometry, scene, world_vertices
 from .dvpl import read
 from .map_catalog import load_map_spec
@@ -59,9 +59,14 @@ def _soften_himmelsdorf_dock(verts):
     return out
 
 
-def batches(comps):
+def batches(comps, *, classic=False):
     obj = comps.get('RenderComponent', {}).get('rc.renderObj', {})
     values = obj.get('ro.batches', {})
+    if classic and 'SwitchComponent' in comps:
+        # Legacy breakables store intact and ruined batches on the same node.
+        active = comps['SwitchComponent'].get('sc.switchindex', 0)
+        values = {k: v for k, v in values.items()
+                  if obj.get(f'rb{int(k)}.switchIndex', -1) in (-1, active)}
     lods = [obj.get(f'rb{int(k)}.lodIndex', -1) for k in values]
     lod = min(lods, default=-1)
     seen = set()
@@ -208,7 +213,8 @@ class CollisionScene:
 
     def _load_map(self):
         data = scene(self.map_spec.scene_path)
-        nodes = list(active_nodes(data['#hierarchy'], self.map_spec.state_tag))
+        classic = self.map_spec.key in classic_maps.MAPS
+        nodes = list(active_nodes(data['#hierarchy'], self.map_spec.state_tag, classic=classic))
         if self.map_spec.key == 'solbreaker_proving_ground':
             from .dava_proving_scene import AIM_TERRAIN_PREFIX
             client_terrain_meshes = {batch['rb.datasource'] for node, comps in nodes
@@ -236,9 +242,13 @@ class CollisionScene:
                 local_key = -node['id']-1 if 'StateSwitcherComponent' in comps else local_owner
                 owners[node['id']] = key if key is not None else local_key
                 own_collision = comps.get('CollisionTypeComponent')
+                if classic and own_collision is None:
+                    props = comps.get('CustomPropertiesComponent', {}).get('cpc.properties.archive', {})
+                    if 'CollisionType' in props:
+                        own_collision = props
                 if (own_collision is None and self.map_spec.key == 'forgecity'
                         and node['name'] in _FORGECITY_BUILDING_ASSEMBLIES
-                        and not any(batches(comps))):
+                        and not any(batches(comps, classic=classic))):
                     own_collision = {'CollisionType': 6}
                 effective = own_collision if own_collision is not None else inherited_collision
                 if effective is not None:
@@ -248,7 +258,7 @@ class CollisionScene:
                     # Static assemblies own their render descendants. Explicit
                     # child types, including 0, terminate that inherited scope.
                     child_collision = (own_collision if
-                        own_collision.get('CollisionType') in (6, 7) and not any(batches(comps))
+                        own_collision.get('CollisionType') in (6, 7) and not any(batches(comps, classic=classic))
                         else None)
                 assign(node.get('#hierarchy',[]), key, local_key, child_collision)
         assign(data['#hierarchy'])
@@ -256,10 +266,8 @@ class CollisionScene:
         parts = {}
         self.destructibles = {}
         self.object_names = []
-        self.bounds = None
+        self.bounds = self.map_spec.bounds
         for node, comps in nodes:
-            if 'MapBorderComponent' in comps:
-                self.bounds = struct.unpack('<4f', comps['MapBorderComponent']['mbc.rect'])
             kind = collision_types.get(node['id'], {}).get('CollisionType', 0)
             key = owners[node['id']] if kind in _BREAKABLE_TYPES else None
             if kind in _BREAKABLE_TYPES and key is None:
@@ -268,7 +276,7 @@ class CollisionScene:
                 raise ValueError('Destructible ID exceeds native 8-bit index')
             added = False
             canopy = []
-            for batch in batches(comps):
+            for batch in batches(comps, classic=classic):
                 material_id = batch['rb.nmatname']
                 water, foliage, trunk = traits.get(material_id, (False, False, False))
                 cane = permeable_water_plant(node, kind, material_id, materials)
@@ -310,7 +318,7 @@ class CollisionScene:
             verts,faces,offset = [],[],0
             for node,comps,v,t in groups:
                 verts.append(v);faces.append(t+offset);offset+=len(v)
-            ct = comps['CollisionTypeComponent']
+            ct = collision_types[node['id']]
             self.destructibles[key] = Destructible(key,node['name'],ct['CollisionType'],
                     max(1,int(ct.get('Health',1))),np.concatenate(verts),np.concatenate(faces))
 

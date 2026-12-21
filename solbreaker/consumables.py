@@ -2,6 +2,7 @@ import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import gravity
 from .loadouts import load_catalog
 
 READY, ACTIVE, COOLDOWN = 1, 2, 3
@@ -155,15 +156,12 @@ class ConsumableSpec:
             raise ValueError(f'Consumable {self.tag}: automatic requires extinguisher action')
 
 
-GRAVITY_JUMP_SPEC = ConsumableSpec('gravityJump', 44, (44 << 8) | 0xfb, 0., 20.)
+GRAVITY_JUMP_SPEC = ConsumableSpec('gravityJump', 44, (44 << 8) | 0xfb, 0., gravity.THRUSTER_COOLDOWN)
 
 
-def gravity_jump(world, entity, speed, yaw, mass, *, protect_landing=False):
+def gravity_jump(world, entity, speed, yaw, mass, *, protect_landing=False, low_gravity=False):
     """Apply the same Thruster impulse in the battle and in its time branch."""
-    scale = 2.25 * max(.65, min(1.4, math.sqrt(25000. / mass)))
-    lift = (5.8 + min(1.7, abs(speed) * .085)) * scale
-    forward = (5.0 + min(6., abs(speed) * .25)) * scale
-    delta = forward * math.sin(yaw), lift, forward * math.cos(yaw)
+    delta = gravity.jump_velocity(speed, yaw, mass, low_gravity=low_gravity)
     impulse = world.add_flight_velocity if world.motion[entity].grounded else world.add_airborne_velocity
     if not impulse(entity, delta):
         return None
@@ -353,7 +351,7 @@ def _clock(now):
 
 
 class ConsumableState:
-    """Per-vehicle timed consumable driven by the simulation clock; cooldown starts at activation.
+    """Per-vehicle clock. By default cooldown starts at activation.
 
     A zero-duration repair/extinguisher/heal/restore spec is never ACTIVE: activation goes
     straight to COOLDOWN, its factors stay 1.0 and stop() has nothing to end.
@@ -362,6 +360,10 @@ class ConsumableState:
 
     def __init__(self, spec: ConsumableSpec, *, cooldown_limit=None):
         self.spec = spec
+        # Keep the immutable loadout spec for a fresh clock on every life.
+        self.duration = spec.duration
+        self.cooldown = spec.cooldown
+        self.cooldown_after_effect = False
         self.cooldown_limit = cooldown_limit
         self.activated_at = 0.0
         self.active_until = 0.0
@@ -377,14 +379,15 @@ class ConsumableState:
         self.ready_at = now + self._cooldown_duration()
 
     def _cooldown_duration(self):
-        nominal = self.spec.cooldown if self.uses else self.initial_cooldown
+        nominal = self.cooldown if self.uses else self.initial_cooldown
         return nominal if self.cooldown_limit is None else min(nominal, self.cooldown_limit)
 
     def set_cooldown_limit(self, now, limit):
         previous = self._cooldown_duration()
         self.cooldown_limit = limit
-        if self.ready_at > now:
-            self.ready_at = now + (self.ready_at - now) * self._cooldown_duration() / previous
+        start = max(now, self.active_until) if self.cooldown_after_effect else now
+        if self.ready_at > start:
+            self.ready_at = start + (self.ready_at - start) * self._cooldown_duration() / previous
 
     def activate(self, now) -> bool:
         now = _clock(now)
@@ -394,15 +397,18 @@ class ConsumableState:
         if self.uses and now < self.active_until:
             return False
         self.activated_at = now
-        self.active_until = now + self.spec.duration
+        self.active_until = now + self.duration
         self.uses += 1
-        self.ready_at = now + self._cooldown_duration()
+        start = self.active_until if self.cooldown_after_effect else now
+        self.ready_at = start + self._cooldown_duration()
         return True
 
     def stop(self, now) -> bool:
         """End a live effect on death/battle end, preserving its original start."""
         now = _clock(now)
         if self.uses and self.activated_at <= now < self.active_until:
+            if self.cooldown_after_effect:
+                self.ready_at = now + self._cooldown_duration()
             self.active_until = now
             return True
         return False
@@ -418,15 +424,18 @@ class ConsumableState:
         now = _clock(now)
         spec = self.spec
         status = self._status(now)
+        # Gravitizing sends truncated seconds in both timer fields.
+        seconds = int if self.cooldown_after_effect else math.ceil
         if status == ACTIVE:
-            return ConsumableView(ACTIVE, min(math.ceil(spec.duration), math.ceil(self.active_until - now)), math.ceil(spec.duration),
+            total = seconds(self.duration)
+            return ConsumableView(ACTIVE, min(total, seconds(self.active_until - now)), total,
                                   spec.engine_factor, spec.reload_speed_factor, spec.interval_factor,
                                   spec.damage_factors, spec.shot_effect, spec.rotation_factor,
                                   spec.forward_bias_kmh, spec.reverse_bias_kmh, spec.damage_taken_factor,
                                   spec.all_shell_damage_factor, spec.aiming_time_factor, spec.dispersion_factor)
         if status == COOLDOWN:
-            total = math.ceil(self._cooldown_duration() / cooldown_multiplier)
-            return ConsumableView(COOLDOWN, min(total, math.ceil(self.ready_at - now)), total, 1.0, 1.0)
+            total = seconds(self._cooldown_duration() / cooldown_multiplier)
+            return ConsumableView(COOLDOWN, min(total, seconds(self.ready_at - now)), total, 1.0, 1.0)
         return ConsumableView(READY, 0, 0, 1.0, 1.0)
 
 

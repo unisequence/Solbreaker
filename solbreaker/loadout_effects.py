@@ -775,6 +775,8 @@ def apply_definition(game, definition, loadout, *, crew_specs=None, crew_binding
         track_spec=track_spec,
         he_damage_factor=e.he_damage_factor,
         he_effect_duration=e.he_effect_duration,
+        equipment_reload_boost=e.equipment_reload_boost,
+        equipment_duration_factor=e.equipment_duration_factor,
         module_protection=protection,
         # Pump refill seconds take the same rammer/loader factor once each;
         # the intershot stays raw, as for magazine guns.

@@ -40,6 +40,10 @@ impl UnifiedWorld {
         let mut world = Self {
             error: String::new(),
             gravity,
+            pitch_acceleration: config["pitch_acceleration"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0),
             skin,
             support_reach,
             suspension_travel,
