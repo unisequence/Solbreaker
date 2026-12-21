@@ -137,8 +137,22 @@ class PackagingTests(unittest.TestCase):
                 depot['DepotDownloader'] = b'downloader'
                 package(output, linux_native=native, linux_contact=contact,
                         depot_bundle=depot, server_only=True)
+                gui_output = root/'linux-gui.zip'
+                package(gui_output, linux_native=native, linux_contact=contact,
+                        depot_bundle=depot, server_only=False)
                 with self.assertRaisesRegex(ValueError, 'dedicated Linux libraries'):
                     package(root/'source.zip', linux_contact=contact)
+            with zipfile.ZipFile(gui_output) as gui_archive:
+                names = set(gui_archive.namelist())
+                self.assertIn('Solbreaker/launch-gui.sh', names)
+                self.assertIn('Solbreaker/solbreaker/native/sim_core/tfs_sim_core.so', names)
+                self.assertIn('Solbreaker/solbreaker/_contact_queries.abi3.so', names)
+                self.assertIn('Solbreaker/runtime/manager.json', names)
+                from solbreaker import updates
+                for full in names:
+                    rel = full.removeprefix('Solbreaker/')
+                    if rel != updates.CHECKSUMS:
+                        updates.managed_path(rel)
             with zipfile.ZipFile(output) as archive:
                 path = 'solbreaker/_contact_queries.abi3.so'
                 self.assertEqual(archive.read('Solbreaker/'+path), contact.read_bytes())

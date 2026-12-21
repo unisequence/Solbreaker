@@ -147,8 +147,8 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
         raise ValueError('Portable runtime requires the accepted Windows native inputs')
     if (windows_physics or windows_armor or windows_contact) and not windows_native:
         raise ValueError('Rebuilt Windows libraries require the remaining pinned Windows inputs')
-    if linux_native and (windows_native or not server_only):
-        raise ValueError('Linux libraries are only supported in a dedicated Linux package')
+    if linux_native and windows_native:
+        raise ValueError('Linux and Windows native libraries cannot be mixed in one package')
     if linux_contact and not linux_native:
         raise ValueError('Linux contact collector requires dedicated Linux libraries')
     if server_only and not (windows_runtime or linux_native):
