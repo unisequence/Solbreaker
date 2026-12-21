@@ -93,6 +93,18 @@ def main(argv=None):
     classic = commands.add_parser('install-classic-maps', help='Import the three classic maps from an owned Blitz 7.8 depot')
     classic.add_argument('--lab', type=Path, required=True)
     classic.add_argument('--source', type=Path, required=True)
+    hangar = commands.add_parser('hangar', help='Choose a private hangar in an idle prepared client')
+    actions = hangar.add_subparsers(dest='hangar_action', required=True)
+    show = actions.add_parser('list', help='Show current selection and download sizes')
+    select = actions.add_parser('apply', help='Select a built-in, cached or custom hangar')
+    select.add_argument('key', help='Hangar ID from list or custom')
+    select.add_argument('--source', type=Path, help='Local folder or .sbpack for custom')
+    download = actions.add_parser('download', help='Cache only the chosen historical hangar')
+    download.add_argument('key')
+    download.add_argument('--source', type=Path, help='Import from an owned depot instead of Steam QR')
+    reset = actions.add_parser('reset', help='Restore the branded default')
+    for action in (show, select, download, reset):
+        action.add_argument('--lab', type=Path, required=True)
     stock_exe = commands.add_parser(
         'restore-stock-exe',
         help='Download only stock 11.22 wotblitz.exe (~74 MB) via DepotDownloader QR',
@@ -220,6 +232,16 @@ def main(argv=None):
         elif args.command == 'install-classic-maps':
             from .client_classic_maps import restore
             result = restore(args.lab, args.source)
+        elif args.command == 'hangar':
+            from . import client_hangar, hangar_depot
+            if args.hangar_action == 'list':
+                result = client_hangar.status(args.lab)
+            elif args.hangar_action == 'download':
+                result = hangar_depot.download(args.lab, args.key, source=args.source)
+            elif args.hangar_action == 'reset':
+                result = client_hangar.apply(args.lab, 'default')
+            else:
+                result = client_hangar.apply(args.lab, args.key, source=args.source)
         elif args.command == 'restore-stock-exe':
             from .connection import ensure_lab
             from .steam_depot import restore_stock_exe_from_depot

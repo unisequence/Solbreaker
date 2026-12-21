@@ -125,6 +125,8 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         wot_pc_installed = assets_ready(lab)
         executable = lab/'client/wotblitz.exe'
         require_executable_idle(executable)
+        from .client_hangar import recover as recover_hangar
+        recover_hangar(lab, manifest)
         from .housekeeping import prune_client_logs
         prune_client_logs(lab)
         with executable.open('rb') as source:

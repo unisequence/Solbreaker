@@ -1275,7 +1275,8 @@ def install_ui_guards(lab):
     # Branding must always rebuild from the immutable pinned installation,
     # otherwise the second launch consumes its own already-patched scenes.
     branding_source = Path(manifest.get("source_game", game)).resolve(strict=True)
-    patches.update(client_branding.scene_patches(branding_source))
+    if manifest.get('hangar', 'default') == 'default':
+        patches.update(client_branding.scene_patches(branding_source))
     patches.update(client_branding.descriptor_patches(branding_source))
     # The map picker is driven by the profile's maps.yaml. Preserve its local
     # display name when rebuilding the pinned localization overlays at launch.

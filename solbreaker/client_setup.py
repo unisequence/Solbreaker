@@ -78,7 +78,7 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
         from .bootstrap import initial_regions
         regions = initial_regions(game, 'http://127.0.0.1:18080')
         (stage/'regions.yaml').write_text(yaml.safe_dump(regions, sort_keys=False, allow_unicode=True), encoding='utf-8')
-        manifest = dict(facts, client=str(client), documents=str(stage/'documents'),
+        manifest = dict(facts, client=str(client), documents=str(stage/'documents'), hangar='default',
                         client_exe_sha256=facts['exe_sha256'], client_only=True,
                         resource_policy='copy' if windows else 'links',
                         runtime='windows-native' if windows else 'linux-proton', http_port=18080, login_port=20016)
@@ -151,4 +151,6 @@ def prepare_replacement(lab, manifest, game, folder, settings):
     prepare(game, incoming, connection, windows=windows, **options)
     if not windows or settings.map_lighting != 'original':
         refresh_client_resources(incoming, ensure_lab(incoming)[1], settings.map_lighting)
+    from .client_hangar import reapply
+    reapply(lab, manifest, incoming)
     return incoming

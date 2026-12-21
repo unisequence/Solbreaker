@@ -176,13 +176,14 @@ def server_depot_files(catalog=CATALOG):
     return selected
 
 
-def qr_depot_command(downloader, target_dir: Path, *, filelist_path: Path | None = None) -> list[str]:
-    """Build DepotDownloader args to download the pinned 11.22 depot via terminal QR."""
+def qr_depot_command(downloader, target_dir: Path, *, filelist_path: Path | None = None,
+                     manifest=STEAM_MANIFEST) -> list[str]:
+    """Build DepotDownloader args to download a pinned manifest via terminal QR."""
     cmd = [
         str(downloader),
         '-app', str(STEAM_APP),
         '-depot', str(STEAM_DEPOT),
-        '-manifest', str(STEAM_MANIFEST),
+        '-manifest', str(manifest),
         '-qr',
         '-dir', str(target_dir),
     ]

@@ -94,6 +94,47 @@ terminal:
 On Linux, large game assets are symlinked — keep the original 11.22 folder in
 place.
 
+## Hangars
+
+Close the game and open **Settings → Gameplay & Graphics → Hangar**. Choosing
+one of the four built-in 11.22 scenes applies it immediately to this client.
+Start the game to see it.
+
+For a historical hangar, choose **Download**, confirm the QR prompt in Steam
+and wait for verification. Select **Apply** when ready. DepotDownloader only
+requests files for the selected scene from depot `444202`. Access to older
+manifests depends on Steam and the account license. Initial setup skips these
+downloads. Verified files stay in `lab-client/private/hangars`. The displayed
+size covers depot files. Allow extra space for the active overlay.
+
+The selection in `manifest.json` carries over to a replacement client offline.
+**Reset to default** restores the original scene, both Solbreaker banners and
+presets. Steam files and `wotblitz.exe` remain unchanged. The importer converts
+older scenes for 11.22 and omits old sound events whose banks are unavailable.
+Some effects and lighting differ from the original releases.
+
+**Custom hangar** accepts a trusted folder with one main `.sc2` scene, its
+relative assets, a matching `.scg` for external geometry and an optional
+`presets.yaml`. Raw and DVPL-wrapped files work. For a game-layout folder or
+a resource-only `.sbpack`, place the scene under `Data/3d/Maps/<name>/` and
+presets under `Data/3d/Configs/Presets/<name>/`. Leave unrelated patches out
+of the pack. Compatibility depends on the scene version. Pre-Steam hangars may
+need export to a supported SFV2 format first. Only import content you have the
+right to use.
+
+Run these commands from the project directory with its Python environment.
+For a local depot, pass `--source /path/to/depot` to `download`, pointing
+to the directory containing `Data`.
+
+```sh
+python -m solbreaker hangar list --lab ./lab-client
+python -m solbreaker hangar apply dune_2026 --lab ./lab-client
+python -m solbreaker hangar download premium_2018 --lab ./lab-client
+python -m solbreaker hangar apply premium_2018 --lab ./lab-client
+python -m solbreaker hangar apply custom --source ./my-hangar.sbpack --lab ./lab-client
+python -m solbreaker hangar reset --lab ./lab-client
+```
+
 ## Classic maps from Blitz 7.8
 
 The map picker can show **Lost Temple** (`asia`, 17), **Trial by Fire**

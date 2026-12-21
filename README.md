@@ -71,6 +71,8 @@ Solbreaker places a [`d3d11.dll`](docs/CLIENT_PATCHES.md) proxy next to the stoc
 
 ## Multiplayer, Linux & updates
 
+- **Hangars** — close the game and open **Settings → Gameplay & Graphics → Hangar** to select a built-in scene, download one historical hangar or [import your own](docs/INSTALL.md#hangars).
+
 - **Play with friends / LAN / VPN** — open **Multiplayer** in the sidebar (LAN, Tailscale/VPN, or direct hosting; see [docs/SERVER.md](docs/SERVER.md)).
 - **Linux, WSL2 & portable `.zip` install** — see [docs/INSTALL.md](docs/INSTALL.md).
 - **Updating** — close the game and click the version button at the bottom of the sidebar (or **Settings → Install from file…** for offline `.zip` archives).

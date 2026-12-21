@@ -1879,6 +1879,9 @@ class Window(QMainWindow):
         lighting.setToolTip(tr('Освещение при следующем запуске игры. Доступно на Рудниках, на Протоке и на Виноградниках.'))
         self.fields['map_lighting'] = lighting
         game_form.addRow(tr('Освещение карт'), lighting)
+        from .desktop_hangars import HangarPicker
+        self.hangar_picker = HangarPicker()
+        game_form.addRow(tr('Ангар'), self.hangar_picker)
 
         key_preset = QComboBox()
         for preset, title in (('numpad', 'Обычная (Numpad)'), ('laptop', 'Ноутбук (без Numpad)')):
@@ -1902,6 +1905,7 @@ class Window(QMainWindow):
         form.setHorizontalSpacing(14)
         for key, title in (('game', tr('Сборка WoT Blitz 11.22')), ('client', tr('Клиент Solbreaker')), ('state', tr('Данные сервера'))):
             self.path_field(form, key, title)
+        self.hangar_picker.bind(self.fields['client'])
         if sys.platform != 'win32':
             self.path_field(form, 'proton', tr('Файл Proton'), 'file')
             self.path_field(form, 'steam', tr('Папка Steam'))

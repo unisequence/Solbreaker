@@ -22,7 +22,7 @@ from .storage import account_access
 _DESTINATIONS = (
     'client', 'regions.yaml', 'private/packs/backups', 'private/packs/installed.json',
     'private/proving-ground.json', 'private/sense-lobby.json',
-    'private/solbreaker_football.json', 'private/overrides-11.21', 'manifest.json',
+    'private/solbreaker_football.json', 'private/overrides-11.21', 'private/hangar-stock', 'manifest.json',
 )
 _SERVER_FILES = ('manifest.json', 'connection.json')
 _WORK = 'upgrade-11.22'

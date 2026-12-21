@@ -325,6 +325,7 @@ solbreaker/assets/clapper-icon.packed.webp
 solbreaker/assets/classic-7.8-files.json
 solbreaker/assets/engine-ids-11.22.json
 solbreaker/assets/fish-icon.packed.webp
+solbreaker/assets/hangars.json
 solbreaker/assets/icon-source.json
 solbreaker/assets/launcher-cover-source.json
 solbreaker/assets/launcher-cover.png
@@ -394,6 +395,7 @@ solbreaker/client_branding.py
 solbreaker/client_classic_maps.py
 solbreaker/client_dll.py
 solbreaker/client_garage.py
+solbreaker/client_hangar.py
 solbreaker/client_lock.py
 solbreaker/client_motion_blur.py
 solbreaker/client_patch.py
@@ -419,10 +421,12 @@ solbreaker/control_preferences.py
 solbreaker/crew.py
 solbreaker/datagram.py
 solbreaker/dava_classic_scene.py
+solbreaker/dava_hangar.py
 solbreaker/dava_proving_scene.py
 solbreaker/dava_scene.py
 solbreaker/desktop.py
 solbreaker/desktop_depot.py
+solbreaker/desktop_hangars.py
 solbreaker/desktop_i18n.py
 solbreaker/desktop_wot_pc.py
 solbreaker/destructibles.py
@@ -442,6 +446,8 @@ solbreaker/football.py
 solbreaker/football_map.py
 solbreaker/garage.py
 solbreaker/gravity.py
+solbreaker/hangar_depot.py
+solbreaker/hangars.py
 solbreaker/hit_effects.py
 solbreaker/housekeeping.py
 solbreaker/impact_native.py
@@ -699,6 +705,7 @@ tests/test_engine_migration.py
 tests/test_flight.py
 tests/test_football.py
 tests/test_gravitizing.py
+tests/test_hangars.py
 tests/test_hit_marks.py
 tests/test_housekeeping.py
 tests/test_item_strings.py

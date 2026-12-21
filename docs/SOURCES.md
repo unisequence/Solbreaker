@@ -6,6 +6,8 @@ The implementation targets a privately installed, pinned World of Tanks Blitz 11
 
 The release includes our readers, adapters and an integrity catalog of file names, sizes and hashes. The game executable, textures, maps, sounds and vehicle meshes are obtained separately. Game authorship and applicable terms are recorded in [Blitz and Steam terms](../licenses/BLITZ.md).
 
+The historical hangar inventory in \`solbreaker/assets/hangars.json\` contains depot manifest IDs, paths, byte counts and SHA-1 checksums. The IDs come from the [SteamDB history of Windows depot 444202](https://steamdb.info/depot/444202/manifests/). The file lists were verified against manifests retrieved using [DepotDownloader](https://github.com/SteamRE/DepotDownloader). Players obtain the selected files through their own Steam account or supply a local depot.
+
 The historical TFS ABI and protocol prefixes remain visible in some internal interfaces. Tanks from Scratch and Solbreaker are successive names of this project.
 
 ## Libraries and technical references

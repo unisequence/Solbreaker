@@ -111,6 +111,13 @@ class DepotLogPanel(QWidget):
         return '\n'.join(self._lines)
 
 
+def qr_prompt(line):
+    if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
+        return 'Отсканируй QR-код в мобильном приложении Steam.'
+    if line.startswith('The QR code has changed:'):
+        return 'QR-код обновился — отсканируй новый QR-код в мобильном приложении Steam.'
+
+
 def qr_image(rows):
     size = len(rows)
     image = QImage(size, size, QImage.Format_RGB32)
@@ -467,12 +474,9 @@ class DepotDialog(QDialog):
         self.download_output = remaining[-8192:] if not final else b''
         for raw in lines:
             line = raw.decode('utf-8', errors='replace').rstrip('\r')
-            if line.startswith(('Use the Steam Mobile App to sign in with this QR code:', 'The QR code has changed:')):
+            if prompt := qr_prompt(line):
                 self.qr_rows = []
-                if line.startswith('The QR code has changed:'):
-                    self.status.setText(tr('QR-код обновился — отсканируй новый QR-код в мобильном приложении Steam.'))
-                else:
-                    self.status.setText(tr('Отсканируй QR-код в мобильном приложении Steam.'))
+                self.status.setText(tr(prompt))
                 self.log_panel.append(line)
                 continue
             if self.qr_rows is not None:
@@ -745,10 +749,70 @@ class DepotDialog(QDialog):
             super().closeEvent(event)
 
 
-class UpgradeWorker(QThread):
-    """Run verification, QR sign-in and the final transaction off the GUI thread."""
+class DepotWorker(QThread):
+    """Run a QR download. Only images, progress and known errors reach the GUI."""
     progress = Signal(str, object, object)
     qr_ready = Signal(object)
+
+    def run_depot(self, arguments, cwd, message, env=None):
+        self.progress.emit('Подключаемся к Steam…', 0, 0)
+        process = QProcess()
+        process.setWorkingDirectory(str(cwd))
+        if env is not None:
+            process.setEnvironment([f'{k}={v}' for k, v in env.items()])
+        process.setProcessChannelMode(QProcess.MergedChannels)
+        process.setStandardInputFile(QProcess.nullDevice())
+        process.start(arguments[0], arguments[1:])
+        if not process.waitForStarted():
+            raise ValueError('Не удалось запустить DepotDownloader.')
+        rows, tail, hint, percent = None, b'', '', -1
+        try:
+            while True:
+                if self.isInterruptionRequested():
+                    raise InterruptedError('Загрузка остановлена.')
+                process.waitForReadyRead(200)
+                finished = process.state() == QProcess.NotRunning
+                lines = (tail + bytes(process.readAllStandardOutput())).split(b'\n')
+                tail = b'' if finished else lines.pop()[-8192:]
+                for raw in lines:
+                    line = raw.decode('utf-8', errors='replace').rstrip('\r')
+                    if prompt := qr_prompt(line):
+                        rows = []
+                        self.qr_ready.emit(None)
+                        self.progress.emit(prompt, 0, 0)
+                        continue
+                    if rows is not None:
+                        if b'\xdb' in raw:
+                            line = raw.decode('cp437').rstrip('\r')
+                        if QR_ROW.fullmatch(line) and (not rows or len(line) == len(rows[0])):
+                            rows.append(line)
+                            if len(rows)*2 == len(line):
+                                self.qr_ready.emit(qr_image(rows))
+                                rows = None
+                            continue
+                        rows = None
+                    if match := DEPOT_PROGRESS.match(line):
+                        value = int(float(match[1].replace(',', '.'))*10)
+                        if percent < value <= 1000:
+                            percent = value
+                            self.progress.emit(message, percent, 1000)
+                    elif line.startswith(('Downloading depot ', 'Processing depot ')):
+                        self.progress.emit('Получаем список файлов сборки…', 0, 0)
+                    elif any(token in line.lower() for token in DEPOT_ERROR_TOKENS):
+                        hint = friendly_depot_error(line) or hint
+                if finished:
+                    break
+            if process.exitCode() or process.exitStatus() != QProcess.NormalExit:
+                raise ValueError(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку.')
+        finally:
+            if process.state() != QProcess.NotRunning:
+                process.kill()
+                process.waitForFinished(-1)
+            self.qr_ready.emit(None)
+
+
+class UpgradeWorker(DepotWorker):
+    """Run verification, QR sign-in and the final transaction off the GUI thread."""
     local_incomplete = Signal(int, str)
 
     def __init__(self, parent, settings, receipt, local=None):
@@ -792,58 +856,7 @@ class UpgradeWorker(QThread):
         executable = bundled_downloader() or shutil.which('DepotDownloader') or shutil.which('depotdownloader')
         if not executable:
             raise ValueError('DepotDownloader не найден. Укажи локальную сборку 11.22.')
-        self.progress.emit('Подключаемся к Steam…', 0, 0)
-        process = QProcess()
-        process.setWorkingDirectory(str(target.parent))
-        process.setProcessChannelMode(QProcess.MergedChannels)
-        process.setStandardInputFile(QProcess.nullDevice())
-        arguments = delta_command(executable, target, filelist)
-        process.start(arguments[0], arguments[1:])
-        if not process.waitForStarted():
-            raise ValueError('Не удалось запустить DepotDownloader.')
-        rows, tail, hint, percent = None, b'', '', -1
-        try:
-            while True:
-                if self.isInterruptionRequested():
-                    raise InterruptedError('Обновление остановлено.')
-                process.waitForReadyRead(200)
-                finished = process.state() == QProcess.NotRunning
-                lines = (tail + bytes(process.readAllStandardOutput())).split(b'\n')
-                tail = b'' if finished else lines.pop()[-8192:]
-                for raw in lines:
-                    line = raw.decode('utf-8', errors='replace').rstrip('\r')
-                    if line.startswith('Use the Steam Mobile App to sign in with this QR code:'):
-                        rows = []
-                        self.progress.emit('Отсканируй QR-код в мобильном приложении Steam.', 0, 0)
-                        continue
-                    if rows is not None:
-                        if b'\xdb' in raw:
-                            line = raw.decode('cp437').rstrip('\r')
-                        if QR_ROW.fullmatch(line) and (not rows or len(line) == len(rows[0])):
-                            rows.append(line)
-                            if len(rows)*2 == len(line):
-                                self.qr_ready.emit(qr_image(rows))
-                                rows = None
-                            continue
-                        rows = None
-                    if match := DEPOT_PROGRESS.match(line):
-                        value = int(float(match[1].replace(',', '.'))*10)
-                        if percent < value <= 1000:
-                            percent = value
-                            self.progress.emit('Загружаем изменения 11.22…', percent, 1000)
-                    elif line.startswith(('Downloading depot ', 'Processing depot ')):
-                        self.progress.emit('Получаем список файлов сборки…', 0, 0)
-                    elif any(token in line.lower() for token in DEPOT_ERROR_TOKENS):
-                        hint = friendly_depot_error(line) or hint
-                if finished:
-                    break
-            if process.exitCode() or process.exitStatus() != QProcess.NormalExit:
-                raise ValueError(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку.')
-        finally:
-            if process.state() != QProcess.NotRunning:
-                process.kill()
-                process.waitForFinished(-1)
-            self.qr_ready.emit(None)
+        self.run_depot(delta_command(executable, target, filelist), target.parent, 'Загружаем изменения 11.22…')
 
 
 class UpgradeDialog(QDialog):

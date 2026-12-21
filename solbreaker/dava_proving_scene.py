@@ -29,6 +29,13 @@ _STRING = (4, 5, 18, 20)
 
 
 class _TypedReader(Archive):
+    def load(self):
+        # KA1 serializes keys as typed strings. Mirror KA2's plain dictionary
+        # keys while preserving the original variant IDs of the values.
+        inline = self.data[self.pos:self.pos+4] == b'KA\x01\x00'
+        fields = super().load()
+        return {key: value for (_, key), value in fields.items()} if inline else fields
+
     def value(self, kind, version):
         if kind in _FIXED:
             val = self.take(_FIXED[kind])
@@ -44,6 +51,12 @@ class _TypedReader(Archive):
 
 def _u32(value):
     return struct.pack('<I', value)
+
+
+def polygon_stream_id(current, ident):
+    """Append one polygon group ID to the SFV2 geometry descriptor."""
+    step = (((ident << 26) + current) << 6) + (current >> 2) + 0x9e3779b99e3779b9
+    return current ^ ((step ^ ident) & 0xffffffffffffffff)
 
 
 def _i(value):
@@ -510,8 +523,7 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface, *,
                 root.append(node)
         data_nodes.append(material)
         groups.append(chunk)
-        hash_value ^= (((((ident << 26) + hash_value) << 6) + (hash_value >> 2)
-                        + 0x9e3779b99e3779b9) ^ ident) & 0xffffffffffffffff
+        hash_value = polygon_stream_id(hash_value, ident)
     count += len(objects)
     polygons = b'SCPG' + struct.pack('<3I',1,count,count) + b''.join(groups)
     struct.pack_into('<QQ',descriptor,4,hash_value,zlib.crc32(polygons))

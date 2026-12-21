@@ -795,7 +795,7 @@ class DesktopTests(unittest.TestCase):
         from solbreaker.desktop_i18n import ENGLISH, tr
         from solbreaker import desktop
         source = Path(desktop.__file__).parent
-        for filename in ('desktop.py', 'desktop_depot.py'):
+        for filename in ('desktop.py', 'desktop_depot.py', 'desktop_hangars.py'):
             tree = ast.parse((source/filename).read_text(encoding='utf-8'))
             strings = {node.value for node in ast.walk(tree)
                        if isinstance(node, ast.Constant) and isinstance(node.value, str)

@@ -5,17 +5,23 @@ from . import dvpl
 from .dava_proving_scene import _Table, _TypedReader, _components, _u32
 
 
-def _scene(raw, versions):
+def read_scene(raw, versions):
+    """Keep the original metadata and variable-length descriptor with the tree."""
     reader = _TypedReader(raw)
     if reader.take(4) != b'SFV2' or reader.number('I') not in versions:
         raise ValueError('Unexpected classic map scene version')
     reader.number('I')
     reader.load()
     reader.take(reader.number('I'))
+    prefix = raw[:reader.pos]
     top = reader.load()
     if reader.pos != len(raw):
         raise ValueError('Unexpected trailing scene data')
-    return top
+    return prefix, top
+
+
+def _scene(raw, versions):
+    return read_scene(raw, versions)[1]
 
 
 def lighting_template(data):
@@ -28,7 +34,7 @@ def lighting_template(data):
     return native['#sceneComponentSets']
 
 
-def _lighting(top, template):
+def _lighting(top, template, *, ibl_prefix='../06_rudniki_rd/'):
     from copy import deepcopy
     top['#sceneComponentSets'] = deepcopy(template)
     render = next(node for _, node in top['#dataNodes'][1] if node['##name'][1] == 'SceneRenderConfig')
@@ -37,7 +43,7 @@ def _lighting(top, template):
         name = component['comp.typename'][1]
         if name == 'IBLComponent':
             for field in ('ibl.diffuse', 'ibl.specular', 'ibl.source', 'ibl.output'):
-                component[field] = 4, '../06_rudniki_rd/' + component[field][1]
+                component[field] = 4, ibl_prefix + component[field][1]
         elif name == 'SceneRenderConfigComponent':
             # v30 shader properties have a one-byte type and four-byte count.
             for field, (kind, _) in component.items():
@@ -69,7 +75,7 @@ def _lighting(top, template):
     render['properties'] = 8, {name: properties[name] for name in ('shadowColor', 'waterColor')
                                if name in properties}
     render['shadowMapsAvailable'] = 1, b'\x01'
-    top['#sceneComponents'] = 8, {'count': (7, _u32(0))}
+    top.setdefault('#sceneComponents', (8, {'count': (7, _u32(0))}))
 
 
 def convert(content, template=None):
