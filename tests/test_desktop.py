@@ -28,7 +28,11 @@ class DesktopTests(unittest.TestCase):
         self.window = Window(self.config)
         self.window.show()
         self.app.processEvents()
-        self.addCleanup(self.window.close)
+        def cleanup_window():
+            self.window.close()
+            self.window.deleteLater()
+            self.app.processEvents()
+        self.addCleanup(cleanup_window)
 
     def test_previous_client_offers_upgrade_before_play_or_setup(self):
         import json

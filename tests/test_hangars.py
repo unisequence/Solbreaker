@@ -448,7 +448,13 @@ class PickerTests(unittest.TestCase):
         self.picker = HangarPicker()
         self.picker.bind(self.field)
         self.picker.show()
-        self.addCleanup(self.picker.close)
+        def cleanup_widgets():
+            self.picker.close()
+            self.picker.deleteLater()
+            self.field.close()
+            self.field.deleteLater()
+            self.app.processEvents()
+        self.addCleanup(cleanup_widgets)
         self.app.processEvents()
 
     def select(self, key):
