@@ -53,7 +53,7 @@ class ArenaOwnerTransport:
         self._batching = (RuntimeConfig.from_env().owner_input_batch == '1'
                           and getattr(route, 'supports_input_batch', False))
         self._input_batch_limit = INPUT_BATCH_LIMIT if large_teams else 16
-        self._keep_tick_phase = large_teams
+        self._keep_tick_phase = True
         self._batch_reserved = 0
         self._fault = None
         # Result is retained on settlement/delivery failure; it must never be
@@ -324,7 +324,8 @@ class ArenaOwnerTransport:
             while self._fault is None:
                 await asyncio.sleep(max(0., next_at-clock()))
                 now = clock()
-                debt = self.simulation_debt() if self.simulation_debt is not None else 0.
+                raw_debt = self.simulation_debt() if self.simulation_debt is not None else None
+                debt = 0. if raw_debt is None else raw_debt
                 budget = max(step_budget, 1.5*interval) if debt > interval else step_budget
                 try:
                     # Only one timer request may be outstanding. Player input
@@ -346,6 +347,13 @@ class ArenaOwnerTransport:
                     next_at += math.floor((finished - next_at) / interval) * interval
                 elif not self._keep_tick_phase:
                     next_at = max(next_at, finished)
+                # Keep wakeups centered at 0.5*interval inside Arena.step()'s
+                # accumulator window so OS/event-loop jitter cannot straddle the
+                # 0/STEP boundary into a 0/2-step 48ms/16ms motion sawtooth.
+                acc = self.simulation_debt() if self.simulation_debt is not None else None
+                if acc is not None and 0. <= acc < interval:
+                    phase_step = max(-0.002, min(0.002, (0.5 * interval - acc) * 0.25))
+                    next_at = max(finished, next_at + phase_step)
         self._ticker = asyncio.create_task(run())
 
     def _begin_close(self, reason, *, fault=True):

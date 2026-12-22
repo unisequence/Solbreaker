@@ -1027,11 +1027,15 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             # A failing channel or research outbox must not stop the timer.
             deadline = getattr(self, "next_tick", now) + SIMULATION_INTERVAL
             finished = time.monotonic()
-            pending = any(arena.started and not getattr(arena, 'owner_backed', False)
-                          and not (arena.closed or arena.retiring or arena.building)
-                          and arena.result_id not in self.arena_faults
-                          and arena.accumulator+1e-9 >= arena.STEP
-                          for arena in self.arenas.arenas.values())
+            active = [arena for arena in self.arenas.arenas.values()
+                      if arena.started and not getattr(arena, 'owner_backed', False)
+                      and not (arena.closed or arena.retiring or arena.building)
+                      and arena.result_id not in self.arena_faults]
+            pending = any(arena.accumulator+1e-9 >= arena.STEP for arena in active)
+            if not pending and active:
+                acc = active[0].accumulator
+                if 0. <= acc < SIMULATION_INTERVAL:
+                    deadline += max(-0.002, min(0.002, (0.5 * SIMULATION_INTERVAL - acc) * 0.25))
             # Yield to queued HTTP/UDP callbacks, then continue any deferred
             # fixed steps. Sleeping another whole interval after an overrun
             # would reduce simulation throughput even when spare CPU exists.

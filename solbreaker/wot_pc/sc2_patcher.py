@@ -99,7 +99,8 @@ def break_track_visuals(sc2: bytes, scg: bytes) -> tuple[bytes, bytes]:
     groups = {}
     for _ in range(struct.unpack_from('<I', scg, 8)[0]):
         start = reader.pos
-        group = {key[1]: value for key, value in reader.load().items()}
+        loaded = reader.load()
+        group = {(key[1] if isinstance(key, tuple) else key): value for key, value in loaded.items()}
         ident = struct.unpack('<Q', group['#id'][1])[0]
         chunks[ident] = reader.data[start:reader.pos]
         if ident in targets or ident in sources:

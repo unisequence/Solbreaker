@@ -195,6 +195,7 @@ def _research_prices(game):
                 shell_votes.setdefault(cd, Counter())[(credits, gold)] += 1
         shell_root = ET.fromstring(read(game/'Data/XML/item_defs/vehicles'/nation.tag/'components/shells.xml.dvpl'))
         base_shell_prices = {}
+        shell_tags = {}
         for shell in shell_root:
             ident = shell.findtext('id')
             if ident is None:
@@ -204,8 +205,11 @@ def _research_prices(game):
                 raise ValueError(f'Missing shell catalog price: {nation.tag}/{shell.tag}')
             cd = (int(ident)<<8)|(nation_id<<4)|10
             if cd in base_shell_prices:
-                raise ValueError(f'Duplicate shell catalog CD: {cd}')
+                raise ValueError(
+                    f'Duplicate shell catalog CD: {cd} ({nation.tag}: {shell_tags[cd]} vs {shell.tag})'
+                )
             base_shell_prices[cd] = (credits or 0, gold or 0)
+            shell_tags[cd] = shell.tag
         if shell_votes.keys() != base_shell_prices.keys():
             raise ValueError(f'Shell catalog coverage differs from compatible guns: {nation.tag}')
         shells = {}

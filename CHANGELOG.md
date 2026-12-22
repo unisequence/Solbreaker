@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0-alpha.4
+
+- Fixed `KeyError: '#id'` in `solbreaker/wot_pc/sc2_patcher.py` (`break_track_visuals`) that broke installation of tracked WoT PC branches (Object 705A, Soviet double-barrels, Swedish TDs, Czech LTs) on `0.8.0-alpha.3` (#35).
+- Fixed Windows stalls and hidden error details when downloading classic Blitz `7.8` maps (#35): stopped redirecting Windows profile/AppData paths into a fresh temp directory on every `DepotDownloader` launch, added a live collapsible `DepotLogPanel` to `ClassicMapsProgress`, and surfaced the actual `DepotDownloader` error line on failure.
+- Eliminated the `48 ms / 16 ms` motion-packet delivery sawtooth in both `ArenaOwnerTransport.start_ticker` and `BaseEndpoint.tick` by keeping tick phase enabled for all arenas and gently centering wakeups at `0.5 * interval` inside `Arena.step()`'s accumulator window.
+- Added a 3-mode HUD toggle on `H` in `d3d11.dll` (`sandbox_client.c`) for battles and replays: full HUD → 3D vehicle markers only (hiding crosshair, equipment and panels) → completely clean frame (hiding all UI, replay bar and DX11 overlays).
+- Improved `Duplicate shell catalog CD` diagnostics in `solbreaker/catalog.py` to report the nation and both conflicting shell tags.
+
+### Русский
+
+- Исправили `KeyError: '#id'` в `solbreaker/wot_pc/sc2_patcher.py` (`break_track_visuals`), из-за которого в `0.8.0-alpha.3` не устанавливались гусеничные ветки WoT PC (Объект 705А, советские двустволки, шведские ПТ, чешские ЛТ) (#35).
+- Исправили зависание на Windows и скрытые ошибки при загрузке классических карт Blitz `7.8` (#35): убрали подмену профильных переменных `AppData`/`USERPROFILE` на временную папку при каждом запуске `DepotDownloader.exe`, добавили раскрываемый лог (`DepotLogPanel`) в диалог загрузки карт и вывод фактической строки ошибки.
+- Устранили пилу `48 мс / 16 мс` в интервалах отправки пакетов движения в `ArenaOwnerTransport.start_ticker` и `BaseEndpoint.tick` — удержание фазы тикера включено для всех арен, а фаза пробуждения мягко центрируется в середине окна `0.5 * interval` аккумулятора `Arena.step()`.
+- Добавили циклическое переключение 3 режимов интерфейса по клавише `H` в `d3d11.dll` (`sandbox_client.c`) для боёв и реплеев: полный HUD → только 3D-маркеры над танками (без прицела и панелей) → полностью чистый кадр без интерфейса, панели реплея и DX11-оверлеев.
+- Улучшили диагностику `Duplicate shell catalog CD` в `solbreaker/catalog.py` — теперь ошибка сразу указывает нацию и оба конфликтующих тега снарядов.
+
 ## 0.8.0-alpha.3
 
 - Added private hangar switching and on-demand download of historical Blitz hangar scenes from Steam depots, with a dedicated Hangar picker in the desktop launcher.

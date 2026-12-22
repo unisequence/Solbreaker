@@ -335,6 +335,7 @@ typedef struct {
     uint32_t temporal_transition_tick, temporal_returning, temporal_glitch_property;
     float temporal_glitch[4];
     void *battle_controls_root;
+    uint8_t hud_cycle_mode, hud_cycle_key, hud_cycle_prev;
     uint32_t sense_objective_end, sense_objective_tick;
     uint32_t peer_hidden_entity;
     TeamPanel team_panels[4];
@@ -2163,6 +2164,7 @@ void sandbox_reset(uint32_t delta, uint32_t *layer) {
         s->role_token = s->role_state = s->role_keys = 0;
         s->swap_token = 0;
         s->battle_controls_root = 0;
+        s->hud_cycle_mode = s->hud_cycle_key = s->hud_cycle_prev = 0;
         if (s->quick.open && s->picker.menu == s->quick.root) s->picker.menu = 0;
         __builtin_memset(&s->quick, 0, sizeof(s->quick));
         __builtin_memset(&s->vote, 0, sizeof(s->vote));
@@ -2283,13 +2285,62 @@ static int flare_vk_code(uint32_t delta) {
 #ifdef SOLBREAKER_DLL
 extern void sb_flight_hud_set_visible(int visible);
 #endif
+static void update_hud_cycle(uint32_t delta, Sandbox *s) {
+    if (!s->battle_controls_root) {
+        s->hud_cycle_mode = s->hud_cycle_key = s->hud_cycle_prev = 0;
+        return;
+    }
+    if (!s->quick.open && foreground(delta, s) && s->key_state
+            && (!s->token || battle_input_active(delta))) {
+        typedef int16_t (STDCALL *Key)(int);
+        Key key = (Key)s->key_state;
+        /* 'H' (0x48) without Ctrl/Alt cycles: 0=Full HUD, 1=3D markers only (no aim/HUD), 2=Completely clean. */
+        uint8_t held = (key(0x48) < 0 && key(0x11) >= 0 && key(0x12) >= 0) ? 1u : 0u;
+        if (held && !s->hud_cycle_key)
+            s->hud_cycle_mode = (uint8_t)((s->hud_cycle_mode + 1u) % 3u);
+        s->hud_cycle_key = held;
+    } else {
+        s->hud_cycle_key = 0;
+    }
+    if (!s->hud_cycle_mode && !s->hud_cycle_prev) return;
+    void *root = s->battle_controls_root;
+    void *hud_layer = find_control(root, "BattleHUD/HUDLayer", delta);
+    void *battle_ui = find_control(root, "BattleHUD/BattleUILayer", delta);
+    void *aim_cont = battle_ui ? find_control(battle_ui, "AimContainer", delta) : 0;
+    void *replay_layer = find_control(root, "**/HUDReplayLayer", delta);
+    if (s->hud_cycle_mode == 0) {
+        if (battle_ui) boss_visible(battle_ui, 1, delta);
+        if (aim_cont) boss_visible(aim_cont, 1, delta);
+        if (hud_layer) boss_visible(hud_layer, 1, delta);
+        if (replay_layer) boss_visible(replay_layer, 1, delta);
+    } else if (s->hud_cycle_mode == 1) {
+        if (battle_ui) boss_visible(battle_ui, 1, delta);
+        if (aim_cont) boss_visible(aim_cont, 0, delta);
+        if (hud_layer) boss_visible(hud_layer, 0, delta);
+        if (replay_layer) boss_visible(replay_layer, 1, delta);
+    } else {
+        if (battle_ui) boss_visible(battle_ui, 0, delta);
+        if (hud_layer) boss_visible(hud_layer, 0, delta);
+        if (replay_layer) boss_visible(replay_layer, 0, delta);
+    }
+    if (s->hud_cycle_mode != 0) {
+        if (s->aim_time_label) boss_visible(s->aim_time_label, 0, delta);
+        if (s->autocannon_hud) boss_visible(s->autocannon_hud, 0, delta);
+        if (s->magazine_hud) boss_visible(s->magazine_hud, 0, delta);
+        if (s->salvo_arc) boss_visible(s->salvo_arc, 0, delta);
+        if (s->hydro_hud) boss_visible(s->hydro_hud, 0, delta);
+    }
+    s->hud_cycle_prev = s->hud_cycle_mode;
+}
+
 static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     resume_sense_aim(delta, s, now);
     range_ability_hud(delta, s, now);
+    update_hud_cycle(delta, s);
     int in_battle_view = (!s->quick.open && battle_input_active(delta));
 #ifdef SOLBREAKER_DLL
-    /* Hide HUD only when the Solbreaker quick menu is open; keep visible in replays too. */
-    sb_flight_hud_set_visible(!s->quick.open);
+    /* Hide DX11 HUD when the quick menu is open or user cycled into clean HUD modes (1/2). */
+    sb_flight_hud_set_visible(!s->quick.open && s->hud_cycle_mode == 0);
 #endif
     if (!in_battle_view || !foreground(delta, s) || !s->key_state) {
         report_autocannon(delta, s, now, 0);

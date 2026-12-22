@@ -753,6 +753,7 @@ class DepotWorker(QThread):
     """Run a QR download. Only images, progress and known errors reach the GUI."""
     progress = Signal(str, object, object)
     qr_ready = Signal(object)
+    log_line = Signal(str)
 
     def run_depot(self, arguments, cwd, message, env=None):
         self.progress.emit('Подключаемся к Steam…', 0, 0)
@@ -765,7 +766,7 @@ class DepotWorker(QThread):
         process.start(arguments[0], arguments[1:])
         if not process.waitForStarted():
             raise ValueError('Не удалось запустить DepotDownloader.')
-        rows, tail, hint, percent = None, b'', '', -1
+        rows, tail, hint, raw_error, percent = None, b'', '', '', -1
         try:
             while True:
                 if self.isInterruptionRequested():
@@ -799,11 +800,14 @@ class DepotWorker(QThread):
                     elif line.startswith(('Downloading depot ', 'Processing depot ')):
                         self.progress.emit('Получаем список файлов сборки…', 0, 0)
                     elif any(token in line.lower() for token in DEPOT_ERROR_TOKENS):
+                        raw_error = line.strip()[:260]
                         hint = friendly_depot_error(line) or hint
+                    if line.strip() and rows is None and not QR_ROW.fullmatch(line):
+                        self.log_line.emit(line.strip())
                 if finished:
                     break
             if process.exitCode() or process.exitStatus() != QProcess.NormalExit:
-                raise ValueError(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку.')
+                raise ValueError(hint or raw_error or 'Steam не завершил загрузку. Проверь соединение и повтори попытку.')
         finally:
             if process.state() != QProcess.NotRunning:
                 process.kill()

@@ -86,3 +86,83 @@ class MotionFanoutTest(unittest.TestCase):
         self.assertGreaterEqual(len(packets), 2)
         self.assertTrue(all(len(p) <= MOTION_PACKET_BODY_LIMIT and p[:2] == tick_sync(7) for p in packets))
         self.assertEqual(b''.join(p[2:] for p in packets), bytes(body[2:]))
+
+    def test_owner_ticker_centers_phase_and_eliminates_48_16_sawtooth(self):
+        import asyncio
+        import random
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from solbreaker.arena_owner import Result
+        from solbreaker.arena_owner_transport import ArenaOwnerTransport
+        from solbreaker.motion import SIMULATION_INTERVAL, game_tick
+
+        async def run_case():
+            STEP = 1.0 / 60.0
+            rng = random.Random(42)
+            # Start with the worst-case boundary offset (eps0 = 0.75 ms) that previously
+            # caused ~26% <24 ms and ~26% >42 ms motion intervals under 0..2 ms OS jitter.
+            clock_now = [100.0 + 0.00075]
+            started = clock_now[0]
+            epoch = started
+            last_tick = started
+            acc = [0.0]
+            step_count = [0]
+            last_mt = [-1]
+            emits = []
+            ticks_seen = [0]
+
+            class FakeRoute:
+                arena_id = 'phase-test'
+                supports_input_batch = False
+                async def request(self, command):
+                    nonlocal last_tick
+                    now = command.at
+                    elapsed = now - last_tick
+                    last_tick = now
+                    acc[0] += elapsed
+                    while acc[0] + 1e-9 >= STEP:
+                        acc[0] = max(0.0, acc[0] - STEP)
+                        step_count[0] += 1
+                        mt = game_tick(started + step_count[0] * STEP, epoch)
+                        if mt != last_mt[0]:
+                            last_mt[0] = mt
+                            emits.append((now, mt))
+                    ticks_seen[0] += 1
+                    return Result(ticks_seen[0], b'', (), arena_id=self.arena_id)
+                async def close(self):
+                    pass
+
+            endpoint = SimpleNamespace(clients={})
+            transport = ArenaOwnerTransport(
+                endpoint, FakeRoute(),
+                simulation_debt=lambda: acc[0],
+                large_teams=False,
+            )
+
+            real_sleep = asyncio.sleep
+
+            async def fake_sleep(delay):
+                clock_now[0] += max(0.0, delay) + rng.uniform(0.0, 0.002)
+                await real_sleep(0)
+                if ticks_seen[0] >= 320:
+                    raise asyncio.CancelledError
+
+            with patch('solbreaker.arena_owner_transport.asyncio.sleep', side_effect=fake_sleep):
+                transport.start_ticker(SIMULATION_INTERVAL, clock=lambda: clock_now[0])
+                try:
+                    await transport._ticker
+                except asyncio.CancelledError:
+                    pass
+                await transport.close()
+
+            # After the first 10 ticks of PLL convergence, every 30 Hz motion interval
+            # must stay tightly around 33.3 ms with zero 48/16 ms sawtooth excursions.
+            settled = emits[10:]
+            self.assertGreater(len(settled), 100)
+            dts_ms = [(settled[i][0] - settled[i - 1][0]) * 1000.0 for i in range(1, len(settled))]
+            self.assertEqual(sum(1 for d in dts_ms if d < 26.0 or d > 40.0), 0,
+                             f'Unexpected sawtooth intervals: min={min(dts_ms):.2f}ms max={max(dts_ms):.2f}ms')
+            self.assertGreater(acc[0], 0.004)
+            self.assertLess(acc[0], 0.013)
+
+        asyncio.run(run_case())

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QVBoxLayout
 from . import classic_maps, client_classic_maps, steam_depot
 from .connection import ensure_lab
 from .desktop import button, label
-from .desktop_depot import DepotWorker
+from .desktop_depot import DepotLogPanel, DepotWorker
 from .desktop_i18n import tr
 from .platform_runtime import require_executable_idle
 from .staging import ProcessDirectory
@@ -57,9 +57,9 @@ def download_and_install(lab, *, run=_terminal, on_stage=None):
         args = steam_depot.qr_depot_command(
             exe, target, manifest=classic_maps.DEPOT_MANIFEST, filelist_path=filelist)
         env = os.environ.copy()
-        for name in ('HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
-                     'APPDATA', 'LOCALAPPDATA', 'DOTNET_CLI_HOME'):
-            env[name] = str(temp)
+        if os.name != 'nt':
+            for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'DOTNET_CLI_HOME'):
+                env[name] = str(temp)
         run([*args, '-loginid', str(os.getpid())], temp, env)
     if on_stage:
         on_stage('Устанавливаем классические карты 7.8…')
@@ -102,12 +102,14 @@ class ClassicMapsProgress(QDialog):
         self.qr.hide()
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
+        self.log_panel = DepotLogPanel(self)
         self.stop = button(tr('Отмена'), self.reject)
-        for widget in (self.status, self.qr, self.bar, self.stop):
+        for widget in (self.status, self.qr, self.bar, self.log_panel, self.stop):
             layout.addWidget(widget)
         self.worker = ClassicMapsWorker(self, lab)
         self.worker.progress.connect(self.progress)
         self.worker.qr_ready.connect(self.show_qr)
+        self.worker.log_line.connect(self.log_panel.append_line)
         self.worker.finished.connect(self.accept)
 
     def progress(self, text, done, total):
