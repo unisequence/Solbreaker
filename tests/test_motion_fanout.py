@@ -70,3 +70,19 @@ class MotionFanoutTest(unittest.TestCase):
     def test_nonfinite_pose_keeps_existing_validation(self):
         with self.assertRaisesRegex(ValueError, 'Non-finite vehicle pose'):
             battle._world_motion_row(200, Pose((0., 1., float('nan')), 0.), b'\0\0', (0, 0))
+
+    def test_motion_packet_bodies_splits_large_bundle_with_1122_gun_yaw_0xa8(self):
+        import struct
+        from solbreaker.motion import MOTION_PACKET_BODY_LIMIT, motion_packet_bodies, tick_sync
+
+        body = bytearray(tick_sync(7))
+        for entity_id in range(200, 230):
+            body += battle._world_motion_row(entity_id, Pose((float(entity_id), 1.0, 0.0), 0.25), b'\x00\x00', (1, 0))
+        body += b'\x13\xa8' + struct.pack('<f', 0.42)
+        body += battle.gun_marker((0.0, 1.0, 0.0), (100.0, 0.0, 0.0), 0.01)
+        self.assertGreater(len(body), MOTION_PACKET_BODY_LIMIT)
+
+        packets = motion_packet_bodies(bytes(body))
+        self.assertGreaterEqual(len(packets), 2)
+        self.assertTrue(all(len(p) <= MOTION_PACKET_BODY_LIMIT and p[:2] == tick_sync(7) for p in packets))
+        self.assertEqual(b''.join(p[2:] for p in packets), bytes(body[2:]))

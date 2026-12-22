@@ -351,6 +351,39 @@ class ClassicInstallerTests(unittest.TestCase):
         client.install_available(self.lab, self.manifest, destination=destination/target.name)
         self.assertEqual(training_map_catalog(self.client)[22], 'ordeal')
 
+    def test_missing_classic_maps_and_standalone_download_install(self):
+        from unittest.mock import patch
+        from solbreaker import desktop_classic_maps
+
+        self.assertTrue(desktop_classic_maps.missing_classic_maps(self.lab))
+        self.assertFalse(desktop_classic_maps.missing_classic_maps(''))
+        self.assertFalse(desktop_classic_maps.missing_classic_maps(self.root / 'nonexistent'))
+
+        # Mark all 3 maps installed in manifest + directories present
+        for _, stem in classic.MAPS.values():
+            (self.client / 'Data/3d/Maps' / stem).mkdir(parents=True, exist_ok=True)
+        manifest = json.loads((self.lab / 'manifest.json').read_text())
+        manifest['classic_maps'] = {'revision': client.REVISION, 'maps': sorted(classic.MAPS)}
+        (self.lab / 'manifest.json').write_text(json.dumps(manifest))
+        self.assertFalse(desktop_classic_maps.missing_classic_maps(self.lab))
+
+        # Verify download_and_install invokes DepotDownloader with classic manifest + calls restore
+        (self.lab / 'private').mkdir(exist_ok=True)
+        calls = []
+
+        def fake_run(args, cwd, env):
+            calls.append((list(args), Path(cwd), dict(env)))
+
+        with patch('solbreaker.desktop_classic_maps.steam_depot.bundled_downloader', return_value='/bin/dd'), \
+             patch('solbreaker.desktop_classic_maps.client_classic_maps.restore', return_value={'maps': ['asia']}) as restore:
+            res = desktop_classic_maps.download_and_install(self.lab, run=fake_run)
+        self.assertEqual(res, {'maps': ['asia']})
+        self.assertEqual(len(calls), 1)
+        args, _, _ = calls[0]
+        self.assertIn(classic.DEPOT_MANIFEST, args)
+        self.assertIn('-filelist', args)
+        restore.assert_called_once_with(self.lab, self.lab.parent / classic.DEPOT_DIRECTORY)
+
 
 @unittest.skipUnless(os.environ.get('SOLBREAKER_CLASSIC_DEPOT') and os.environ.get('SOLBREAKER_CLASSIC_CLIENT'),
                      'Set SOLBREAKER_CLASSIC_DEPOT and SOLBREAKER_CLASSIC_CLIENT for local map checks')

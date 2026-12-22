@@ -1133,6 +1133,10 @@ def active_equipment_message(arena, vehicle, equipment=None, *, entity_id=None):
     if equipment is None:
         equipment = tuple(row for row in arena.equipment_state(vehicle) if row[1] == ACTIVE)
     for ident,state,started,duration in equipment:
+        # Custom active consumables without a dedicated public property-10
+        # indicator in 11.22 (e.g. Tandem Salvo id=32) have an owner slot only.
+        if ident not in public_ids:
+            continue
         # Public effects stop on COOLDOWN, even when the owning slot can
         # already return to READY under the sandbox cooldown limit.
         state = ACTIVE if state == ACTIVE else COOLDOWN

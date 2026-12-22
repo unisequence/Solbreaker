@@ -9,6 +9,8 @@ from solbreaker import dvpl
 from solbreaker.packs import (
     PackError,
     build_pack,
+    check_pack_compatibility,
+    inspect_pack,
     install_pack,
     list_packs,
     uninstall_pack,
@@ -244,6 +246,93 @@ class PackTests(unittest.TestCase):
             restored_info = json.loads(dvpl.read(info_path).decode('utf-8'))
             ev_names_after = {e['Name'] for e in restored_info['SoundBanksInfo']['SoundBanks'][0]['IncludedEvents']}
             self.assertNotIn(new_name.replace('/', '_'), ev_names_after)
+
+    def test_compatibility_version_checks(self):
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp) / 'lab')
+            compatible = build_pack(
+                Path(tmp) / 'compat.sbpack',
+                pack_id='compat-pack',
+                name='Compatible Pack',
+                version='1.0.0',
+                compatibility={'solbreaker': '>=0.8.0-alpha.2, <0.9.0', 'blitz': '11.22'},
+                files={'Data/3d/Tanks/USA/extra.bin': b'ok'},
+            )
+            manifest = inspect_pack(compatible)
+            self.assertEqual(manifest['schema'], 2)
+            self.assertIsNone(check_pack_compatibility(manifest, solbreaker_version='0.8.0a2', blitz_build='11.22.0.1379_7407169'))
+            self.assertIsNone(check_pack_compatibility(manifest, solbreaker_version='0.8.0', blitz_build='11.22.0.1379_7407169'))
+            self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='0.7.2', blitz_build='11.22.0.1379_7407169'))
+            self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='0.9.0a1', blitz_build='11.22.0.1379_7407169'))
+            self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='0.8.0a2', blitz_build='11.21.0.1235_7376187'))
+            rec = install_pack(lab, compatible)
+            self.assertEqual(rec['compatibility'], {'solbreaker': '>=0.8.0-alpha.2, <0.9.0', 'blitz': '11.22'})
+
+            too_new = build_pack(
+                Path(tmp) / 'future.sbpack',
+                pack_id='future-pack',
+                name='Future Pack',
+                version='1.0.0',
+                compatibility={'solbreaker': '>=9.0.0'},
+                files={'Data/3d/Tanks/USA/future.bin': b'future'},
+            )
+            with self.assertRaisesRegex(PackError, 'requires Solbreaker >=9.0.0'):
+                install_pack(lab, too_new)
+
+            wrong_blitz = build_pack(
+                Path(tmp) / 'old-blitz.sbpack',
+                pack_id='old-blitz',
+                name='Old Blitz Pack',
+                version='1.0.0',
+                compatibility={'blitz': ['11.20', '11.21']},
+                files={'Data/3d/Tanks/USA/old.bin': b'old'},
+            )
+            with self.assertRaisesRegex(PackError, 'requires Blitz 11.20 / 11.21'):
+                install_pack(lab, wrong_blitz)
+
+            with self.assertRaises(PackError):
+                build_pack(
+                    Path(tmp) / 'bad-compat.sbpack',
+                    pack_id='bad-compat',
+                    name='Bad Compat',
+                    compatibility={'solbreaker': 'not-a-version'},
+                )
+
+    def test_gun_effects_xml_patch_mirrors_to_yaml_and_rolls_back(self):
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp) / 'lab')
+            common = lab / 'client/Data/XML/item_defs/vehicles/common'
+            common.mkdir(parents=True, exist_ok=True)
+            xml_path = common / 'gun_effects.xml.dvpl'
+            yaml_path = lab / 'client/Data/XML/gun_effects.yaml.dvpl'
+            xml_path.write_bytes(dvpl.encode(b'<root><shot_a><blitz><sound1p>s1</sound1p></blitz></shot_a></root>'))
+            orig_yaml = (
+                'keyedArchive:\n'
+                '    shot_a:\n'
+                '        keyedArchive:\n'
+                '            sound1p:\n'
+                '                string: "s1"\n'
+            )
+            yaml_path.write_bytes(dvpl.encode(orig_yaml.encode('utf-8')))
+            pack = build_pack(
+                Path(tmp) / 'gunfx.sbpack',
+                pack_id='gunfx',
+                name='Gun FX',
+                xml_patches=[{
+                    'target': 'Data/XML/item_defs/vehicles/common/gun_effects.xml.dvpl',
+                    'op': 'upsert_child',
+                    'parent': '.',
+                    'tag': 'wpn_shot_custom',
+                    'xml': '<wpn_shot_custom><blitz><sound1p>play_custom_1p</sound1p></blitz></wpn_shot_custom>',
+                }],
+            )
+            install_pack(lab, pack)
+            patched_yaml = dvpl.read(yaml_path).decode('utf-8')
+            self.assertIn('wpn_shot_custom:', patched_yaml)
+            self.assertIn('"play_custom_1p"', patched_yaml)
+
+            uninstall_pack(lab, 'gunfx')
+            self.assertEqual(dvpl.read(yaml_path).decode('utf-8'), orig_yaml)
 
 
 if __name__ == '__main__':

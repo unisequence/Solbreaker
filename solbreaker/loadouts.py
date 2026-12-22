@@ -297,11 +297,15 @@ def native_inventory(game, vehicles):
         loadout = vehicle.get('loadout')
         if loadout is None:
             continue
+        try:
+            nation, name = vehicle_key(catalog.game, vehicle['type_cd'])
+        except (KeyError, ValueError):
+            continue
         for category, kind, key, low in (('provisions', PROVISION, 'prov', 0xfd),
                                          ('consumables', CONSUMABLE, 'eqs', 0xfb)):
             inventory[key][vehicle['id']] = [
-                (tags[kind][tag].ident << 8) | low if tag else 0 for tag in loadout[category]]
-        nation, name = vehicle_key(catalog.game, vehicle['type_cd'])
+                (tags[kind][tag].ident << 8) | low if tag and tag in tags[kind] else 0
+                for tag in loadout[category]]
         preset = catalog.equipment_slots(catalog.vehicle_preset(nation, name))
         state = {}
         for slot in range(9):

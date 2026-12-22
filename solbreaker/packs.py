@@ -27,13 +27,23 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from .archives import checked_zip, portable_name
 
-from . import dvpl
+from . import __version__ as SOLBREAKER_VERSION, dvpl
+from .build_info import BUILD_ID as BLITZ_BUILD_ID
 from .connection import atomic_write
 
-PACK_SCHEMA = 1
+PACK_SCHEMA = 2
+SUPPORTED_PACK_SCHEMAS = (1, 2)
+STATE_SCHEMA = 1
 PACK_SCOPES = ('client', 'shared')
 _PACK_ID_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
 _BANK_NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+_VERSION_RE = re.compile(
+    r'^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.]?(a|alpha|b|beta|rc)[-.]?(\d+))?\s*$',
+    re.IGNORECASE,
+)
+_SPEC_CLAUSE_RE = re.compile(r'^\s*(>=|<=|!=|==|~=|>=|>|<)?\s*(.+?)\s*$')
+_BLITZ_SPEC_RE = re.compile(r'^\d+(?:\.\d+)*(?:_[0-9A-Za-z-]+)?$')
+_PRE_RANK = {'a': 0, 'alpha': 0, 'b': 1, 'beta': 1, 'rc': 2}
 MAX_ARCHIVE = 1 << 30
 MAX_UNPACKED = 2 << 30
 MAX_MEMBER = 256 << 20
@@ -48,6 +58,138 @@ class PackError(ValueError):
 def _valid_pack_id(value):
     return (isinstance(value, str) and _PACK_ID_RE.fullmatch(value)
             and portable_name(value + '.sbpack'))
+
+
+def _parse_version(raw: str) -> tuple[int, int, int, int, int]:
+    """Parse a Solbreaker version like '0.8.0a3', '0.8.0-alpha.3', or '0.7.2'."""
+    if not isinstance(raw, str):
+        raise PackError(f'Invalid version string: {raw!r}')
+    m = _VERSION_RE.fullmatch(raw)
+    if not m:
+        raise PackError(f'Invalid version string: {raw!r}')
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    patch = int(m.group(3) or 0)
+    pre_tag = m.group(4)
+    if pre_tag is None:
+        return (major, minor, patch, 3, 0)
+    return (major, minor, patch, _PRE_RANK[pre_tag.lower()], int(m.group(5)))
+
+
+def _parse_version_spec(spec: str) -> list[tuple[str, tuple[int, int, int, int, int], str]]:
+    if not isinstance(spec, str) or not spec.strip():
+        raise PackError(f'Invalid version specifier: {spec!r}')
+    clauses: list[tuple[str, tuple[int, int, int, int, int], str]] = []
+    for part in spec.split(','):
+        part = part.strip()
+        if not part:
+            raise PackError(f'Invalid version specifier: {spec!r}')
+        m = _SPEC_CLAUSE_RE.fullmatch(part)
+        if not m:
+            raise PackError(f'Invalid version specifier clause: {part!r}')
+        op = m.group(1) or '=='
+        ver_str = m.group(2)
+        clauses.append((op, _parse_version(ver_str), ver_str))
+    return clauses
+
+
+def _matches_version_spec(version_str: str, spec: str) -> bool:
+    cur = _parse_version(version_str)
+    for op, target, raw_ver in _parse_version_spec(spec):
+        if op == '==':
+            if cur != target:
+                return False
+        elif op == '!=':
+            if cur == target:
+                return False
+        elif op == '>=':
+            if cur < target:
+                return False
+        elif op == '<=':
+            if cur > target:
+                return False
+        elif op == '>':
+            if cur <= target:
+                return False
+        elif op == '<':
+            bound = (target[0], target[1], target[2], 0, 0) if target[3] == 3 else target
+            if cur >= bound:
+                return False
+        elif op == '~=':
+            if cur < target:
+                return False
+            # ~=0.8.0 -> <0.9.0; ~=0.8 -> <1.0.0
+            dot_count = raw_ver.strip().lstrip('vV').split('-')[0].count('.')
+            if dot_count >= 2:
+                upper = (target[0], target[1] + 1, 0, 0, 0)
+            else:
+                upper = (target[0] + 1, 0, 0, 0, 0)
+            if cur >= upper:
+                return False
+        else:
+            raise PackError(f'Unsupported version operator: {op!r}')
+    return True
+
+
+def _normalize_blitz_specs(raw: object) -> list[str]:
+    if isinstance(raw, str):
+        items = [raw.strip()]
+    elif isinstance(raw, list) and raw and all(isinstance(item, str) for item in raw):
+        items = [item.strip() for item in raw]
+    else:
+        raise PackError(f'compatibility.blitz must be a string or non-empty list of strings: {raw!r}')
+    for item in items:
+        if not _BLITZ_SPEC_RE.fullmatch(item):
+            raise PackError(f'Invalid Blitz version specifier: {item!r}')
+    return items
+
+
+def _matches_blitz_build(build_id: str, specs: list[str]) -> bool:
+    cur = build_id.strip()
+    for spec in specs:
+        if cur == spec or cur.startswith(spec + '.') or cur.startswith(spec + '_'):
+            return True
+    return False
+
+
+def check_pack_compatibility(
+    manifest: dict,
+    *,
+    solbreaker_version: str | None = None,
+    blitz_build: str | None = None,
+) -> str | None:
+    """Return a human-readable incompatibility reason, or None if compatible."""
+    compat = manifest.get('compatibility')
+    if not compat:
+        return None
+    pack_id = manifest.get('id', '?')
+    if 'solbreaker' in compat:
+        cur_sb = SOLBREAKER_VERSION if solbreaker_version is None else solbreaker_version
+        spec = compat['solbreaker']
+        if not _matches_version_spec(cur_sb, spec):
+            return f"Pack '{pack_id}' requires Solbreaker {spec} (installed: {cur_sb})"
+    if 'blitz' in compat:
+        cur_blitz = BLITZ_BUILD_ID if blitz_build is None else blitz_build
+        specs = _normalize_blitz_specs(compat['blitz'])
+        if not _matches_blitz_build(cur_blitz, specs):
+            wanted = ' / '.join(specs)
+            return f"Pack '{pack_id}' requires Blitz {wanted} (installed: {cur_blitz})"
+    return None
+
+
+def ensure_pack_compatible(
+    manifest: dict,
+    *,
+    solbreaker_version: str | None = None,
+    blitz_build: str | None = None,
+) -> None:
+    reason = check_pack_compatibility(
+        manifest,
+        solbreaker_version=solbreaker_version,
+        blitz_build=blitz_build,
+    )
+    if reason:
+        raise PackError(reason)
 
 
 def _plain(path):
@@ -128,7 +270,7 @@ def _materialize_parents(client_dir: Path, rel: str) -> Path:
 def _validate_manifest(manifest: object) -> dict:
     if not isinstance(manifest, dict):
         raise PackError('manifest.json must be a JSON object')
-    if manifest.get('schema') != PACK_SCHEMA:
+    if manifest.get('schema') not in SUPPORTED_PACK_SCHEMAS:
         raise PackError(f'Unsupported pack schema: {manifest.get("schema")!r}')
     pack_id = manifest.get('id')
     if not _valid_pack_id(pack_id):
@@ -197,6 +339,14 @@ def _validate_manifest(manifest: object) -> dict:
         pid = entry.get('plugin_id')
         if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int)):
             raise PackError(f'Invalid wwise_patches plugin_id: {pid!r}')
+    if 'compatibility' in manifest:
+        compat = manifest['compatibility']
+        if not isinstance(compat, dict):
+            raise PackError('Pack manifest "compatibility" must be an object')
+        if 'solbreaker' in compat:
+            _parse_version_spec(compat['solbreaker'])
+        if 'blitz' in compat:
+            _normalize_blitz_specs(compat['blitz'])
     return manifest
 
 
@@ -229,12 +379,12 @@ def _load_state(packs_root: Path) -> dict:
     from .platform_io import read_regular_file
     state_path = _plain(packs_root/'installed.json')
     if not state_path.is_file():
-        return {'schema': PACK_SCHEMA, 'packs': []}
+        return {'schema': STATE_SCHEMA, 'packs': []}
     try:
         state = json.loads(read_regular_file(state_path, 16 << 20))
     except (OSError, ValueError, RecursionError) as exc:
         raise PackError('Invalid pack registry') from exc
-    if (not isinstance(state, dict) or state.get('schema') != PACK_SCHEMA
+    if (not isinstance(state, dict) or state.get('schema') != STATE_SCHEMA
             or not isinstance(state.get('packs'), list)):
         raise PackError('Invalid pack registry')
     ids = set()
@@ -282,6 +432,46 @@ def _apply_xml_patch(client_dir: Path, patch: dict) -> None:
         dvpl.encode(out_bytes) if path.suffix == '.dvpl' else out_bytes,
         replace_symlink=True,
     )
+    if rel == 'Data/XML/item_defs/vehicles/common/gun_effects.xml.dvpl':
+        _mirror_gun_effects_yaml(client_dir, tag, node)
+
+
+def _mirror_gun_effects_yaml(client_dir: Path, tag: str, node: ET.Element) -> None:
+    """Keep Data/XML/gun_effects.yaml.dvpl in sync with gun_effects.xml.dvpl."""
+    yaml_rel = 'Data/XML/gun_effects.yaml.dvpl'
+    yaml_path = client_dir / yaml_rel
+    if not yaml_path.exists() and not yaml_path.is_symlink():
+        return
+    blitz = node.find('blitz')
+    if blitz is None:
+        return
+    entries = [(child.tag, (child.text or '').strip()) for child in blitz if (child.text or '').strip()]
+    if not entries:
+        return
+    target = _materialize_parents(client_dir, yaml_rel)
+    text = dvpl.read(target).decode('utf-8')
+    newline = '\r\n' if '\r\n' in text else '\n'
+    lines = text.splitlines()
+    # Remove any existing block for `    <tag>:`
+    prefix = f'    {tag}:'
+    out: list[str] = []
+    skipping = False
+    for line in lines:
+        if line.rstrip() == prefix:
+            skipping = True
+            continue
+        if skipping:
+            if line.startswith('    ') and not line.startswith('     '):
+                skipping = False
+            else:
+                continue
+        out.append(line)
+    out.append(prefix)
+    out.append('        keyedArchive:')
+    for key, value in entries:
+        out.append(f'            {key}:')
+        out.append(f'                string: {json.dumps(value, ensure_ascii=False)}')
+    atomic_write(target, dvpl.encode((newline.join(out) + newline).encode('utf-8')), replace_symlink=True)
 
 
 def _apply_strings_patch(client_dir: Path, rel: str, mapping: dict[str, str]) -> None:
@@ -381,7 +571,10 @@ def _apply_wwise_patches(
 
 def _targets(manifest):
     names = set(manifest.get('files', ())) | set(manifest.get('strings', ()))
-    names.update(entry['target'] for entry in manifest.get('xml_patches', ()))
+    for entry in manifest.get('xml_patches', ()):
+        names.add(entry['target'])
+        if entry['target'] == 'Data/XML/item_defs/vehicles/common/gun_effects.xml.dvpl':
+            names.add('Data/XML/gun_effects.yaml.dvpl')
     for entry in manifest.get('tech_tree', ()):
         names.add(f'Data/Configs/TechTree/{entry["nation"]}_tree.yaml.dvpl')
     for entry in manifest.get('wwise_patches', ()):
@@ -573,10 +766,13 @@ def install_pack(lab_or_client: Path, pack_path: Path) -> dict:
                 dst.write(chunk)
         archive_sha = digest.hexdigest()
         manifest = inspect_pack(archive)
+        ensure_pack_compatible(manifest)
         _validate_archive_files(archive, manifest)
         record = {key: manifest[key] for key in ('id', 'name', 'version')}
         record.update(scope=manifest.get('scope', 'client'), description=manifest.get('description', ''),
                       sha256=archive_sha)
+        if 'compatibility' in manifest:
+            record['compatibility'] = manifest['compatibility']
         return _edit_packs(client_dir, packs_root, Path(scratch), record['id'], (archive, manifest, record))
 
 
@@ -597,6 +793,7 @@ def build_pack(
     version: str = '1.0.0',
     scope: str = 'client',
     description: str = '',
+    compatibility: dict | None = None,
     files: dict[str, bytes] | None = None,
     xml_patches: list[dict] | None = None,
     tech_tree: list[dict] | None = None,
@@ -610,7 +807,7 @@ def build_pack(
     file_entries = files or {}
     extras = extra_entries or {}
     manifest = {
-        'schema': PACK_SCHEMA,
+        'schema': PACK_SCHEMA if compatibility else 1,
         'id': pack_id,
         'name': name,
         'version': version,
@@ -621,6 +818,8 @@ def build_pack(
             for rel, data in sorted(file_entries.items())
         },
     }
+    if compatibility:
+        manifest['compatibility'] = compatibility
     if xml_patches:
         manifest['xml_patches'] = xml_patches
     if tech_tree:

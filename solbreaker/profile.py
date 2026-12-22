@@ -91,6 +91,16 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         snapshot.pop('prevRev')
     if garage is not None:
         vehicles = garage['vehicles']
+        from .loadouts import native_inventory, vehicle_key
+        if (Path(game) / 'Data/XML/item_defs/vehicles/common/nations.xml.dvpl').is_file():
+            known_vehicles = []
+            for v in vehicles:
+                try:
+                    vehicle_key(game, v['type_cd'])
+                except (KeyError, ValueError):
+                    continue
+                known_vehicles.append(v)
+            vehicles = known_vehicles
         snapshot['inventory'][1] = {
             'serialized': {v['id']: bytes.fromhex(v['descriptor']) for v in vehicles},
             'shells': {v['id']: v['shells'] for v in vehicles},
@@ -110,7 +120,6 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         # Local sandbox has no daily sale quota. The native default (missing
         # StatsData+0x158) is zero and prevents opening the sale dialog at all.
         snapshot['stats']['vehicleSellsLeft'] = (1 << 31)-1
-        from .loadouts import native_inventory
         loadouts, slots = native_inventory(game, vehicles)
         snapshot['inventory'][1].update(loadouts)
         snapshot['stats']['optDeviceSlots'] = slots

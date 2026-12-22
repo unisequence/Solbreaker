@@ -50,6 +50,21 @@ static volatile float g_yaw_rate_dps = 0.0f;
 static volatile float g_rotor_rpm = 1.0f;
 static volatile int g_hud_visible = 1;
 static volatile int g_sniper_hud = 0;
+
+typedef struct {
+    uint8_t  charges;
+    uint8_t  max_charges;
+    uint8_t  flags;      /* bit 0 = ready, bit 1 = bitflip */
+    uint8_t  last_event; /* 0=none, 1=base(-50%), 2=deflect, 3=heal, 4=reflect */
+    uint32_t cd_ms;
+    uint32_t cd_total_ms;
+    uint16_t event_val;
+    uint16_t event_seq;
+    DWORD    flash_tick;
+    DWORD    last_tick;
+} ApsTelemetry;
+
+static volatile ApsTelemetry g_aps = {0};
 static int g_hud_env_override = -2; /* -2=uninit, -1=auto, 0=RU, 1=EN */
 
 static int hud_is_en(void) {
@@ -239,6 +254,35 @@ void sb_radar_hud_update(const uint32_t *words, uint32_t nwords) {
 
 void sb_flight_hud_set_visible(int visible) {
     g_hud_visible = visible ? 1 : 0;
+}
+
+void sb_aps_hud_update(const uint32_t *words) {
+    if (!words) return;
+    static int s_logged_aps = 0;
+    if (!s_logged_aps) {
+        s_logged_aps = 1;
+        sb_log_str("[flight_hud] received first TFS1APSH APS telemetry packet");
+    }
+    uint32_t meta = words[0];
+    uint32_t cd_ms = words[1];
+    uint32_t cd_tot = words[2];
+    uint32_t evw = words[3];
+    uint16_t ev_val = (uint16_t)(evw & 0xFFFFu);
+    uint16_t ev_seq = (uint16_t)((evw >> 16) & 0xFFFFu);
+    uint8_t ev_code = (uint8_t)((meta >> 24) & 0xFFu);
+    DWORD now = GetTickCount();
+    if (ev_seq != 0u && ev_seq != g_aps.event_seq && ev_code != 0u) {
+        g_aps.flash_tick = now;
+    }
+    g_aps.charges     = (uint8_t)(meta & 0xFFu);
+    g_aps.max_charges = (uint8_t)((meta >> 8) & 0xFFu);
+    g_aps.flags       = (uint8_t)((meta >> 16) & 0xFFu);
+    g_aps.last_event  = ev_code;
+    g_aps.cd_ms       = cd_ms;
+    g_aps.cd_total_ms = cd_tot;
+    g_aps.event_val   = ev_val;
+    g_aps.event_seq   = ev_seq;
+    g_aps.last_tick   = now;
 }
 
 void sb_flight_hud_set_sniper(int sniper) {
@@ -1037,15 +1081,158 @@ static void build_radar_geometry(const RadarTelemetry *rt, float W, float H, int
     }
 }
 
+static void build_aps_geometry(const ApsTelemetry *ap, float W, float H, DWORD now) {
+    if (!ap || ap->max_charges == 0u) return;
+    int en = hud_is_en();
+
+    /* Scale proportionally to screen height so placement stays consistent across 16:9 and 21:9 */
+    float sc = H / 1080.0f;
+    if (sc < 0.72f) sc = 0.72f;
+    if (sc > 1.55f) sc = 1.55f;
+
+    float pill_h = 22.0f * sc;
+    float pad_x  = 8.0f * sc;
+    float gap    = 4.0f * sc;
+    float txt_sc = 1.55f * sc;
+    float cell_w = 13.0f * sc;
+    float cell_h = 9.0f * sc;
+
+    unsigned max_c = ap->max_charges > 6u ? 6u : (unsigned)ap->max_charges;
+    unsigned cur_c = ap->charges > max_c ? max_c : (unsigned)ap->charges;
+
+    /* Interpolate cooldown smoothly between 4 Hz server packets */
+    DWORD age = now - ap->last_tick;
+    uint32_t cd_ms = (ap->cd_ms > age) ? (ap->cd_ms - age) : 0u;
+    int on_cd = (cur_c > 0u && cd_ms > 0u);
+    int ready = (cur_c > 0u && cd_ms == 0u);
+    int depleted = (cur_c == 0u);
+    int bitflip = (ap->flags & 2u) ? 1 : 0;
+    int flashing = (ap->flash_tick != 0u && (now - ap->flash_tick) < 2400u && ap->last_event != 0u);
+
+    const char *lbl = en ? "APS" : "\xD0\x9A\xD0\x90\xD0\x97"; /* APS / КАЗ */
+    float lbl_w = 3.0f * 6.0f * txt_sc;
+
+    char cd_buf[16];
+    cd_buf[0] = 0;
+    float cd_w = 0.0f;
+    if (on_cd) {
+        int secs = (int)((cd_ms + 999u) / 1000u);
+        char *p = append_int(cd_buf, secs);
+        append_str(p, en ? "s" : "\xD1\x81"); /* s / с */
+        int nch = (secs >= 10 ? 3 : 2);
+        cd_w = (float)nch * 6.0f * txt_sc + 6.0f * sc;
+    }
+
+    float cells_w = (float)max_c * cell_w + (float)(max_c > 0u ? max_c - 1u : 0u) * gap;
+    float pill_w = pad_x + lbl_w + 8.0f * sc + cells_w + cd_w + pad_x;
+
+    /* Position directly to the right of the bottom-center HP bar (mirrors speed on the left) */
+    float hp_half = H * 0.168f;
+    float x0 = W * 0.5f + hp_half + 12.0f * sc;
+    float y0 = H - 28.0f * sc - (pill_h - 14.0f * sc) * 0.5f;
+    if (x0 + pill_w > W - 8.0f) x0 = W - pill_w - 8.0f;
+
+    /* Accent palette: universal clean cyan-green when ready, muted amber on CD, dim grey when empty */
+    float ar, ag, ab;
+    if (flashing) {
+        if (bitflip) { ar = 0.72f; ag = 0.88f; ab = 1.00f; }
+        else         { ar = 1.00f; ag = 0.78f; ab = 0.25f; }
+    } else if (ready) {
+        ar = 0.36f; ag = 0.92f; ab = 0.68f;
+    } else if (on_cd) {
+        ar = 0.96f; ag = 0.70f; ab = 0.22f;
+    } else {
+        ar = 0.50f; ag = 0.54f; ab = 0.58f;
+    }
+
+    /* Dark translucent backing plate + thin 1px border */
+    hud_rect(x0, y0, pill_w, pill_h, 0.06f, 0.08f, 0.10f, flashing ? 0.84f : 0.70f);
+    float bdr_a = flashing ? 0.95f : (depleted ? 0.35f : 0.65f);
+    float bw = 1.0f;
+    hud_rect(x0, y0, pill_w, bw, ar, ag, ab, bdr_a);
+    hud_rect(x0, y0 + pill_h - bw, pill_w, bw, ar, ag, ab, bdr_a);
+    hud_rect(x0, y0, bw, pill_h, ar, ag, ab, bdr_a);
+    hud_rect(x0 + pill_w - bw, y0, bw, pill_h, ar, ag, ab, bdr_a);
+
+    /* Label */
+    float ty = y0 + (pill_h - 7.0f * txt_sc) * 0.5f;
+    hud_text(x0 + pad_x, ty, txt_sc, lbl, ar, ag, ab, depleted ? 0.55f : 0.95f);
+
+    /* Charge cells */
+    float cx = x0 + pad_x + lbl_w + 8.0f * sc;
+    float cy = y0 + (pill_h - cell_h) * 0.5f;
+    for (unsigned i = 0; i < max_c; i++) {
+        float ux = cx + (float)i * (cell_w + gap);
+        if (i < cur_c) {
+            hud_rect(ux, cy, cell_w, cell_h, ar, ag, ab, on_cd ? 0.45f : 0.92f);
+        } else {
+            hud_rect(ux, cy, cell_w, cell_h, 0.14f, 0.17f, 0.20f, 0.55f);
+            hud_rect(ux, cy, cell_w, 1.0f, 0.45f, 0.50f, 0.55f, 0.45f);
+            hud_rect(ux, cy + cell_h - 1.0f, cell_w, 1.0f, 0.45f, 0.50f, 0.55f, 0.45f);
+            hud_rect(ux, cy, 1.0f, cell_h, 0.45f, 0.50f, 0.55f, 0.45f);
+            hud_rect(ux + cell_w - 1.0f, cy, 1.0f, cell_h, 0.45f, 0.50f, 0.55f, 0.45f);
+        }
+    }
+
+    /* Cooldown timer text + thin bottom progress bar */
+    if (on_cd) {
+        float tx = cx + cells_w + 6.0f * sc;
+        hud_text(tx, ty, txt_sc, cd_buf, 0.98f, 0.80f, 0.34f, 0.96f);
+        if (ap->cd_total_ms > 0u) {
+            float frac = 1.0f - (float)cd_ms / (float)ap->cd_total_ms;
+            if (frac < 0.0f) frac = 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            hud_rect(x0 + 1.0f, y0 + pill_h - 2.5f * sc, (pill_w - 2.0f) * frac, 2.0f * sc, ar, ag, ab, 0.92f);
+        }
+    }
+
+    /* Brief outcome badge directly above the pill on APS intercept */
+    if (flashing) {
+        char ev_buf[24];
+        ev_buf[0] = 0;
+        float er = 1.0f, eg = 0.84f, eb = 0.32f;
+        if (ap->last_event == 1u) {
+            append_str(ev_buf, "-50%");
+            er = 1.0f; eg = 0.78f; eb = 0.26f;
+        } else if (ap->last_event == 2u) {
+            append_str(ev_buf, "DEFLECT");
+            er = 0.55f; eg = 0.92f; eb = 1.00f;
+        } else if (ap->last_event == 3u) {
+            char *p = append_str(ev_buf, "+");
+            append_int(p, (int)ap->event_val);
+            er = 0.40f; eg = 0.98f; eb = 0.56f;
+        } else if (ap->last_event == 4u) {
+            char *p = append_str(ev_buf, "REFLECT ");
+            append_int(p, (int)ap->event_val);
+            er = 1.00f; eg = 0.48f; eb = 0.42f;
+        }
+        if (ev_buf[0]) {
+            float b_sc = 1.35f * sc;
+            float tw = (float)sb_strlen(ev_buf) * 6.0f * b_sc;
+            float bh = 16.0f * sc;
+            float bw_box = tw + 10.0f * sc;
+            float bx = x0 + (pill_w - bw_box) * 0.5f;
+            float by = y0 - bh - 4.0f * sc;
+            DWORD elapsed = now - ap->flash_tick;
+            float fade = elapsed > 1800u ? (1.0f - (float)(elapsed - 1800u) / 600.0f) : 1.0f;
+            if (fade < 0.0f) fade = 0.0f;
+            hud_rect(bx, by, bw_box, bh, 0.06f, 0.08f, 0.11f, 0.78f * fade);
+            hud_text(bx + 5.0f * sc, by + (bh - 7.0f * b_sc) * 0.5f, b_sc, ev_buf, er, eg, eb, 0.98f * fade);
+        }
+    }
+}
+
 void sb_flight_hud_render(void *context, void *swapchain, UINT width, UINT height) {
     if (!context || !swapchain || width < 320 || height < 240) return;
 
     DWORD now = GetTickCount();
     DWORD last_f = g_telem.last_tick;
     DWORD last_r = g_radar.last_tick;
+    DWORD last_a = g_aps.last_tick;
     int has_flight = (last_f && (now - last_f) <= 1200u);
     int has_radar  = (last_r && (now - last_r) <= 1200u);
-    if (!has_flight && !has_radar) {
+    int has_aps    = (last_a && (now - last_a) <= 1500u && g_aps.max_charges > 0u);
+    if (!has_flight && !has_radar && !has_aps) {
         g_sniper_hud = 0;
         return;
     }
@@ -1093,6 +1280,20 @@ void sb_flight_hud_render(void *context, void *swapchain, UINT width, UINT heigh
         }
         rsnap.last_tick = last_r;
         build_radar_geometry(&rsnap, (float)width, (float)height, !has_flight);
+    }
+    if (has_aps) {
+        ApsTelemetry asnap;
+        asnap.charges     = g_aps.charges;
+        asnap.max_charges = g_aps.max_charges;
+        asnap.flags       = g_aps.flags;
+        asnap.last_event  = g_aps.last_event;
+        asnap.cd_ms       = g_aps.cd_ms;
+        asnap.cd_total_ms = g_aps.cd_total_ms;
+        asnap.event_val   = g_aps.event_val;
+        asnap.event_seq   = g_aps.event_seq;
+        asnap.flash_tick  = g_aps.flash_tick;
+        asnap.last_tick   = last_a;
+        build_aps_geometry(&asnap, (float)width, (float)height, now);
     }
     if (g_vcount == 0) { com_release(device); return; }
 

@@ -7,7 +7,7 @@ import random
 import time
 import uuid
 
-from . import big_boss, diagnostics, gravity, mad_games, proving_ground_rules, uprising
+from . import big_boss, diagnostics, gravity, mad_games, proving_ground_rules, uprising, voidbreaker
 from .ballistics import (Projectile, ReconContact, SweepCache, TrackContact, advance, body_states,
                          interpolate, missile_guidance_target)
 from .arena_commands import decode_graviton_aim, decode_uprising_target
@@ -347,6 +347,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.reports = {}
         self.projectiles = {}
         self.resolved_shots = set()
+        self._tandem_shots = {}
         self.destructions = {}
         self.rng = random.Random(self.result_id)
         self.dispersion_rng = random.Random(self.result_id + ':dispersion')
@@ -1782,6 +1783,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.duplet_pending = False
             vehicle.salvo_burst_pending = False
             vehicle.salvo_direction = None
+            vehicle.tandem_burst_pending = False
+            vehicle.tandem_direction = None
+            vehicle.tandem_reload_override = 0.0
             vehicle.reload_at = 0.
             vehicle.reload_kind = 'reload'
 
@@ -3028,6 +3032,26 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             hud_flags=hud_flags, coll_pct=coll_pct, cd_tenths=cd_tenths,
         )
 
+    def _emit_aps_hud(self, vehicle, now: float, *, force: bool = False):
+        """Emit ~4 Hz (or immediate on intercept) universal APS HUD telemetry (TFS1APSH)."""
+        if not force and now < getattr(vehicle, '_aps_hud_next', 0.0):
+            return
+        vehicle._aps_hud_next = now + 0.25
+        cd_rem = max(0.0, vehicle.aps_cooldown_until - now)
+        ready = 1 if (vehicle.aps_charges > 0 and cd_rem <= 0.0) else 0
+        bitflip = 2 if voidbreaker.is_0x207(vehicle) else 0
+        self.emit(
+            'aps_hud', vehicle.entity_id,
+            charges=max(0, vehicle.aps_charges),
+            max_charges=voidbreaker.APS_MAX_CHARGES,
+            flags=ready | bitflip,
+            last_event=vehicle.aps_last_event,
+            cd_ms=int(round(cd_rem * 1000.0)),
+            cd_total_ms=int(round(voidbreaker.APS_COOLDOWN * 1000.0)),
+            event_val=vehicle.aps_last_value,
+            event_seq=vehicle.aps_event_seq,
+        )
+
     def _emit_radar_hud(self, vehicle, radar_range: float, now: float):
         """Emit ~10 Hz search/track radar telemetry (TFS1RADR) for SPAAG/SAM vehicles (Pantsir-S1)."""
         if now < getattr(vehicle, '_radar_next', 0.0):
@@ -3495,8 +3519,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         elif is_rocket:
             pod_origin = self._flight_pod_origin(vehicle, -2.01, 1.85, 1.05)
         salvo_pair = bool(salvo and vehicle.clip >= 2 and vehicle.ammo >= 2)
+        tandem_state = (voidbreaker.active_tandem_state(vehicle, now)
+                        if not salvo and not is_flight and vehicle.clip >= 2 and vehicle.ammo >= 2 else None)
+        tandem_fired = tandem_state is not None
+        tandem_base_shell = shell
+        if tandem_fired:
+            voidbreaker.stop_salvo_prep(self, vehicle)
+            tandem_state.stop(now)
+            self._consumables(vehicle, now)
+            shell = dataclasses.replace(shell, damage=shell.damage * voidbreaker.TANDEM_FIRST_DAMAGE_SCALE)
         origin,velocity,fired_shell = self._launch(
-            vehicle, shell, now, keep_aim=salvo_pair or is_rocket,
+            vehicle, shell, now, keep_aim=salvo_pair or tandem_fired or is_rocket,
             origin_override=pod_origin,
             dispersion_scale=2.6 if is_rocket else 1.0,
         )
@@ -3505,6 +3538,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         weapon = vehicle.definition.weapon if vehicle.definition else None
         following = (min(weapon.burst_count-1,vehicle.clip,vehicle.ammo)
                      if vehicle.burst_gun else 0)
+        if tandem_fired and vehicle.clip >= 1 and vehicle.ammo >= 1:
+            following = max(following, 1)
+            group_id = self.next_shot
+            self._tandem_shots[group_id] = (group_id, 1)
+            vehicle.tandem_burst_pending = True
+            vehicle.tandem_group = group_id
+            vehicle.tandem_first_penned = False
+            speed = math.hypot(*velocity)
+            vehicle.tandem_direction = tuple(v / speed for v in velocity) if speed > 1e-6 else None
         if salvo and vehicle.clip >= 1 and vehicle.ammo >= 1:
             following = max(following, 1)
             vehicle.salvo_lock_pending = True
@@ -3517,9 +3559,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if following or vehicle.duplet_pending:
             # Group the weapon's stock burst for native prediction. Duplet
             # adds one projectile with its own timing and firing effect.
-            delay = (self._SALVO_DELAY if salvo
-                     else (self._burst_duration(vehicle) if following else self.hell_effects.duplet_delay))
-            vehicle.burst_shell,vehicle.burst_effect = shell,shot_effect
+            delay = (voidbreaker.TANDEM_DELAY if tandem_fired
+                     else (self._SALVO_DELAY if salvo
+                           else (self._burst_duration(vehicle) if following else self.hell_effects.duplet_delay)))
+            vehicle.burst_shell,vehicle.burst_effect = (tandem_base_shell if tandem_fired else shell),shot_effect
             vehicle.burst_remaining = following + vehicle.duplet_pending
             vehicle.pump_at = vehicle.pump_total = 0.
             vehicle.pump_waiting = False
@@ -3528,7 +3571,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.reload_total = delay
             # Server-initiated salvo has no local LMB prediction; use DUPLET_SHOOTING
             # so the client plays full recoil, muzzle flash, and firing audio on shot 1.
-            first_count = uprising.DUPLET_SHOOTING if salvo or barrel is not None else (following + 1)
+            first_count = (1 if tandem_fired
+                           else (uprising.DUPLET_SHOOTING if salvo or barrel is not None else (following + 1)))
             self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect,
                             first_count)
             self.emit('ammo',vehicle.entity_id)
@@ -3562,7 +3606,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         # Berserk affects both cycles; NewAutoloader only the intershot.
         vehicle.reload_kind = 'interval' if vehicle.clip else 'reload'
         delay = self._magazine_duration(vehicle, vehicle.reload_kind)
-        if missile_shot and vehicle.autocannon is not None:
+        if vehicle.tandem_reload_override > 0.0:
+            delay = vehicle.tandem_reload_override
+            vehicle.tandem_reload_override = 0.0
+        elif missile_shot and vehicle.autocannon is not None:
             delay = max(delay, 1.6)
         elif rocket_shot and vehicle.autocannon is not None:
             delay = 0.10
@@ -3901,14 +3948,24 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         extra = vehicle.duplet_pending and vehicle.burst_remaining == 1
         salvo_second = vehicle.salvo_burst_pending and vehicle.burst_remaining == 1
-        shooting_count = uprising.DUPLET_SHOOTING if (extra or salvo_second) else 0
+        tandem_second = vehicle.tandem_burst_pending and vehicle.burst_remaining == 1
+        if tandem_second:
+            shell = dataclasses.replace(shell, damage=shell.damage * voidbreaker.TANDEM_SECOND_DAMAGE_SCALE)
+            if vehicle.tandem_first_penned:
+                shell = voidbreaker.boosted_penetration_shell(shell)
+        shooting_count = uprising.DUPLET_SHOOTING if (extra or salvo_second or tandem_second) else 0
         origin,velocity,shell = self._launch(
             vehicle,shell,now,bonus=extra,
-            anchor_direction=vehicle.salvo_direction if salvo_second else None,
-            dispersion_scale=0.35 if salvo_second else 1.0,
+            anchor_direction=(vehicle.tandem_direction if tandem_second
+                              else (vehicle.salvo_direction if salvo_second else None)),
+            dispersion_scale=0.35 if (salvo_second or tandem_second) else 1.0,
         )
         if salvo_second:
             vehicle.salvo_direction = None
+        if tandem_second:
+            self._tandem_shots[self.next_shot] = (vehicle.tandem_group, 2)
+            vehicle.tandem_direction = None
+            voidbreaker.play_tandem_second_audio(self, vehicle, now)
         vehicle.burst_remaining -= 1
         if vehicle.burst_remaining:
             delay = (self.hell_effects.duplet_delay if vehicle.duplet_pending and vehicle.burst_remaining == 1
@@ -3923,6 +3980,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         vehicle.burst_shell,vehicle.burst_effect = None,0
         vehicle.duplet_pending = False
         vehicle.salvo_burst_pending = False
+        vehicle.tandem_burst_pending = False
         if vehicle.pump_times:
             self._fire_pump(vehicle, weapon, now, shell, origin, velocity, shot_effect,
                             shooting_count=shooting_count, finished_group=True)
@@ -4184,6 +4242,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._repair_tracks(vehicle, at)
             self._heal_crew(vehicle, at)
             self._stop_fire(vehicle, at, 'recoverkit', fire_advanced=True)
+        elif state.spec.tag == voidbreaker.TANDEM_TAG and voidbreaker.is_voidbreaker(vehicle):
+            state.set_cooldown_limit(at, voidbreaker.TANDEM_COOLDOWN)
+            voidbreaker.stop_salvo_prep(self, vehicle)
+            vehicle.tandem_prep_cue = voidbreaker.play_salvo_prep(self, vehicle, at)
         self._consumables(vehicle, max(vehicle.consumable_clock, self.simulation_time, at))
         self.emit('consumable_used', vehicle.entity_id, ident=state.spec.ident, uses=state.uses,
                   active_until=state.active_until, ready_at=state.ready_at, at=at,
@@ -4902,6 +4964,51 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if enemy and target.sandbox_god_mode:
             result = dataclasses.replace(result, outcome='not_penetrated', damage=0)
             detonate_ammo_rack = False
+        # Voidbreaker Tandem Salvo: if 1st shell penetrates, grant +20% pen to 2nd shell.
+        tandem_info = self._tandem_shots.pop(event.shot, None)
+        if (tandem_info is not None and tandem_info[1] == 1 and direct and enemy
+                and result.outcome == 'penetrated'):
+            group_id = tandem_info[0]
+            if shooter.tandem_group == group_id:
+                shooter.tandem_first_penned = True
+            for shot_id, info in tuple(self._tandem_shots.items()):
+                if info == (group_id, 2) and (proj := self.projectiles.get(shot_id)) is not None:
+                    proj.shell = voidbreaker.boosted_penetration_shell(proj.shell)
+        # Voidbreaker built-in frontal APS (VB-01 50% cut / 0x207 Bit-Flip APS)
+        vb_aps = None
+        if enemy and not scenario_target and target.alive and shell is not None:
+            vb_aps = voidbreaker.try_aps(self, target, shooter, shell, event, result, direct=direct)
+            if vb_aps is not None:
+                result = vb_aps.result
+                if vb_aps.bitflip:
+                    detonate_ammo_rack = False
+                voidbreaker.play_aps_audio(self, target, event.at, bitflip=vb_aps.bitflip)
+                self.emit('explosion', target.entity_id, shot=event.shot, effect_index=shell.effect_index,
+                          shell_id=shell.compact_id, material=3, point=event.point,
+                          direction=event.direction, at=event.at)
+                if vb_aps.mode == 'deflect' and vb_aps.deflect_direction is not None:
+                    self.next_shot += 1
+                    dv = tuple(c * max(350.0, shell.speed * 0.6) for c in vb_aps.deflect_direction)
+                    self.emit('shot', target.entity_id, shot=self.next_shot, origin=event.point,
+                              velocity=dv, gravity=shell.gravity, at=event.at,
+                              shell_id=shell.compact_id, effect_index=shell.effect_index,
+                              ammo_after=target.ammo, shooting_count=0)
+                elif vb_aps.mode == 'heal' and vb_aps.heal_amount and target.health < target.max_health:
+                    target.health = min(target.max_health, target.health + vb_aps.heal_amount)
+                    self.emit('health', target.entity_id, health=target.health,
+                              source=target.entity_id, at=fire_at)
+                elif vb_aps.mode == 'reflect' and vb_aps.reflect_amount and shooter.alive:
+                    self._damage_health(shooter, vb_aps.reflect_amount, target.entity_id,
+                                        fire_at, shell_hit=False, reflected=True)
+                ev_code = {'base': 1, 'deflect': 2, 'heal': 3, 'reflect': 4}.get(vb_aps.mode, 1)
+                ev_val = (vb_aps.heal_amount if vb_aps.mode == 'heal'
+                          else vb_aps.reflect_amount if vb_aps.mode == 'reflect'
+                          else 50 if vb_aps.mode == 'base' else 0)
+                target.aps_event_seq = (target.aps_event_seq + 1) & 0xFFFF or 1
+                target.aps_last_event = ev_code
+                target.aps_last_value = int(ev_val)
+                if target.account_id is not None and self._player_attached(target):
+                    self._emit_aps_hud(target, event.at, force=True)
         if (not scenario_target and self.hell_effects is not None and direct and enemy and target.alive and shooter.alive
                 and shell is not None and result.outcome == 'penetrated' and result.damage > 0):
             limit = sandbox.reload_limit(shooter)
@@ -6410,6 +6517,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         vehicle.last_input = now
             driving = []
             for vehicle in self.vehicles.values():
+                if (vehicle.account_id is not None and vehicle.alive
+                        and self._player_attached(vehicle) and voidbreaker.is_voidbreaker(vehicle)):
+                    self._emit_aps_hud(vehicle, now)
                 if has_aircraft and getattr(vehicle.definition, 'flight_kind', '') == 'helicopter':
                     self._emit_rotor_state(vehicle, now)
                 if (vehicle.entity_id in flying or vehicle.entity_id == loop_entity

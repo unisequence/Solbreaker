@@ -394,6 +394,10 @@ def linux_artifacts(root):
 
 
 def build_native(root, payload, after, *, progress=None):
+    # Prebuilt Linux bundles ship verified .so files in SHA256SUMS; rebuilding
+    # over them in-place would invalidate _verified_payload() on apply.
+    if linux_artifacts(payload).intersection(after):
+        return
     artifacts = linux_artifacts(root)
     if not artifacts:
         return

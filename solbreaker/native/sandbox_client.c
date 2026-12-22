@@ -1704,6 +1704,7 @@ int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
 extern void sb_flight_hud_update(const uint32_t *words);
 extern void sb_rotor_state(uint32_t entity, uint32_t flags);
 extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
+extern void sb_aps_hud_update(const uint32_t *words);
 #endif
     if (first && end == first+4 && first[0] == 0x31534654u && first[1] == 0x52544f52u
             && second == second_end) {
@@ -1721,6 +1722,12 @@ extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
     if (first && end >= first+8 && end <= first+20 && first[0] == 0x31534654u && first[1] == 0x52444152u) {
 #ifdef SOLBREAKER_DLL
         sb_radar_hud_update(first + 2, (uint32_t)(end - (first + 2)));
+#endif
+        return 1;
+    }
+    if (first && end == first+6 && first[0] == 0x31534654u && first[1] == 0x48535041u) {
+#ifdef SOLBREAKER_DLL
+        sb_aps_hud_update(first + 2);
 #endif
         return 1;
     }

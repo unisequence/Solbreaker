@@ -756,6 +756,15 @@ ENGLISH = {
     'Проверить скачанную сборку': 'Verify downloaded build',
     'Не удалось удалить пак': 'Failed to remove pack',
     'Сервер остановлен для подхвата изменений модов.': 'Server stopped to apply mod changes.',
+    'Доступны 3 классические карты Blitz 7.8 (~92 МиБ): Затерянный храм, Испытание, Мираж': '3 classic Blitz 7.8 maps are available (~92 MiB): Lost Temple, Ordeal, Mirage',
+    'Карты Blitz 7.8…': 'Blitz 7.8 maps…',
+    'Классические карты Blitz 7.8': 'Classic Blitz 7.8 maps',
+    'Докачиваем три карты Blitz 7.8 (~92 МиБ)…': 'Downloading three Blitz 7.8 maps (~92 MiB)…',
+    'Устанавливаем классические карты 7.8…': 'Installing classic Blitz 7.8 maps…',
+    'Классические карты Blitz 7.8 установлены.': 'Classic Blitz 7.8 maps installed.',
+    'Не удалось установить классические карты.': 'Could not install classic maps.',
+    'Установить': 'Install',
+    'Скрыть': 'Dismiss',
 }
 
 COPY_PROGRESS = re.compile(r'Копируем ресурсы игры — (\d+) из (\d+) МиБ')

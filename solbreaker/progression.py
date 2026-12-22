@@ -366,18 +366,36 @@ class ProgressionService:
                     # Another garage request finished the migration while login yielded.
                     snapshot = self.garage.snapshot(account_id)
                     break
-                updated = self._reconcile_vehicle_ammunition(account_id, vehicle)
-                if updated is not None:
-                    snapshot = updated
-                    vehicle = self._owned_vehicle(snapshot, vehicle['id'])
-                updated = self._reconcile_vehicle_equipment(account_id, vehicle)
-                if updated is not None:
-                    snapshot = updated
+                try:
+                    updated = self._reconcile_vehicle_ammunition(account_id, vehicle)
+                    if updated is not None:
+                        snapshot = updated
+                        vehicle = self._owned_vehicle(snapshot, vehicle['id'])
+                    updated = self._reconcile_vehicle_equipment(account_id, vehicle)
+                    if updated is not None:
+                        snapshot = updated
+                except (KeyError, ValueError):
+                    # Vehicle from an uninstalled .sbpack or optional vehicle set:
+                    # keep its DB row intact and skip reconciliation until reinstalled.
+                    continue
                 # Every garage write has committed before we let the loop run.
                 yield None
             self._reconciled_accounts.add(account_id)
         selected = self._owned_vehicle(snapshot, snapshot['selected_id'])
-        yield self._normalize_ammunition(account_id, selected)
+        try:
+            yield self._normalize_ammunition(account_id, selected)
+        except (KeyError, ValueError):
+            for candidate in snapshot['vehicles']:
+                if candidate['id'] == selected['id']:
+                    continue
+                try:
+                    snapshot = self._normalize_ammunition(account_id, candidate)
+                    snapshot = self.garage.select_vehicle(account_id, candidate['id'])
+                    yield snapshot
+                    return
+                except (KeyError, ValueError):
+                    continue
+            yield snapshot
 
     def prepare(self, account_id):
         for snapshot in self._prepare_steps(account_id):

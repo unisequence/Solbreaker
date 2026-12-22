@@ -54,7 +54,7 @@ def motion_records(body):
                     offset += 8
         elif kind == 0x13 and offset + 2 < len(body):
             method = body[offset + 1]
-            if method == 0xa7:
+            if method in (0xa7, 0xa8):
                 offset += 6
             elif method == 83:
                 offset += 30

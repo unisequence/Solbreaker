@@ -8,9 +8,9 @@ from .loadouts import load_catalog
 READY, ACTIVE, COOLDOWN = 1, 2, 3
 BOOST, REPAIR, EXTINGUISH, HEAL, RESTORE = 'boost', 'repair', 'extinguish', 'heal', 'restore'
 BATTLE_CONSUMABLES = frozenset(('afterburning', 'freeAfterburning', 'berserk', 'largeRepairkit',
-                                'newAutoloader', 'tungstenTip', 'improvedAfterburning', 'shieldKit',
-                                'fireControlSystem', 'autoExtinguisher', 'largeMedkit', 'largeRecoverkit',
-                                'armorMover'))
+                                'newAutoloader', 'tungstenTip', 'tandemSalvo', 'improvedAfterburning',
+                                'shieldKit', 'fireControlSystem', 'autoExtinguisher', 'largeMedkit',
+                                'largeRecoverkit', 'armorMover'))
 
 # tag -> (script, {parameter path: required text}, factor path, factor attribute scale)
 _RULES = {
@@ -45,6 +45,7 @@ _AUTO_EXTINGUISHERS = {
 # Tungsten Rounds: native raw45/CD11771. Only the HP damage roll bounds and
 # the shot effect of shells fired while ACTIVE change (local sandbox rule).
 _SHOT_BOOSTS = {'tungstenTip': 'TungstenTip'}
+_TANDEM_SALVOS = {'tandemSalvo': ('TungstenTip', 32)}
 _SHOT_PARAMETERS = ('cooldown', 'duration', 'maxDamageFactor', 'minDamageFactor', 'shotEffect')
 # Improved Afterburning: native raw27/CD7163, the same script and six direct
 # leaves as freeAfterburning but with a real turn factor and km/h speed biases.
@@ -219,11 +220,13 @@ def resolve_consumable(game, tag) -> ConsumableSpec:
                               action=RESTORE if tag in _RESTORES else HEAL)
     rule = _RULES.get(tag)
     extinguisher = _AUTO_EXTINGUISHERS.get(tag)
-    if (rule is None and tag not in _REPAIRS and tag not in _SHOT_BOOSTS and tag not in _DRIVE_BOOSTS
-            and tag not in _SHIELDS and tag not in _ARMOR_MOVERS and tag not in _AIMING_BOOSTS
-            and extinguisher is None):
+    if (rule is None and tag not in _REPAIRS and tag not in _SHOT_BOOSTS and tag not in _TANDEM_SALVOS
+            and tag not in _DRIVE_BOOSTS and tag not in _SHIELDS and tag not in _ARMOR_MOVERS
+            and tag not in _AIMING_BOOSTS and extinguisher is None):
         raise ValueError(f'Unsupported consumable: {tag}')
-    script = (rule[0] if rule else _REPAIRS.get(tag) or _SHOT_BOOSTS.get(tag) or _DRIVE_BOOSTS.get(tag)
+    script = (rule[0] if rule else _REPAIRS.get(tag) or _SHOT_BOOSTS.get(tag)
+              or (_TANDEM_SALVOS[tag][0] if tag in _TANDEM_SALVOS else None)
+              or _DRIVE_BOOSTS.get(tag)
               or (extinguisher[1] if extinguisher is not None else None)
               or (_SHIELDS.get(tag) or _ARMOR_MOVERS.get(tag) or _AIMING_BOOSTS[tag])[0])
     item = next((i for i in load_catalog(Path(game)).consumables if i.tag == tag), None)
@@ -278,6 +281,16 @@ def resolve_consumable(game, tag) -> ConsumableSpec:
             all_shell_damage_factor=1-values['bonusValues/damageReductionPercent']/100,
             armor_activate_state=int(values['activateStates']),
             armor_deactivate_state=int(values['deactivateStates']))
+    if tag in _TANDEM_SALVOS:
+        if item.ident != _TANDEM_SALVOS[tag][1]:
+            raise ValueError(f'Consumable {tag}: unexpected id {item.ident}')
+        duration, cooldown = _number(params, 'duration', tag), _number(params, 'cooldown', tag)
+        if duration <= 0 or cooldown < duration:
+            raise ValueError(f'Consumable {tag}: invalid parameters')
+        from .vehicle_data import _shell_effect
+        effect = _shell_effect(game, next(text for key, text in params if key == 'shotEffect'))
+        return ConsumableSpec(tag, item.ident, (item.ident << 8) | 0xfb, duration, cooldown,
+                              shot_effect=effect)
     if tag in _SHOT_BOOSTS:
         if tuple(sorted(key for key, _ in params)) != _SHOT_PARAMETERS:
             raise ValueError(f'Consumable {tag}: unsupported variant')

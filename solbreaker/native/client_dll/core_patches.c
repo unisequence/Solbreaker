@@ -318,6 +318,15 @@ void sb_core_patches_install(void) {
     static const uint8_t rtl_b[6] = {0x0f, 0x82, 0xfa, 0x00, 0x00, 0x00};
     ok += patch_checked(0x1A262C1u, rtl_b, nop6, 6);
 
+    /* Custom active consumable slot 32 (remove legacy HealingKit HP-gate) */
+    static const uint8_t slot32_b[5] = {0x83, 0xf8, 0x20, 0x74, 0x04};
+    static const uint8_t slot32_a[5] = {0x83, 0xf8, 0x20, 0x90, 0x90};
+    static const uint8_t slot32_use_b[6] = {0x0f, 0x85, 0x38, 0x02, 0x00, 0x00};
+    static const uint8_t slot32_use_a[6] = {0xe9, 0x39, 0x02, 0x00, 0x00, 0x90};
+    ok += patch_checked(0x00440205u, slot32_b, slot32_a, 5);
+    ok += patch_checked(0x00440230u, slot32_b, slot32_a, 5);
+    ok += patch_checked(0x012FD17Cu, slot32_use_b, slot32_use_a, 6);
+
     /* TLS VERIFYPEER=1 + CAINFO hooks */
     static const uint8_t tls_b[4] = {0x6a, 0x00, 0x6a, 0x40};
     static const uint8_t tls_a[4] = {0x6a, 0x01, 0x6a, 0x40};

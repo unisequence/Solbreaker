@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0-alpha.3
+
+- Added private hangar switching and on-demand download of historical Blitz hangar scenes from Steam depots, with a dedicated Hangar picker in the desktop launcher.
+- Added a dedicated launcher prompt and download action for classic Blitz `7.8` maps (#33).
+- Fixed Linux auto-updater failures on `v0.8.0-alpha.2` builds (#32).
+- Fixed mid-battle disconnect / arena quarantine crash on `11.22` (`Unsupported movement avatar message 0xa8` in `solbreaker/motion.py`) when dense 7v7/15v15 motion updates split across packets (#34).
+- Added `.sbpack` compatibility versioning (`schema: 2`, `compatibility.solbreaker` / `compatibility.blitz`) so older clients reject incompatible packs cleanly, added automatic `gun_effects.yaml.dvpl` mirroring on pack install, and fixed garage sync resilience after removing an installed vehicle pack.
+- Added Voidbreaker (`VB-01` / `0x207`) mechanics: Tandem Salvo double-shot (`+0.3 s` burst with slot `32` full-HP activation bypass in `d3d11.dll`), active protection (Base and Bit-Flip reflect APS), and a universal DX11 APS HUD (`TFS1APSH`) with RU/EN localization.
+
+### Русский
+
+- Добавили переключение ангаров и загрузку исторических сцен Блица по требованию из Steam-депо, с отдельным выбором ангара в лаунчере.
+- Добавили в лаунчере предложение и отдельную кнопку для докачки классических карт Blitz `7.8` (#33).
+- Исправили сбой автообновления на Linux в сборках `v0.8.0-alpha.2` (#32).
+- Исправили обрыв соединения во время боя на `11.22` (`Unsupported movement avatar message 0xa8` в `solbreaker/motion.py`), возникавший при разбиении плотных пакетов движения в боях 7×7 и 15×15 (#34).
+- Добавили версионирование совместимости для мод-паков `.sbpack` (`schema: 2`, поля `compatibility.solbreaker` и `compatibility.blitz`), авто-зеркалирование `gun_effects.yaml.dvpl` при установке паков и защиту синхронизации ангара после удаления мод-пака.
+- Добавили механики Voidbreaker (`VB-01` / `0x207`): Тандемный залп (дуплет с задержкой `0.3 с` и обходом запрета активации слота `32` на полном ХП в `d3d11.dll`), активную защиту КАЗ (обычный и Bit-Flip с отражением урона) и универсальный DX11-индикатор КАЗ (`TFS1APSH`) с RU/EN локализацией.
+
 ## 0.8.0-alpha.2
 
 - Added native **Gravitizing** (`arenaBonusType = 42`) combining Uprising respawns, elixir, perks and abilities with low-gravity flight, calibrated from live 11.22 replays (`3.53 m/s²` gravity, `6.2784 m/s²` shell gravity, recoil and hit impulse scaled by caliber, shell velocity and vehicle mass). Fixed the Vortex indicator on respawned players.

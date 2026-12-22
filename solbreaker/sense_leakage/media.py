@@ -83,6 +83,8 @@ class Sound:
     spatial: bool = True
     loop: bool = False
     clip_duration_ms: int = 0  # unpitched loop period, for restoring late-join phase
+    owner_only: bool = False
+    exclude_owner: bool = False
 
     def __post_init__(self):
         if not (_uint(self.bank, 1, 0xffffffff) and _uint(self.event, 1, 0xffffffff)
@@ -90,7 +92,8 @@ class Sound:
                 and _uint(self.clip_duration_ms, 0, MAX_MS)
                 and isinstance(self.mount, Mount) and _vector(self.position, -10_000, 10_000)
                 and _scalar(self.gain, 0, 4) and _scalar(self.pitch, -2400, 2400)
-                and all(type(flag) is bool for flag in (self.music, self.spatial, self.loop))):
+                and all(type(flag) is bool for flag in (self.music, self.spatial, self.loop,
+                                                        self.owner_only, self.exclude_owner))):
             raise ValueError('Invalid Sense audio marker')
 
 
@@ -290,8 +293,16 @@ class Media:
                 if cue.visual:
                     yield _visual(arena, cue, now, entity)
                 for ident, sound in cue.sounds[:cue.next_sound]:
-                    if sound.loop:
+                    if sound.loop and _sound_audible(player, cue, sound):
                         yield _audio(arena, cue, ident, sound, now, entity)
+
+
+def _sound_audible(player, cue, sound):
+    if sound.owner_only and player.vehicle_id != cue.owner:
+        return False
+    if sound.exclude_owner and player.vehicle_id == cue.owner:
+        return False
+    return True
 
 
 def _visible(arena, player, cue):
@@ -309,7 +320,10 @@ def remove_messages(arena, cue):
 
 def event_message(arena, player, event, entity, *, public_parts=None):
     if event.kind not in ('sense_media_clear', 'sense_media_sound_stop', 'sense_media_stop'):
-        if not _visible(arena, player, event.data['cue']):
+        cue = event.data['cue']
+        if not _visible(arena, player, cue):
+            return b''
+        if (sound_row := event.data.get('sound')) is not None and not _sound_audible(player, cue, sound_row[1]):
             return b''
     if public_parts is None:
         return _encode_event(arena, event, entity)

@@ -1607,6 +1607,23 @@ class Window(QMainWindow):
 
         column.addWidget(self.banner, 1)
 
+        # Optional dismissible suggestion for Blitz 7.8 classic maps (~92 MiB)
+        self._classic_maps_dismissed = False
+        self.classic_maps_banner = QFrame()
+        self.classic_maps_banner.setObjectName('panel')
+        cm_row = QHBoxLayout(self.classic_maps_banner)
+        cm_row.setContentsMargins(16, 8, 12, 8)
+        cm_row.setSpacing(10)
+        cm_row.addWidget(label(tr(
+            'Доступны 3 классические карты Blitz 7.8 (~92 МиБ): Затерянный храм, Испытание, Мираж'), 'muted'), 1)
+        cm_row.addWidget(button(tr('Установить'), self.install_classic_maps))
+        cm_dismiss = button('✕', self._dismiss_classic_maps_banner)
+        cm_dismiss.setToolTip(tr('Скрыть'))
+        cm_dismiss.setFixedWidth(30)
+        cm_row.addWidget(cm_dismiss)
+        self.classic_maps_banner.hide()
+        column.addWidget(self.classic_maps_banner)
+
         # Bottom Wide Launch Strip
         dock = QFrame()
         dock.setObjectName('launchDock')
@@ -1915,6 +1932,7 @@ class Window(QMainWindow):
         utils_row = QHBoxLayout()
         utils_row.setSpacing(8)
         utils_row.addWidget(button(tr('Открыть мастер установки'), self.start_wizard))
+        utils_row.addWidget(button(tr('Карты Blitz 7.8…'), self.install_classic_maps))
         utils_row.addWidget(button(tr('Танки WoT (опционально)…'), self.install_wot_pc_assets))
         utils_row.addWidget(button(tr('Очистить кеш WoT'), self.clear_wot_cache))
         if sys.platform == 'win32':
@@ -2391,6 +2409,29 @@ class Window(QMainWindow):
             self.error('Не удалось создать ярлык Solbreaker.')
         else:
             self.manager.notice = 'Ярлык Solbreaker создан на рабочем столе.'
+        self.poll()
+
+    def _dismiss_classic_maps_banner(self):
+        self._classic_maps_dismissed = True
+        self.classic_maps_banner.hide()
+
+    def install_classic_maps(self):
+        if self.manager.busy:
+            return
+        client = self.fields['client'].text().strip()
+        if not client or not (Path(client).expanduser() / 'manifest.json').is_file():
+            self.error('Сначала подготовь клиент Solbreaker.')
+            return
+        from .desktop_classic_maps import ClassicMapsProgress
+        dialog = ClassicMapsProgress(self, Path(client).expanduser())
+        error = dialog.run()
+        cancelled = dialog.worker.isInterruptionRequested()
+        dialog.deleteLater()
+        if error:
+            QMessageBox.warning(self, tr('Классические карты Blitz 7.8'),
+                                tr('Не удалось установить классические карты.') + '\n' + tr(error))
+        elif not cancelled:
+            self.manager.notice = 'Классические карты Blitz 7.8 установлены.'
         self.poll()
 
     def restore_t49_textures(self):
@@ -3231,6 +3272,12 @@ class Window(QMainWindow):
         wizard_open = self.wizard is not None and self.wizard.isVisible()
         self.language_picker.setEnabled(not self.manager.busy and not wizard_open and self.update_task is None)
         self.play_button.setEnabled(not self.manager.busy)
+        if hasattr(self, 'classic_maps_banner'):
+            from .desktop_classic_maps import missing_classic_maps
+            show_classic = (states[1] and not self.upgrade_available()
+                            and not self._classic_maps_dismissed
+                            and missing_classic_maps(self.fields['client'].text()))
+            self.classic_maps_banner.setVisible(show_classic)
         self.replay_view_button.setVisible(states[1])
         self.open_replay_button.setVisible(states[1])
         self.open_replay_button.setEnabled(not self.manager.busy)

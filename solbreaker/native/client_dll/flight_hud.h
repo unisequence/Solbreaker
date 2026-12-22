@@ -9,6 +9,9 @@ void sb_flight_hud_update(const uint32_t *words);
 /* Called from sandbox_client.c when TFS1RADR arrives (6 header words + up to 12 contacts). */
 void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
 
+/* Called from sandbox_client.c when TFS1APSH arrives (4 uint32 words after header). */
+void sb_aps_hud_update(const uint32_t *words);
+
 /* Called from sandbox_client.c to hide HUD while pause/settings/quick menus are open. */
 void sb_flight_hud_set_visible(int visible);
 

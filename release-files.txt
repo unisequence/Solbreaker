@@ -425,6 +425,7 @@ solbreaker/dava_hangar.py
 solbreaker/dava_proving_scene.py
 solbreaker/dava_scene.py
 solbreaker/desktop.py
+solbreaker/desktop_classic_maps.py
 solbreaker/desktop_depot.py
 solbreaker/desktop_hangars.py
 solbreaker/desktop_i18n.py
@@ -643,6 +644,7 @@ solbreaker/updates.py
 solbreaker/uprising.py
 solbreaker/vector_math.py
 solbreaker/vehicle_data.py
+solbreaker/voidbreaker.py
 solbreaker/vehicles.py
 solbreaker/windows_shortcut.py
 solbreaker/wot_pc/__init__.py
@@ -769,6 +771,7 @@ tests/test_unified_dynamics.py
 tests/test_unified_physics.py
 tests/test_updates.py
 tests/test_uprising.py
+tests/test_voidbreaker.py
 tests/test_wheeled_physics.py
 tests/test_windows_bundle.py
 tests/test_windows_python.py

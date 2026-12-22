@@ -340,3 +340,25 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Incomplete update package'):
             updates.prepare_from_archive(self.root, '0.6.0rc6', 'windows-x64', archive)
         self.assertFalse(self.stage.exists())
+
+    def test_build_native_skips_rebuild_when_prebuilt_so_in_checksums(self):
+        # Regression for #32: linux-x86_64 bundles ship prebuilt .so files
+        # listed in SHA256SUMS; running build_native over them breaks apply.
+        (self.root/'solbreaker').mkdir(parents=True, exist_ok=True)
+        (self.root/'solbreaker/_contact_queries.abi3.so').write_bytes(b'old-so')
+        archive = self.root/'Solbreaker-0.8.0-alpha.3-linux-x86_64.zip'
+        files = {
+            'launch-gui.sh': b'#!/bin/sh\n',
+            'pyproject.toml': b'[project]\nversion = "0.8.0a3"\n',
+            'solbreaker/__init__.py': b'__version__ = "0.8.0a3"\n',
+            'solbreaker/native/contact_queries.c': b'/* changed source */\n',
+            'solbreaker/_contact_queries.abi3.so': b'prebuilt-ci-so',
+        }
+        zip_package(archive, files)
+        with patch.object(updates.subprocess, 'run') as run:
+            updates.prepare_from_archive(self.root, '0.8.0a2', 'source', archive)
+        run.assert_not_called()
+        from types import SimpleNamespace
+        with patch.object(updates.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+            updates.replace_release(self.root, self.stage, portable=False)
+        self.assertEqual((self.root/'solbreaker/_contact_queries.abi3.so').read_bytes(), b'prebuilt-ci-so')

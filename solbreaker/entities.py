@@ -66,6 +66,17 @@ class Vehicle:
     salvo_lock_pending: bool = False  # Extra reload lock applied after twin-barrel salvo.
     salvo_burst_pending: bool = False  # Second shell of twin-barrel salvo uses unpredicted shot FX.
     salvo_direction: tuple[float, float, float] | None = None  # Shot-1 direction anchoring salvo shot 2.
+    tandem_burst_pending: bool = False  # Voidbreaker Tandem Salvo 2nd shot pending.
+    tandem_direction: tuple[float, float, float] | None = None  # Shot-1 direction anchoring tandem shot 2.
+    tandem_group: int = 0
+    tandem_first_penned: bool = False
+    tandem_reload_override: float = 0.0
+    tandem_prep_cue: int | None = None
+    aps_charges: int = 2
+    aps_cooldown_until: float = 0.0
+    aps_event_seq: int = 0
+    aps_last_event: int = 0
+    aps_last_value: int = 0
     autocannon: Barrel | None = None
     speed: float = 0.
     engine_mode: tuple[int, int] = (1, 0)
