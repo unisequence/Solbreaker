@@ -161,6 +161,43 @@ class TestWotPcImporter(unittest.TestCase):
         np.testing.assert_array_equal(aligned.normals[:, 2], -norms[:, 2])
         np.testing.assert_array_equal(aligned.indices, [[0, 2, 1]])
 
+    def test_articulated_lods_survive_template_roundtrip(self):
+        from solbreaker.wot_pc.sc2_patcher import _build_tank_sc2_from_template
+
+        pos, nrm, uv, idx = self._sample_tri()
+        name = 'chassis_wheel_L_11'
+        node = dict(name=name, mat_name='wing', albedo_tex='images/wing.tex',
+                    positions=pos, normals=nrm, uvs=uv, indices=idx)
+        sc2, scg = _build_sc2_scg('Plane', [node], flat_root=False, collision_mode=False)
+        with tempfile.TemporaryDirectory() as td:
+            model, data = (Path(td) / ('Plane.' + ext + '.dvpl') for ext in ('sc2', 'scg'))
+            # Start from one M103-style wheel batch. A second import must
+            # replace the two added LODs in place without accumulating copies.
+            for scale in (.5, .75):
+                model.write_bytes(dvpl.encode(sc2))
+                data.write_bytes(dvpl.encode(scg))
+                levels = {lod: dict(node, positions=pos * scale ** lod) for lod in (1, 2)}
+                sc2, scg = _build_tank_sc2_from_template(
+                    model, data, 'Plane', [dict(node, lod_meshes=levels)],
+                )
+                model.write_bytes(dvpl.encode(sc2))
+                data.write_bytes(dvpl.encode(scg))
+                root = dava_scene.scene(model)['#hierarchy'][0]
+                self.assertEqual([x['name'] for x in root['#hierarchy']], [name])
+                comps = root['#hierarchy'][0]['components']
+                ro = next(c['rc.renderObj'] for c in comps.values()
+                          if isinstance(c, dict) and 'rc.renderObj' in c)
+                geo = dava_scene.geometry(data)
+                self.assertEqual(len(geo), 3)
+                self.assertEqual(ro['ro.batchCount'], 3)
+                batches = ro['ro.batches']
+                self.assertEqual(len({b['rb.nmatname'] for b in batches.values()}), 1)
+                for lod in range(3):
+                    self.assertEqual(ro[f'rb{lod}.lodIndex'], lod)
+                    batch = batches[f'{lod:04d}']
+                    mesh = geo[batch['rb.datasource']]
+                    np.testing.assert_array_equal(mesh.vertices, pos * scale ** lod)
+
     def test_visual_and_collision_sc2_scg_roundtrip(self):
         pos, nrm, uvs, idx = self._sample_tri()
         vis_sc2, vis_scg = _build_sc2_scg(

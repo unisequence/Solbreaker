@@ -109,7 +109,7 @@ class ClassicMapsProgress(QDialog):
         self.worker = ClassicMapsWorker(self, lab)
         self.worker.progress.connect(self.progress)
         self.worker.qr_ready.connect(self.show_qr)
-        self.worker.log_line.connect(self.log_panel.append_line)
+        self.worker.log_line.connect(self.log_panel.append)
         self.worker.finished.connect(self.accept)
 
     def progress(self, text, done, total):

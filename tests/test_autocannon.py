@@ -106,18 +106,24 @@ class AutocannonTests(unittest.TestCase):
         self.assertEqual(self.vehicle.autocannon.heat, 0.)
 
     def test_production_autocannons_hold_a_long_burst_and_unlock_at_quarter_heat(self):
-        from solbreaker.autocannon import HEAT_PER_ROUND, ROUND_INTERVAL, UNLOCK_HEAT, Barrel
+        from solbreaker.autocannon import (AVENGER_GUN, AVENGER_INTERVAL, HEAT_PER_ROUND,
+                                            ROUND_INTERVAL, UNLOCK_HEAT, Barrel)
 
         for gun, heat in HEAT_PER_ROUND.items():
             with self.subTest(gun=gun):
                 barrel = Barrel(heat)
-                for shot in range(1, 25):
-                    barrel.fired(shot * ROUND_INTERVAL)
+                avenger = gun == AVENGER_GUN
+                for shot in range(1, 68 if avenger else 25):
+                    barrel.fired(shot * (AVENGER_INTERVAL if avenger else ROUND_INTERVAL))
                     if barrel.locked:
                         break
                 self.assertTrue(barrel.locked)
-                self.assertGreaterEqual(shot, 19)
-                self.assertLessEqual(shot, 23)
+                if avenger:
+                    self.assertEqual(shot, 67)
+                    self.assertEqual(AVENGER_INTERVAL, .045)
+                else:
+                    self.assertGreaterEqual(shot, 19)
+                    self.assertLessEqual(shot, 23)
                 for _ in range(119):
                     barrel.cool(1 / 60)
                 self.assertTrue(barrel.locked)

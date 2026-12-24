@@ -59,6 +59,15 @@ def _soften_himmelsdorf_dock(verts):
     return out
 
 
+def _exterior_faces(vertices, faces, bounds):
+    """Keep only triangles wholly beyond a side of the tank playfield."""
+    x0, z0, x1, z1 = bounds
+    x, z = vertices[faces, 0], vertices[faces, 2]
+    outside = ((x.max(axis=1) < x0) | (x.min(axis=1) > x1)
+               | (z.max(axis=1) < z0) | (z.min(axis=1) > z1))
+    return faces[outside]
+
+
 def batches(comps, *, classic=False):
     obj = comps.get('RenderComponent', {}).get('rc.renderObj', {})
     values = obj.get('ro.batches', {})
@@ -281,7 +290,14 @@ class CollisionScene:
                 water, foliage, trunk = traits.get(material_id, (False, False, False))
                 cane = permeable_water_plant(node, kind, material_id, materials)
                 solid = kind in (3, 4, 5, 6, 7, 8) and not cane and (kind != 8 or trunk)
-                if not (water or foliage or solid):
+                # Flying past the last heightmap sample exposes a second
+                # terrain mesh. Include its real surface in both scene
+                # queries and contacts, without making sky, smoke or trees
+                # solid. The tank arena and its navigation remain unchanged.
+                exterior = (not solid and key is None and (
+                    node['name'].startswith('plant_surroundings_')
+                    or node['name'] in ('kroevaya_rd.sc2', 'bld__pn_bridge_p3.sc2')))
+                if not (water or foliage or solid or exterior):
                     continue
                 mesh = meshes[batch['rb.datasource']]
                 verts = world_vertices(mesh.vertices, comps.get('TransformComponent', {}))
@@ -292,11 +308,15 @@ class CollisionScene:
                     continue
                 if foliage:
                     canopy.append((verts.min(axis=0), verts.max(axis=0)))
-                if not solid:
+                if not (solid or exterior):
                     continue
                 if self.map_spec.key == 'himmelsdorf' and node['name'] == 'env_hm_dock.sc2':
                     verts = _soften_himmelsdorf_dock(verts)
                 faces = mesh.triangles[:, (0,2,1)]
+                if exterior:
+                    faces = _exterior_faces(verts, faces, self.bounds)
+                    if not len(faces):
+                        continue
                 if key is None:
                     vertices.append(verts)
                     triangles.append(faces+offset)

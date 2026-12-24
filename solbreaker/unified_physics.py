@@ -8,6 +8,7 @@ import threading
 
 import numpy as np
 
+from . import airframe
 from .fall_damage import MIN_HULL_DAMAGE_SPEED, evaluate_fall_impact, impact_damage_speed
 from .native_physics import height_grid, library_path
 from .orientation import matrix
@@ -137,7 +138,7 @@ def load_unified_library():
         return lib
 
 
-def build_vehicle_descriptor(world, entity: int, body_id: int, pose) -> dict:
+def build_vehicle_descriptor(world, entity: int, body_id: int, pose, *, damage=0) -> dict:
     assets = world.assets_for(entity)
     layout = world._support_layout(entity)
     mass_props = world._dynamic_mass_properties(entity, 0.0)
@@ -152,8 +153,19 @@ def build_vehicle_descriptor(world, entity: int, body_id: int, pose) -> dict:
     colliders = []
     lows, highs = [], []
     proxies = getattr(assets, 'contact_proxies', None)
+    boxes = (airframe.hull_boxes(assets.tank_shapes, damage)
+             if proxies and getattr(assets.definition, 'name', '') == airframe.A10 else ())
     if proxies:
         for part in proxies:
+            if boxes and part.name == 'hull':
+                for low, high in boxes:
+                    lows.append(low)
+                    highs.append(high)
+                    colliders.append({
+                        'kind': 'box', 'center': ((low + high) * .5).tolist(),
+                        'half_extents': ((high - low) * .5).tolist(), 'track': False,
+                    })
+                continue
             is_track = part.name.startswith('chassis_track_')
             if part.name == assets.turret_node:
                 swept = swept_turret(part)
@@ -212,8 +224,9 @@ def build_vehicle_descriptor(world, entity: int, body_id: int, pose) -> dict:
     chassis_boxes = [
         (verts.min(axis=0).tolist(), verts.max(axis=0).tolist())
         for name, verts in assets.tank_shapes
-        if name != assets.turret_node
+        if name != assets.turret_node and not (boxes and name == 'hull')
     ]
+    chassis_boxes.extend((low.tolist(), high.tolist()) for low, high in boxes)
 
     return {
         'id': int(entity),
@@ -231,6 +244,7 @@ def build_vehicle_descriptor(world, entity: int, body_id: int, pose) -> dict:
         'weights': layout.weight.tolist(),
         'chassis_boxes': chassis_boxes,
         'dynamic_bounds': [list(dyn_low), list(dyn_high)],
+        'jet': getattr(assets.definition, 'flight_kind', '') == 'jet',
         'colliders': colliders,
     }
 
@@ -469,6 +483,10 @@ class UnifiedPhysics:
         self.command(operation='replace_vehicle', vehicle=desc)
         self._limits.pop(entity, None)
 
+    def reshape_jet(self, world, entity, damage):
+        desc = build_vehicle_descriptor(world, entity, world.bodies[entity], world.poses[entity], damage=damage)
+        self.command(operation='reshape_jet', vehicle=desc)
+
     def destroy_prop(self, key):
         self.command(operation='destroy', key=key)
 
@@ -504,7 +522,9 @@ class UnifiedPhysics:
     def _sync_limits(self, world):
         for entity in world.poses:
             policy = {}
-            if entity in world.open_map_borders:
+            if entity in world.airspace_entities:
+                policy['bounds'] = list(world.airspace_bounds())
+            elif entity in world.open_map_borders:
                 policy['bounds'] = list(world.sandbox_terrain_bounds())
             circle = world.movement_circle
             if circle and circle[0] == entity:
@@ -704,6 +724,7 @@ class UnifiedPhysics:
                     'speed': speed,
                     'damage_speed': damage_speed,
                     'point': tuple(float(v) for v in w['world_point']),
+                    'local_point': clipped_local,
                     'normal': tuple(float(v) for v in w['world_normal']),
                 }
 

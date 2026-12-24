@@ -110,6 +110,7 @@ pub(crate) struct TankSpec {
     pub(crate) hull_clearance: f64,
     pub(crate) chassis_boxes: Vec<([f64; 3], [f64; 3])>,
     pub(crate) dynamic_bounds: ([f64; 3], [f64; 3]),
+    pub(crate) jet: bool,
     pub(crate) compound_shape: SharedShape,
 }
 
@@ -188,6 +189,7 @@ pub struct UnifiedWorld {
     pub(crate) collision_zone: Option<[f64; 3]>,
 
     pub(crate) heightfield: Heightfield,
+    pub(crate) road_mask: terrain::RoadMask,
     pub(crate) map_aabb: Option<([f64; 3], [f64; 3])>,
 
     pub(crate) rigid_body_set: RigidBodySet,
@@ -527,6 +529,7 @@ impl TankSpec {
             hull_clearance,
             chassis_boxes,
             dynamic_bounds,
+            jet: entry["jet"].as_bool().unwrap_or(false),
             compound_shape: SharedShape::compound(subshapes),
         })
     }

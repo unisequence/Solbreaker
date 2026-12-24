@@ -4,6 +4,8 @@ import math
 
 
 ROUND_INTERVAL = .1
+AVENGER_GUN = '_30mm_GAU_8A'
+AVENGER_INTERVAL = .045
 TRIGGER_LEASE = .85
 COOLING_PER_SECOND = .50
 LOCKED_COOLING_PER_SECOND = .375
@@ -19,6 +21,7 @@ HEAT_PER_ROUND = {
     '_20mm_Oerlikon_KAD': .046,
     '_30mm_2A42': .045,
     '_30mm_2A38M': .045,
+    AVENGER_GUN: .015,
 }
 
 

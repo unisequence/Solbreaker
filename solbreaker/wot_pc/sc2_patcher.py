@@ -569,6 +569,8 @@ def _build_tank_sc2_from_template(
 
     Preserves the exact native SC2 v47 header, #dataNodes, ShadowVolume batches,
     original PolygonGroup IDs, and original vertexFormats (0x3 / 0x18b / 0x1fb / 0x1ff).
+    Optional node['lod_meshes'] maps LOD indices to geometry dictionaries.
+    A missing visual level inherits the donor mesh's vertex format and material.
     """
     import copy
     import zlib
@@ -618,6 +620,9 @@ def _build_tank_sc2_from_template(
     next_mat_id = max(max_mat_id, max(pg_order, default=0)) + 10
     tex_to_parent: dict[tuple[int, str, str, bool], int] = {}
     extra_data_nodes = []
+    # Several LODs may reference one material instance. Its parent changes
+    # on the first write, so later batches need the original template ID.
+    template_parents: dict[int, int] = {}
 
     def _get_parent_for_tex(orig_parent_id: int, tex: str, part_key: str, *, scroll_track: bool = True) -> int:
         nonlocal next_mat_id
@@ -746,13 +751,6 @@ def _build_tank_sc2_from_template(
         if cname not in by_name:
             continue
         spec = by_name[cname]
-        pos = np.asarray(spec['positions'], dtype='<f4')
-        nrm = np.asarray(spec['normals'], dtype='<f4')
-        uvs = np.asarray(spec['uvs'], dtype='<f4')
-        tris = _orient_tris(pos, nrm, np.asarray(spec['indices'], dtype='<u2'))
-        if len(pos) > 65535:
-            raise ValueError(f"Node {cname} exceeds u16 vertex limit ({len(pos)})")
-        bbox_bytes = struct.pack('<6f', *pos.min(axis=0), *pos.max(axis=0))
         tex = spec.get('albedo_tex') or 'images/F108_Panhard_EBR_105_hull.tex'
         part_key = spec.get('part_key') or 'hull'
 
@@ -764,12 +762,28 @@ def _build_tank_sc2_from_template(
             ro['ro.flags'] = _u(0)
         orig_batches = list(ro['ro.batches'][1].items())
         orig_parent_ids: dict[str, int] = {}
+        lod_meshes = spec.get('lod_meshes', {})
+        missing_lods = set(lod_meshes)
+        prepared = {}
         for bk, bv in orig_batches:
             b = bv[1]
+            level = struct.unpack('<i', ro.get(f'rb{int(bk)}.lodIndex', _i(-1))[1])[0] if lod_meshes else None
+            mesh = lod_meshes.get(level, spec)
+            key = level if level in lod_meshes else None
+            if key not in prepared:
+                pos = np.asarray(mesh['positions'], dtype='<f4')
+                nrm = np.asarray(mesh['normals'], dtype='<f4')
+                uvs = np.asarray(mesh['uvs'], dtype='<f4')
+                if len(pos) > 65535:
+                    raise ValueError(f"Node {cname} exceeds u16 vertex limit ({len(pos)})")
+                tris = _orient_tris(pos, nrm, np.asarray(mesh['indices'], dtype='<u2'))
+                bbox_bytes = struct.pack('<6f', *pos.min(axis=0), *pos.max(axis=0))
+                prepared[key] = pos, nrm, uvs, tris, bbox_bytes
+            pos, nrm, uvs, tris, bbox_bytes = prepared[key]
             pg_id = struct.unpack('<Q', b['rb.datasource'][1])[0]
             vf = pg_vformats[pg_id]
             vbytes, uv_cnt = _pack_dava_vertices(
-                pos, nrm, uvs, vf, spec.get('tangents'), spec.get('binormals'),
+                pos, nrm, uvs, vf, mesh.get('tangents'), mesh.get('binormals'),
             )
             pg_chunks[pg_id] = _archive1({
                 '##name': (4, 'PolygonGroup'),
@@ -789,15 +803,25 @@ def _build_tank_sc2_from_template(
             b['rb.aabbox'] = (19, bbox_bytes)
             # Re-point non-shadow material instance to our EBR texture parent
             if vf != 0x3:
+                missing_lods.discard(level)
                 inst_id = struct.unpack('<Q', b['rb.nmatname'][1])[0]
                 inst = data_nodes_by_id.get(inst_id)
                 if inst and 'parentMaterialKey' in inst:
-                    orig_pid = struct.unpack('<Q', inst['parentMaterialKey'][1])[0]
+                    if inst_id not in template_parents:
+                        template_parents[inst_id] = struct.unpack('<Q', inst['parentMaterialKey'][1])[0]
+                    orig_pid = template_parents[inst_id]
                     orig_parent_ids[bk] = orig_pid
                     new_pid = _get_parent_for_tex(orig_pid, tex, part_key)
                     inst['parentMaterialKey'] = _q(new_pid)
-        for eb in spec.get('extra_batches', ()):
+        # Some donors (M103 rollers) supply only the closest render batch.
+        # Append exactly one visible batch per absent level on this same node.
+        extra_batches = list(spec.get('extra_batches', ()))
+        for level in sorted(missing_lods):
+            extra_batches.append(dict(lod_meshes[level], force_lod_index=level, reuse_material=True))
+        for eb in extra_batches:
             eb_pos = np.asarray(eb['positions'], dtype='<f4')
+            if len(eb_pos) > 65535:
+                raise ValueError(f"Node {cname} exceeds u16 vertex limit ({len(eb_pos)})")
             eb_nrm = np.asarray(eb['normals'], dtype='<f4')
             eb_uvs = np.asarray(eb['uvs'], dtype='<f4')
             eb_tris = _orient_tris(eb_pos, eb_nrm, np.asarray(eb['indices'], dtype='<u2'))
@@ -841,7 +865,7 @@ def _build_tank_sc2_from_template(
                 new_b['rb.aabbox'] = (19, eb_bbox)
                 inst_id = struct.unpack('<Q', b['rb.nmatname'][1])[0]
                 inst = data_nodes_by_id.get(inst_id)
-                if inst and bk in orig_parent_ids:
+                if inst and bk in orig_parent_ids and not eb.get('reuse_material'):
                     orig_pid = orig_parent_ids[bk]
                     new_inst_id = next_mat_id
                     next_mat_id += 1

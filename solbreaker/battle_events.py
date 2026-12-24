@@ -415,7 +415,8 @@ def _handle_lifecycle(w, ctx, event, actor, own, client_actor, d):
 
 
 _WEAPON_DAMAGE_KINDS = frozenset((
-    'shot', 'missile_move', 'ammo', 'shell_selected', 'reload', 'pump_reload', 'flight_hud', 'radar_hud', 'aps_hud', 'rotor_state',
+    'shot', 'missile_move', 'ammo', 'shell_selected', 'reload', 'pump_reload', 'flight_hud', 'radar_hud', 'aps_hud',
+    'rotor_state', 'jet_state',
     'module_state', 'module_repair', 'state_modifiers', 'armor_states',
     'ram_detonated', 'ammo_bay_exploded', 'ram_shockwave', 'ram_turret_created', 'ram_turret_restored',
     'ram_turret_removed', 'explosion', 'impact', 'hit_marks', 'shot_end', 'splash',
@@ -431,6 +432,12 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
     kind = event.kind
     if kind == 'shot':
         count = d.get('shooting_count', 1)
+        if d.get('a10_launch') or (own and d.get('a10_gun')):
+            # bit 0 = local, bit 1 = pod pair, bit 2 = Avenger. A pilot's
+            # gun clears launch attenuation. Remote guns use the 3P effect.
+            flags = 5 if d.get('a10_gun') else int(own) | (int(d['a10_launch'] == 2) << 1)
+            body = struct.pack('<II3f', d['shot'], flags, *d['origin'])
+            result += b'\x13' + variable8(96, b'\x07TFS1A10S' + body + b'\0')
         if count == uprising.DUPLET_SHOOTING:
             result += w.shooting_message(client_actor, unpredicted=own)
         elif count:
@@ -600,6 +607,17 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
                 and not mad_games.concealed(actor, player.team)):
             flags = int(own) | (int(d['stopped']) << 1)
             result += b'\x13' + variable8(96, b'\x04TFS1ROTR' + struct.pack('<II', client_actor, flags) + b'\0')
+    elif kind == 'jet_state':
+        visible = d['visible_teams']
+        if (actor is not None and (visible is None or player.team in visible)
+                and not mad_games.concealed(actor, player.team)):
+            # JET1 byte 9 uses its top two bits only for repaired empty racks.
+            # Ordinary counts and the damage byte retain their wire positions.
+            racks = d['missiles'] | ((d.get('empty_wings', 0) & 3) << 6)
+            body = struct.pack('<IbbbBBBBB', client_actor, *d['axes'], d['throttle'],
+                               d['flags'], racks, int(d.get('damage', 0)) & 0x0F,
+                               d.get('travel', 0))
+            result += b'\x13' + variable8(96, b'\x05TFS1JET1' + body + b'\0')
     elif kind == 'flight_hud':
         if own:
             packed_ammo = (int(d['cannon_ammo']) & 0xFFFF) | ((int(d['missile_ammo']) & 0xFFFF) << 16)
@@ -607,14 +625,20 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
                 (int(d['hud_flags']) & 0xFF)
                 | ((int(d['coll_pct']) & 0xFF) << 8)
                 | ((int(d['cd_tenths']) & 0xFF) << 16)
+                | ((int(d.get('aircraft_flags', 0)) & 0xFF) << 24)
             )
             payload = struct.pack(
                 '<6fIII',
                 float(d['speed_kmh']), float(d['alt_agl']), float(d['vspeed_ms']),
                 float(d['yaw_deg']), float(d['pitch_deg']), float(d['roll_deg']),
-                packed_ammo, packed_state, int(d.get('rocket_ammo', 0)) & 0xFFFF,
+                packed_ammo, packed_state, (int(d.get('rocket_ammo', 0)) & 0xFFFF)
+                | ((int(d.get('seeker_range', 0)) & 0xFFFF) << 16),
             )
-            result += b'\x13' + variable8(96, b'\x0bTFS1FLHT' + payload + b'\0')
+            # Keep the original nine telemetry words. The optional second
+            # vector gives the pilot a tracking gate on the actual lock.
+            point = d.get('seeker_point')
+            target = b'\x03' + struct.pack('<3f', *point) if point is not None else b'\0'
+            result += b'\x13' + variable8(96, b'\x0bTFS1FLHT' + payload + target)
     elif kind == 'radar_hud':
         if own:
             contacts = d.get('contacts', ())[:12]

@@ -1159,6 +1159,38 @@ class SandboxTests(TestCase):
             sandbox.receive(endpoint, address, client, arena, report(token, sequence, sandbox.BOOST), stamp)
         endpoint.owner_service.sandbox.assert_called_once()
 
+    def test_regular_jet_camera_cannot_enable_sandbox_actions(self):
+        arena = Arena([dict(id=1, nickname='Pilot')], b'',
+                      SimpleNamespace(height=lambda x, z: 0.), now=1.)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.)
+        jet = arena.vehicle_for(1)
+        jet.definition = SimpleNamespace(name='USA_A_10A_Late', flight_kind='jet')
+        client = SimpleNamespace(reconnect_replay=False, battle_spawned=True, sandbox_input=None,
+                                 reliable_window_used=0, account_id=1)
+        endpoint = Mock()
+        address = ('127.0.0.1', 1234)
+        sandbox.receive(endpoint, address, client, arena, report(0), 1.)
+        self.assertTrue(endpoint.send.call_args.args[2].endswith(b'\x01' + bytes(4)))
+        ident = sandbox.token(arena)
+        held = sandbox.ASCEND | sandbox.RUDDER_LEFT | sandbox.AIRBRAKE | sandbox.FIRE_HELD
+        sandbox.receive(endpoint, address, client, arena,
+                        report(ident, flags=held, direction=(.6, 0., .8)), 1.1)
+        accepted = endpoint.queue_arena_input.call_args.args[3].arguments[0]
+        arena.sandbox_control(1, accepted)
+        self.assertEqual(arena._active_sandbox_control(jet, arena.simulation_time).held, held)
+        self.assertAlmostEqual(accepted.direction()[0], .6)
+        for i, blocked in enumerate((sandbox.GOD_MODE, sandbox.FAST_RELOAD, sandbox.FLIGHT,
+                                     sandbox.SALVO_HOLD, sandbox.MISSILE_VIEW), 2):
+            sandbox.receive(endpoint, address, client, arena,
+                            report(ident, sequence=i, flags=blocked), 1.+i*.1)
+        sandbox.receive(endpoint, address, client, arena,
+                        report(ident, sequence=7, op=sandbox.OP_RESTORE_HP), 1.7)
+        jet.definition = SimpleNamespace(name='unrelated', flight_kind='')
+        sandbox.receive(endpoint, address, client, arena,
+                        report(ident, sequence=8, flags=held), 1.8)
+        self.assertEqual(endpoint.queue_arena_input.call_count, 1)
+
     def test_regular_battle_accepts_only_salvo_input_for_double_barrel_vehicle(self):
         arena = Arena([dict(id=1, nickname='Pilot')], b'',
                       SimpleNamespace(height=lambda x, z: 0.), now=1.)

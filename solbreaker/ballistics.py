@@ -15,6 +15,7 @@ import struct
 import numpy as np
 from .vector_math import vector_length as _vector_length
 
+from . import airframe
 from .armor import (ArmorHit, ArmorModel, MovableArmorStateSnapshot, PenetrationState,
                     Shell, ShotResult, resolve_shell)
 from .collision import Pose
@@ -306,6 +307,9 @@ class Projectile:
     target_armor_state: MovableArmorStateSnapshot | None = None
     last_external_frame: tuple | None = None
     trace_effect: int | None = None
+    fnf_entity: int | None = None
+    fnf_generation: int | None = None
+    fnf_pos: tuple | None = None
 
     def __post_init__(self):
         if (self.target_armor_state is not None and
@@ -474,6 +478,8 @@ def armor_contacts(world, projectile, start, delta, before, after, left, right, 
         hits = model.intersections(start,relative/length,pose,middle.turret,middle.pitch,
                                    distance=length*limit,rotation=rotation,
                                    movable_state=middle.armor_state)
+        if hits and (mask := getattr(world, 'airframe_damage', {}).get(entity)):
+            hits = airframe.surviving_hits(hits, mask, pose, rotation)
         actual_length = _vector_length(delta)
         for hit in hits:
             f = hit.distance/length

@@ -1,6 +1,7 @@
 """Battle state independent of connections and client wire messages."""
 from dataclasses import dataclass, field
 
+from . import airframe
 from .sandbox import STAT_ACCURACY, STAT_AIM, STAT_HULL, stat_bonus
 from .battle_rewards import BattleReward, calculate_rewards
 from .aiming import GunAim
@@ -142,6 +143,8 @@ class Vehicle:
     consumable_aiming_time_factor: float = 1.
     consumable_dispersion_factor: float = 1.
     last_shot_at: float | None = None
+    _a10_damage: int = 0  # new airframe on every respawn (including a reused entity id)
+    _a10_empty_wings: int = 0  # repaired panels do not bring back discarded stores
     submerged_since: float | None = None
     hazard_warning: tuple[str, int] | None = None
     interval_factor: float = 1.0
@@ -175,7 +178,7 @@ class Vehicle:
 
     @property
     def clip_size(self):
-        return self.definition.weapon.clip if self.definition else 4
+        return airframe.clip_capacity(self) if self.definition else 4
 
     @property
     def pump_times(self):

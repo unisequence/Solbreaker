@@ -5,7 +5,6 @@ use serde_json::Value;
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-
 thread_local! {
     static UNIFIED_CREATE_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -132,14 +131,16 @@ pub unsafe extern "C" fn solbreaker_unified_step(
         return -1;
     }
     let world = &mut *handle.cast::<UnifiedWorld>();
-    let res = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<UnifiedStepResult>, String> {
-        let cmd_slice = if command_count == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(commands, command_count as usize)
-        };
-        world.step(dt, cmd_slice)
-    }));
+    let res = catch_unwind(AssertUnwindSafe(
+        || -> Result<Vec<UnifiedStepResult>, String> {
+            let cmd_slice = if command_count == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(commands, command_count as usize)
+            };
+            world.step(dt, cmd_slice)
+        },
+    ));
     match res {
         Ok(Ok(rows)) => {
             if rows.len() > output_capacity as usize {
@@ -192,6 +193,109 @@ mod tests {
     use serde_json::json;
     use tfs_sim_core::Pose;
 
+    fn tank_config(mass: f64, pitch: f64) -> serde_json::Value {
+        let bounds = [[-1., 0., -2.], [1., 1., 2.]];
+        json!({
+            "gravity": 3.53, "pitch_acceleration": 5.0,
+            "bounds": [-60., -60., 60., 60.],
+            "terrain": {"body": 0, "size": 9, "origin": [-64., -64.],
+                        "dimensions": [128., 128.], "vertical": [0., 64.]},
+            "entities": [{
+                "id": 1, "body": 1, "grounded": false,
+                "pose": [0., 32., 0., 0., pitch, 0.],
+                "mass": mass, "com": [0., 0., 0.], "inertia": [mass, mass, mass],
+                "slope": 0.75, "clearance": 0.35,
+                "a": [-1., -1., 1., 1.], "b": [-2., 2., -2., 2.],
+                "p": [0., 0., 0., 0.], "weights": [1., 1., 1., 1.],
+                "dynamic_bounds": bounds, "chassis_boxes": [bounds],
+                "colliders": [{"kind": "box", "center": [0., 0.5, 0.],
+                               "half_extents": [1., 0.5, 2.]}]
+            }]
+        })
+    }
+
+    #[test]
+    fn fast_tanks_stop_at_thin_walls_in_both_gravity_modes() {
+        let vertices = [5., 0., -15., 5., 60., -15., 5., 60., 15., 5., 0., 15.];
+        let triangles = [0, 2, 1, 0, 3, 2];
+        let wall = UnifiedMeshInput {
+            body_id: 2,
+            kind: 0,
+            vertex_count: 4,
+            triangle_count: 2,
+            vertices: vertices.as_ptr(),
+            triangles: triangles.as_ptr(),
+        };
+        for gravity in [9.81, 3.53] {
+            for speed in [32., 96.] {
+                let mut cfg = tank_config(42000., 0.);
+                cfg["gravity"] = json!(gravity);
+                cfg["entities"][0]["dynamic_bounds"] = json!([[-1., 0., -6.], [1., 1., 6.]]);
+                let mut w =
+                    UnifiedWorld::create(&cfg, &[0; 81], std::slice::from_ref(&wall)).unwrap();
+                let h = w.tanks[&1].rb_handle;
+                w.rigid_body_set[h].set_linvel(Vector3::new(speed, 0., 0.), true);
+                let mut nearest = 0f64;
+                for _ in 0..30 {
+                    let result = w.step(1. / 60., &[]).unwrap()[0];
+                    nearest = nearest.max(result.pose.x);
+                    assert!(result.pose.x < 5., "tunnel at g={gravity}, speed={speed}");
+                }
+                assert!(nearest > 3.5 && nearest < 4.5, "wall x={nearest}");
+                assert!(w.rigid_body_set[h].is_ccd_enabled());
+            }
+        }
+    }
+
+    #[test]
+    fn contact_witness_keeps_an_offset_panel_in_body_coordinates() {
+        let vertices = [5., 0., -15., 5., 60., -15., 5., 60., 15., 5., 0., 15.];
+        let triangles = [0, 2, 1, 0, 3, 2];
+        let wall = UnifiedMeshInput {
+            body_id: 2,
+            kind: 0,
+            vertex_count: 4,
+            triangle_count: 2,
+            vertices: vertices.as_ptr(),
+            triangles: triangles.as_ptr(),
+        };
+        let mut cfg = tank_config(14000., 0.);
+        let entry = &mut cfg["entities"][0];
+        entry["jet"] = json!(true);
+        entry["com"] = json!([0.3, 1.2, 0.1]);
+        entry["colliders"].as_array_mut().unwrap().push(json!({
+            "kind": "box", "center": [2.85, 3.56, -7.2], "half_extents": [0.18, 1.25, 0.95]
+        }));
+        let mut w = UnifiedWorld::create(&cfg, &[0; 81], &[wall]).unwrap();
+        let h = w.tanks[&1].rb_handle;
+        w.rigid_body_set[h].set_linvel(Vector3::new(54., 0., 0.), true);
+        for _ in 0..8 {
+            w.step(1. / 60., &[]).unwrap();
+            if let Some(hit) = w.fall_witnesses.iter().find(|f| f.speed > 15.) {
+                let [x, y, z] = hit.local_point;
+                assert!((x - 3.03).abs() < 0.001, "panel x={x}");
+                assert!((2.30..4.82).contains(&y), "panel y={y}");
+                assert!((-8.16..-6.24).contains(&z), "panel z={z}");
+                return;
+            }
+        }
+        panic!("no panel impact");
+    }
+
+    #[test]
+    fn fine_substeps_skip_ccd_only_for_jets() {
+        for jet in [false, true] {
+            let mut fast = tank_config(16000., 0.);
+            fast["entities"][0]["jet"] = json!(jet);
+            fast["entities"][0]["dynamic_bounds"] = json!([[-1., 0., -6.], [1., 1., 6.]]);
+            let mut w = UnifiedWorld::create(&fast, &[0; 81], &[]).unwrap();
+            let h = w.tanks[&1].rb_handle;
+            w.rigid_body_set[h].set_linvel(Vector3::new(48., 4., 1.), true);
+            w.step(1. / 60., &[]).unwrap();
+            assert_eq!(w.rigid_body_set[h].is_ccd_enabled(), !jet);
+        }
+    }
+
     #[test]
     fn low_gravity_free_flight_is_mass_independent_and_pitch_sensitive() {
         for (mass, pitch) in [
@@ -200,24 +304,7 @@ mod tests {
             (33000.0, 0.33),
             (49000.0, -0.5),
         ] {
-            let bounds = [[-1., 0., -2.], [1., 1., 2.]];
-            let cfg = json!({
-                "gravity": 3.53, "pitch_acceleration": 5.0,
-                "bounds": [-60., -60., 60., 60.],
-                "terrain": {"body": 0, "size": 9, "origin": [-64., -64.],
-                            "dimensions": [128., 128.], "vertical": [0., 64.]},
-                "entities": [{
-                    "id": 1, "body": 1, "grounded": false,
-                    "pose": [0., 32., 0., 0., pitch, 0.],
-                    "mass": mass, "com": [0., 0., 0.], "inertia": [mass, mass, mass],
-                    "slope": 0.75, "clearance": 0.35,
-                    "a": [-1., -1., 1., 1.], "b": [-2., 2., -2., 2.],
-                    "p": [0., 0., 0., 0.], "weights": [1., 1., 1., 1.],
-                    "dynamic_bounds": bounds, "chassis_boxes": [bounds],
-                    "colliders": [{"kind": "box", "center": [0., 0.5, 0.],
-                                   "half_extents": [1., 0.5, 2.]}]
-                }]
-            });
+            let cfg = tank_config(mass, pitch);
             let mut world = UnifiedWorld::create(&cfg, &[0; 81], &[]).unwrap();
             let handle = world.tanks[&1].rb_handle;
             world.rigid_body_set[handle].set_linvel(Vector3::new(8., 4., 1.), true);
@@ -239,6 +326,31 @@ mod tests {
     }
 
     #[test]
+    fn suspension_keeps_exact_bridge_hits_inside_and_outside_the_road_mask() {
+        let vertices = [-4., 3., -2., 72., 3., -2., 72., 3., 2., -4., 3., 2.];
+        let triangles = [0, 2, 1, 0, 3, 2];
+        let bridge = UnifiedMeshInput {
+            body_id: 2,
+            kind: 0,
+            vertex_count: 4,
+            triangle_count: 2,
+            vertices: vertices.as_ptr(),
+            triangles: triangles.as_ptr(),
+        };
+        let w = UnifiedWorld::create(&tank_config(16000., 0.), &[0; 81], &[bridge]).unwrap();
+        assert!(!w.road_mask.may_intersect(9., 7.));
+        assert!(w.road_mask.may_intersect(-4., -2.));
+        for x in [-3.99, 0., 2., 59., 61., 71.9] {
+            for z in [-1.999, 0., 1.999] {
+                let (y, n, hit) = w.sample_road_surface(x, z, 3.2);
+                assert!(hit && (y - 3.).abs() < 1e-8 && n.y > 0.99);
+                assert!(!w.sample_road_surface(x, z, 0.).2);
+            }
+        }
+        assert!(!w.sample_road_surface(8., 2.01, 3.2).2);
+    }
+
+    #[test]
     fn heightfield_axes_match_scalar_terrain_height() {
         let size = 33usize;
         let mut heights = vec![0u16; size * size];
@@ -253,7 +365,9 @@ mod tests {
                 let x = min_x + ix as f64 * (width / size as f64);
                 let z = min_z + iz as f64 * (depth / size as f64);
                 let y = 0.08 * x - 0.15 * z + 2.0;
-                let raw = ((y - h_min) * 65535.0 / h_range).round().clamp(0.0, 65535.0) as u16;
+                let raw = ((y - h_min) * 65535.0 / h_range)
+                    .round()
+                    .clamp(0.0, 65535.0) as u16;
                 heights[iz * size + ix] = raw;
             }
         }

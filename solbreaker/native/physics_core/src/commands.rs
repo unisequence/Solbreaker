@@ -90,6 +90,23 @@ impl UnifiedWorld {
                 tank.circle = circle;
                 Ok(Value::Null)
             }
+            "reshape_jet" => {
+                // A lost surface changes contacts, not the rigid body's
+                // origin, momentum, fall episode or movement limits.
+                let entry = &req["vehicle"];
+                let entity = entry["id"].as_u64().ok_or("Missing entity")? as u32;
+                let spec = TankSpec::from_json(entry, self.suspension_travel)?;
+                let tank = self.tanks.get_mut(&entity).ok_or("Unknown entity")?;
+                if !tank.spec.jet || !spec.jet || spec.body_id != tank.spec.body_id {
+                    return Err("Not the current jet body".into());
+                }
+                self.collider_set[tank.col_handle].set_shape(spec.compound_shape.clone());
+                tank.spec.compound_shape = spec.compound_shape;
+                tank.spec.chassis_boxes = spec.chassis_boxes;
+                tank.spec.dynamic_bounds = spec.dynamic_bounds;
+                self.refresh_queries();
+                Ok(Value::Null)
+            }
             "replace_vehicle" => {
                 self.install_tank(&req["vehicle"])?;
                 self.refresh_queries();

@@ -54,6 +54,7 @@ impl UnifiedWorld {
             collision_zone,
             heightfield,
             map_aabb: None,
+            road_mask: crate::terrain::RoadMask::new(default_bounds),
             rigid_body_set: RigidBodySet::new(),
             collider_set: ColliderSet::new(),
             integration_parameters,
@@ -175,7 +176,14 @@ impl UnifiedWorld {
                 if chunk.iter().any(|&idx| idx >= mesh.vertex_count) {
                     return Err("Out-of-bounds static mesh triangle index".into());
                 }
-                indices.push([chunk[0], chunk[1], chunk[2]]);
+                let triangle = [chunk[0], chunk[1], chunk[2]];
+                if mesh.kind == 0 {
+                    self.road_mask.insert(triangle.map(|idx| {
+                        let p = vertices[idx as usize];
+                        [p.x, p.z]
+                    }));
+                }
+                indices.push(triangle);
             }
 
             let is_breakable = mesh.kind == 1;
@@ -358,6 +366,7 @@ impl UnifiedWorld {
             || z > high[2] + 0.1
             || top_y < low[1] - 0.1
             || bot_y > high[1] + 0.1
+            || !self.road_mask.may_intersect(x, z)
         {
             return (terrain_y, terrain_n, false);
         }

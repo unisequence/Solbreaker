@@ -90,6 +90,11 @@ extern void sb_shader_pack_set_cutscene(float letterbox, float jojo_rush, float 
 #define SBX2_HELD_SALVO        (1u << 7)
 #define SBX2_HELD_FLARE        (1u << 8)
 #define SBX2_HELD_ENGINE_TOGGLE (1u << 9)
+#define SBX2_HELD_RUDDER_LEFT  (1u << 10)
+#define SBX2_HELD_RUDDER_RIGHT (1u << 11)
+#define SBX2_HELD_AIRBRAKE     (1u << 12)
+#define SBX2_HELD_FREE_LOOK    (1u << 13)
+#define SBX2_HELD_FIRE         (1u << 14)
 
 #define SBX2_OP_STATE              0u
 #define SBX2_OP_SPAWN_TARGET       1u
@@ -298,6 +303,16 @@ typedef struct {
 typedef struct {
     uint32_t thread, avatar, owner, scene, token, sequence, previous_keys;
     uint32_t toggles, last_report, missile_tick, shot, active_view, view_tick;
+#ifdef SOLBREAKER_DLL
+    uint32_t jet_launch_id, seeker_exit, jet_has_target, jet_pending, jet_fire_sent;
+    Vector jet_target, jet_sight, jet_native;
+    uint32_t jet_adjusted, jet_mouse_tick;
+    uint32_t jet_sight_tick, jet_scoped, jet_maverick;
+    float jet_yaw_cos, jet_yaw_sin, jet_pitch_bias;
+    float jet_pitch_wanted, jet_pitch_scale, jet_drag_start;
+    int32_t jet_mouse_y, jet_drag_y;
+    uint32_t jet_drag_tick;
+#endif
     uint32_t sent_flags, key_state, window_process;
     int32_t mouse_x, mouse_y;
     Vector position, velocity, view, heading;
@@ -888,6 +903,14 @@ static void reset(uint32_t delta, Sandbox *s) {
     s->temporal_release_gain = 0;
     clear_view(s);
     s->owner = s->avatar = s->scene = s->token = s->sequence = 0;
+#ifdef SOLBREAKER_DLL
+    s->jet_launch_id = s->seeker_exit = 0;
+    s->jet_has_target = s->jet_pending = s->jet_fire_sent = 0;
+    s->jet_sight_tick = s->jet_scoped = s->jet_maverick = 0;
+    s->jet_adjusted = s->jet_mouse_tick = 0;
+    s->jet_pitch_scale = 0.f;
+    s->jet_mouse_y = s->jet_drag_y = s->jet_drag_tick = 0;
+#endif
     s->previous_keys = s->toggles = s->last_report = s->sent_flags = s->shot = 0;
     s->pending_actions = s->allowed_keys = 0;
     s->ability_token = s->pending_abilities = 0;
@@ -1698,12 +1721,20 @@ static void hydro_hud(uint32_t delta, Sandbox *s) {
     if (s->hydro_right_deg) ((SetText)(SB_SYM_UI_SET_TEXT + delta))(s->hydro_right_deg, &text);
 }
 
+#ifdef SOLBREAKER_DLL
+static void jet_weapon_sound(uint32_t delta, uint32_t shot, uint32_t flags, Vector origin);
+extern void sb_a10_weapon_mix(int launch);
+extern int sb_flight_hud_in_seeker(void);
+extern void sb_flight_hud_leave_seeker(void);
+#endif
+
 __attribute__((section(".late_sandbox"), noinline))
 int sandbox_message(uint32_t delta, const uint32_t *first, const uint32_t *end,
                     const uint32_t *second, const uint32_t *second_end) {
 #ifdef SOLBREAKER_DLL
 extern void sb_flight_hud_update(const uint32_t *words);
 extern void sb_rotor_state(uint32_t entity, uint32_t flags);
+extern void sb_jet_state(uint32_t entity, uint32_t axes, uint32_t devices);
 extern void sb_radar_hud_update(const uint32_t *words, uint32_t nwords);
 extern void sb_aps_hud_update(const uint32_t *words);
 #endif
@@ -1714,9 +1745,44 @@ extern void sb_aps_hud_update(const uint32_t *words);
 #endif
         return 1;
     }
+    if (first && end == first+5 && first[0] == 0x31534654u && first[1] == 0x3154454au
+            && second == second_end) {
+#ifdef SOLBREAKER_DLL
+        sb_jet_state(first[2], first[3], first[4]);
+#endif
+        return 1;
+    }
+    if (first && end == first+7 && first[0] == 0x31534654u && first[1] == 0x53303141u
+            && second == second_end) {
+#ifdef SOLBREAKER_DLL
+        Sandbox *s = state(delta, 0);
+        uint32_t shot = first[2], flags = first[3];
+        if (s && s->avatar && s->thread == thread_id() && shot && shot != s->jet_launch_id
+                && (flags <= 3u || flags == 5u)) {
+            s->jet_launch_id = shot;
+            Vector origin;
+            __builtin_memcpy(&origin, first + 4, sizeof(origin));
+            if (__builtin_isfinite(origin.x + origin.y + origin.z))
+                jet_weapon_sound(delta, shot, flags, origin);
+            if (flags == 1u && sb_flight_hud_in_seeker())
+                s->seeker_exit = clock_ms(delta);
+        }
+#endif
+        return 1;
+    }
     if (first && end == first+11 && first[0] == 0x31534654u && first[1] == 0x54484c46u) {
 #ifdef SOLBREAKER_DLL
         sb_flight_hud_update(first + 2);
+        Sandbox *s = state(delta, 0);
+        if (s && s->thread == thread_id()) {
+            s->jet_maverick = !!(first[9] & 0x04000000u);
+            s->jet_has_target = second && second_end == second+3 && (first[9] & 0x08000000u);
+            if (s->jet_has_target) {
+                Vector p;
+                __builtin_memcpy(&p, second, sizeof(p));
+                s->jet_target = (Vector){p.x, p.z, p.y}; /* BigWorld -> DAVA */
+            }
+        }
 #endif
         return 1;
     }
@@ -2307,21 +2373,27 @@ static void update_hud_cycle(uint32_t delta, Sandbox *s) {
     void *hud_layer = find_control(root, "BattleHUD/HUDLayer", delta);
     void *battle_ui = find_control(root, "BattleHUD/BattleUILayer", delta);
     void *aim_cont = battle_ui ? find_control(battle_ui, "AimContainer", delta) : 0;
-    void *replay_layer = find_control(root, "**/HUDReplayLayer", delta);
+    void *replay_layer = find_control(root, "HUDReplayLayer", delta);
+    if (!replay_layer) replay_layer = find_control(root, "**/HUDReplayLayer", delta);
+    void *replay_bar = replay_layer ? find_control(replay_layer, "HUDReplay", delta)
+                                    : find_control(root, "**/HUDReplay", delta);
     if (s->hud_cycle_mode == 0) {
         if (battle_ui) boss_visible(battle_ui, 1, delta);
         if (aim_cont) boss_visible(aim_cont, 1, delta);
         if (hud_layer) boss_visible(hud_layer, 1, delta);
         if (replay_layer) boss_visible(replay_layer, 1, delta);
+        if (replay_bar) boss_visible(replay_bar, 1, delta);
     } else if (s->hud_cycle_mode == 1) {
         if (battle_ui) boss_visible(battle_ui, 1, delta);
         if (aim_cont) boss_visible(aim_cont, 0, delta);
         if (hud_layer) boss_visible(hud_layer, 0, delta);
-        if (replay_layer) boss_visible(replay_layer, 1, delta);
+        if (replay_layer) boss_visible(replay_layer, 0, delta);
+        if (replay_bar) boss_visible(replay_bar, 0, delta);
     } else {
         if (battle_ui) boss_visible(battle_ui, 0, delta);
         if (hud_layer) boss_visible(hud_layer, 0, delta);
         if (replay_layer) boss_visible(replay_layer, 0, delta);
+        if (replay_bar) boss_visible(replay_bar, 0, delta);
     }
     if (s->hud_cycle_mode != 0) {
         if (s->aim_time_label) boss_visible(s->aim_time_label, 0, delta);
@@ -2333,6 +2405,158 @@ static void update_hud_cycle(uint32_t delta, Sandbox *s) {
     s->hud_cycle_prev = s->hud_cycle_mode;
 }
 
+#ifdef SOLBREAKER_DLL
+extern int sb_flight_hud_is_jet(void);
+static uint32_t battle_camera(uint32_t delta, uint32_t scene);
+
+/* The native sniper camera starts by looking at a tank-map intersection.
+ * Outside the red line that point can be behind the aircraft. Preserve
+ * the incoming view at that transition and apply native mouse/zoom deltas
+ * from there. Use the same ray for the pilot, the lock gate and the scene.
+ * All directions here are BigWorld (Y up), not DAVA (Z up). */
+static Vector jet_camera_ray(const CameraPose *p) {
+    Vector v = {p->target.x - p->position.x, p->target.z - p->position.z,
+                p->target.y - p->position.y};
+    float n2 = v.x*v.x + v.y*v.y + v.z*v.z;
+    if (__builtin_isfinite(n2) && n2 > 1e-6f) return normalized(v);
+    return (Vector){0, 0, 0};
+}
+
+static float jet_pitch(float y, float horizontal) {
+    float angle;
+    __asm__ ("fpatan" : "=t"(angle) : "0"(horizontal), "u"(y) : "st(1)");
+    return angle;
+}
+
+/* On exiting the TV view the orbit solver may already be at -50 degrees.
+ * Continue that drag in the corrected frame only if the stock camera runs
+ * out of travel. Measure sensitivity on unconstrained arcade drags, never
+ * use zoomed mouse deltas to calibrate the normal view. */
+static float jet_orbit_pitch(Sandbox *s, float raw, int32_t dy, uint32_t now, int reset) {
+    const float stop = .872665f;  /* stock 50 degree down limit */
+    if (reset) {
+        s->jet_drag_tick = 0;
+        s->jet_drag_y = 0;
+    } else if (s->jet_drag_tick && now - s->jet_drag_tick > 180u) {
+        if (s->jet_drag_y && (raw > -stop + .005f && raw < .85f)) {
+            float scale = (s->jet_drag_start - raw) / s->jet_drag_y;
+            if (scale > .0001f && scale < .01f) s->jet_pitch_scale = scale;
+        }
+        s->jet_drag_tick = 0;
+        s->jet_drag_y = 0;
+    }
+    if (!reset && dy) {
+        if (!s->jet_drag_tick) {
+            Vector last = s->jet_native;
+            s->jet_drag_start = jet_pitch(last.y, root(last.x*last.x + last.z*last.z));
+            s->jet_pitch_wanted = s->jet_drag_start + s->jet_pitch_bias;
+        }
+        s->jet_drag_tick = now;
+        s->jet_drag_y += dy;
+        s->jet_pitch_wanted -= dy * (s->jet_pitch_scale > 0.f ? s->jet_pitch_scale : .001365f);
+    }
+    float pitch = raw + s->jet_pitch_bias;
+    if (s->jet_drag_tick && raw < -stop + .001f && s->jet_pitch_bias > 0.f &&
+            s->jet_pitch_wanted < pitch) {
+        pitch = s->jet_pitch_wanted < -stop ? -stop : s->jet_pitch_wanted;
+        s->jet_pitch_bias = pitch - raw;
+    }
+    return pitch;
+}
+
+static Vector jet_rotate_ray(const Sandbox *s, Vector raw, float h, float angle) {
+    float up, flat;
+    __asm__ ("fsincos" : "=t"(flat), "=u"(up) : "0"(limit(angle, 1.55334f)));
+    float k = flat / h;
+    return (Vector){(raw.x*s->jet_yaw_cos + raw.z*s->jet_yaw_sin)*k, up,
+                    (raw.z*s->jet_yaw_cos - raw.x*s->jet_yaw_sin)*k};
+}
+
+static Vector jet_seeker_direction(Sandbox *s, Vector raw, int orbit, uint32_t now) {
+    int32_t dy = __atomic_exchange_n(&s->jet_mouse_y, 0, __ATOMIC_RELAXED);
+    float h = root(raw.x*raw.x + raw.z*raw.z);
+    if (!(h > .001f)) return raw;
+    int fresh = s->jet_sight_tick && now - s->jet_sight_tick < 180u;
+    unsigned scoped = !orbit && (s->jet_maverick || s->jet_adjusted);
+    Vector last = s->jet_native;
+    float same = last.x*raw.x + last.y*raw.y + last.z*raw.z;
+    /* The orbit solver resumes before the zoom animation finishes.
+     * Rebase on both transitions, including the accepted launch. Do not
+     * feed a native 180 degree fallback into the aircraft controller. */
+    uint32_t last_mouse = __atomic_load_n(&s->jet_mouse_tick, __ATOMIC_RELAXED);
+    int rebase = !fresh || scoped != s->jet_scoped ||
+                 ((scoped || s->jet_adjusted) && same < .96f && now - last_mouse > 70u);
+    if (rebase) {
+        s->jet_adjusted = 0;
+        s->jet_pitch_bias = 0.f;
+    }
+    if (fresh && rebase) {
+        Vector prev = s->jet_sight;
+        float g = root(prev.x*prev.x + prev.z*prev.z);
+        /* Ignore changes below 0.1 degrees. */
+        if (g > .001f && prev.x*raw.x + prev.y*raw.y + prev.z*raw.z < .9999985f) {
+            s->jet_yaw_cos = (prev.x*raw.x + prev.z*raw.z) / (g*h);
+            s->jet_yaw_sin = (prev.x*raw.z - prev.z*raw.x) / (g*h);
+            s->jet_pitch_bias = jet_pitch(prev.y*h - g*raw.y, g*h + prev.y*raw.y);
+            s->jet_adjusted = 1;
+        }
+    }
+    float angle = jet_pitch(raw.y, h);
+    angle = orbit ? jet_orbit_pitch(s, angle, dy, now, rebase) : angle + s->jet_pitch_bias;
+    s->jet_scoped = scoped;
+    s->jet_native = raw;
+    s->jet_sight_tick = now;
+    s->jet_sight = s->jet_adjusted ? jet_rotate_ray(s, raw, h, angle) : raw;
+    return s->jet_sight;
+}
+
+/* GameCamera computes an aim axis, then optionally a second one for shake.
+ * Correct the first ray BEFORE native placement, culling and UI updates.
+ * A late pose swap leaves GameCamera::GetDirection and the cached frustum
+ * looking away from the rendered scene, especially after closing the TV.
+ * Apply the same offset to shake without consuming mouse input twice. */
+static Vector *jet_view_axis(void *camera, Vector *out, float yaw, float pitch, int shake) {
+    typedef Vector *(THISCALL *Direction)(void *, Vector *, float, float);
+    uint32_t delta = sandbox_delta();
+    Vector *result = ((Direction)(0x1c912c0u + delta))(camera, out, yaw, pitch);
+    Sandbox *s = state(delta, 0);
+    if (!s || s->thread != thread_id() || !s->scene || !s->token ||
+            (uint32_t)camera != battle_camera(delta, s->scene)) return result;
+    uint32_t mode = FIELD(camera, 0x320);
+    if (mode > 1 || !sb_flight_hud_is_jet() || s->cutscene_end ||
+            __atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {
+        s->jet_sight_tick = s->jet_scoped = s->jet_adjusted = 0;
+        return result;
+    }
+    Vector ray = {result->x, result->z, result->y};
+    if (!shake) {
+        ray = jet_seeker_direction(s, ray, mode == 1, clock_ms(delta));
+    } else {
+        float h = root(ray.x*ray.x + ray.z*ray.z);
+        if (!s->jet_adjusted || !(h > .001f)) return result;
+        ray = jet_rotate_ray(s, ray, h, jet_pitch(ray.y, h) + s->jet_pitch_bias);
+    }
+    *result = (Vector){ray.x, ray.z, ray.y};
+    return result;
+}
+
+Vector *THISCALL sandbox_jet_view_axis(void *camera, Vector *out, float yaw, float pitch) {
+    return jet_view_axis(camera, out, yaw, pitch, 0);
+}
+
+Vector *THISCALL sandbox_jet_shake_axis(void *camera, Vector *out, float yaw, float pitch) {
+    return jet_view_axis(camera, out, yaw, pitch, 1);
+}
+
+static Vector jet_camera_direction(uint32_t delta, Sandbox *s) {
+    if ((s->jet_maverick || s->jet_adjusted) && s->jet_sight_tick &&
+            clock_ms(delta) - s->jet_sight_tick < 180u)
+        return s->jet_sight;
+    uint32_t camera = s->scene ? battle_camera(delta, s->scene) : 0;
+    return camera ? jet_camera_ray((const CameraPose *)(camera + 0x38)) : (Vector){0, 0, 0};
+}
+#endif
+
 static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     resume_sense_aim(delta, s, now);
     range_ability_hud(delta, s, now);
@@ -2343,6 +2567,16 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     sb_flight_hud_set_visible(!s->quick.open && s->hud_cycle_mode == 0);
 #endif
     if (!in_battle_view || !foreground(delta, s) || !s->key_state) {
+#ifdef SOLBREAKER_DLL
+        s->seeker_exit = s->jet_pending = 0;
+        /* Stop the last pilot trigger when chat, a menu, or focus takes
+         * the mouse away. Respect the shared SBX2 report interval. */
+        if (s->jet_fire_sent && s->token && now - s->last_report >= 40u &&
+                send_control_op(delta, s, SBX2_OP_STATE, 0, s->jet_sight, 0)) {
+            s->last_report = now;
+            s->jet_fire_sent = 0;
+        }
+#endif
         report_autocannon(delta, s, now, 0);
         s->previous_keys = SANDBOX_KEYS | JUMP_KEY | ABILITY_KEYS;
         s->pending_actions = 0;
@@ -2359,7 +2593,26 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     }
     typedef int16_t (STDCALL *Key)(int);
     Key key = (Key)s->key_state;
-    report_autocannon(delta, s, now, !s->sense_item_own && !s->temporal_end && key(1) < 0);
+#ifdef SOLBREAKER_DLL
+    if (s->seeker_exit) {
+        uint32_t age = now - s->seeker_exit;
+        if (age > 350u || !sb_flight_hud_in_seeker()) {
+            s->seeker_exit = 0;
+        } else if (key(0x10) >= 0) {
+            s->seeker_exit = 0;
+            sb_flight_hud_leave_seeker();
+        }
+    }
+#endif
+    int jet = 0;
+#ifdef SOLBREAKER_DLL
+    jet = sb_flight_hud_is_jet();
+#endif
+    /* Pilot frames already carry the trigger. A simultaneous generic
+     * autocannon report consumes the shared 25 ms rate limit and can
+     * discard the pilot's entire click, including its camera vector. */
+    int fire = !s->sense_item_own && !s->temporal_end && key(1) < 0;
+    report_autocannon(delta, s, now, !jet && fire);
     uint32_t temporal_pressed = s->temporal_enabled && key(0x77) < 0; /* F8 */
     if (temporal_pressed && !s->temporal_key) {
         s->temporal_key = 1;
@@ -2388,12 +2641,27 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
     if (changes & RESTORE_HP_KEY) s->pending_actions |= RESTORE_HP;
     uint32_t flags = s->toggles & (BOOST | FLIGHT | FAST_RELOAD | GOD_MODE);
     if (key(0x20) < 0) flags |= ASCEND;
-    if (key(0x11) < 0 || key(0x51) < 0) flags |= DESCEND; /* Ctrl or Q */
-    uint16_t salvo_held = (key(0x58) < 0) ? SBX2_HELD_SALVO : 0; /* 'X': double-barrel salvo prep */
+    /* A lone Ctrl can release the mouse under Proton. X is also available
+     * for nose down on jets, which have no double-barrel salvo. */
+    if (key(0x11) < 0 || key(jet ? 'X' : 'Q') < 0) flags |= DESCEND;
+    uint16_t salvo_held = (!jet && key('X') < 0) ? SBX2_HELD_SALVO : 0;
     uint16_t flare_held = (key(flare_vk_code(delta)) < 0) ? SBX2_HELD_FLARE : 0; /* 'F' or SOLBREAKER_FLARE_KEY */
     uint16_t engine_held = (key(0x49) < 0) ? SBX2_HELD_ENGINE_TOGGLE : 0; /* 'I': engine on/off toggle */
     uint16_t extra_held = salvo_held | flare_held | engine_held;
     Vector direction = {0, 0, 0};
+#ifdef SOLBREAKER_DLL
+    if (jet) {
+        /* Don't drop a short press between the 40 ms pilot reports. */
+        s->jet_pending |= engine_held;
+        if (fire) s->jet_pending |= SBX2_HELD_FIRE;
+        extra_held |= s->jet_pending;
+        if (key('Q') < 0) extra_held |= SBX2_HELD_RUDDER_LEFT;
+        if (key('E') < 0) extra_held |= SBX2_HELD_RUDDER_RIGHT;
+        if (key('B') < 0) extra_held |= SBX2_HELD_AIRBRAKE;
+        if (key('C') < 0) extra_held |= SBX2_HELD_FREE_LOOK;
+        direction = jet_camera_direction(delta, s);
+    }
+#endif
     if ((s->toggles & MISSILE_VIEW) && s->shot && now-s->missile_tick < 350) {
         if (!__atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {
             s->heading = normalized(s->velocity);
@@ -2413,13 +2681,17 @@ static void poll_controls(uint32_t delta, Sandbox *s, uint32_t now) {
         clear_view(s);
     }
     flags |= s->pending_actions;
-    uint32_t interval = ((flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) || extra_held) ? 55 : 170;
-    if ((flags || extra_held || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
+    uint32_t interval = jet ? 40 : ((flags & (MISSILE_VIEW | ONE_SHOT_ACTIONS)) || extra_held) ? 55 : 170;
+    if ((jet || flags || extra_held || s->sent_flags) && (!s->last_report || now-s->last_report >= interval)) {
         s->last_report = now ? now : 1;
         uint32_t consumed = 0;
         uint8_t op = flag_to_op_v2(flags, &consumed);
         uint16_t held = pack_held_v2(flags) | extra_held;
         if (send_control_op(delta, s, op, held, direction, flags & MISSILE_VIEW ? s->shot : 0)) {
+#ifdef SOLBREAKER_DLL
+            s->jet_pending = 0;
+            s->jet_fire_sent = jet && (held & SBX2_HELD_FIRE);
+#endif
             s->sent_flags = (flags & ~ONE_SHOT_ACTIONS) | (extra_held ? 0x80000000u : 0u);
             s->pending_actions &= ~consumed;
         }
@@ -2579,8 +2851,7 @@ Vector *THISCALL sandbox_arcade_camera(void *camera, Vector *position) {
     uint32_t delta = sandbox_delta();
     Vector *result = ((Solve)(0x1c98b30u + delta))(camera, position);
     Sandbox *s = state(delta, 0);
-    if (!s || s->thread != thread_id() || !s->token || !s->ground_marker_enabled)
-        return result;
+    if (!s || s->thread != thread_id() || !s->token || !s->ground_marker_enabled) return result;
     const uint8_t *native = camera;
     const Vector pivot = *(const Vector *)(native+0x3b0);
     const Vector axis = *(const Vector *)(native+0x3d0);
@@ -2814,7 +3085,10 @@ static void set_battle_fov(uint32_t delta, Sandbox *s, uint32_t camera, float st
     typedef void (THISCALL *Set)(void *, float);
     float angle = stock;
 #ifdef SOLBREAKER_DLL
-    sb_flight_hud_set_sniper((camera && (FIELD(camera, 0x320) == 0 || stock < 40.f)) ? 1 : 0);
+    /* The zoom animation lags behind the actual switch by up to a second.
+     * The native mode bit changes with the pose, even on consecutive frames. */
+    sb_flight_hud_set_sniper(camera && (FIELD(camera, 0x320) == 0 ||
+                             (!sb_flight_hud_is_jet() && stock < 40.f)));
 #endif
     if (s && FIELD(camera, 0x320) != 0 && stock >= 40.f &&
             !__atomic_load_n(&s->active_view, __ATOMIC_RELAXED))
@@ -3317,6 +3591,16 @@ void THISCALL sandbox_project_markers(void *system, float elapsed) {
     if (s && s->thread == thread_id() && scene && scene == s->scene)
         camera = battle_camera(delta, scene);
     refresh_battle_fov(delta, s, camera);
+#ifdef SOLBREAKER_DLL
+    if (camera && sb_flight_hud_in_seeker()) {
+        extern void sb_flight_hud_track(float x, float y);
+        Point screen;
+        if (s->jet_has_target && temporal_project(delta, camera, s->jet_target, &screen, 1100.f))
+            sb_flight_hud_track(screen.x, screen.y);
+        else
+            sb_flight_hud_track(-1.f, -1.f);
+    }
+#endif
     if (!camera || !__atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {
         update(system, elapsed);
         return;
@@ -3653,6 +3937,12 @@ void THISCALL sandbox_draw(void *scene) {
 
 void sandbox_mouse(uint32_t delta, int32_t x, int32_t y) {
     Sandbox *s = state(delta, 0);
+#ifdef SOLBREAKER_DLL
+    if (s && (x || y) && sb_flight_hud_is_jet()) {
+        __atomic_store_n(&s->jet_mouse_tick, clock_ms(delta), __ATOMIC_RELAXED);
+        __atomic_fetch_add(&s->jet_mouse_y, y, __ATOMIC_RELAXED);
+    }
+#endif
     if (s && __atomic_load_n(&s->active_view, __ATOMIC_RELAXED)) {
         __atomic_fetch_add(&s->mouse_x, x, __ATOMIC_RELAXED);
         __atomic_fetch_add(&s->mouse_y, y, __ATOMIC_RELAXED);
@@ -6270,3 +6560,39 @@ __asm__(
 #include "sense_attachment.inc"
 #include "sense_vfx.inc"
 #include "sense_audio.inc"
+
+#ifdef SOLBREAKER_DLL
+/* Use the native 1P/3P gun. Post the separate launch sound just once per
+ * missile or pod pair. Other aircraft must never change the pilot's mix. */
+static void jet_weapon_sound(uint32_t delta, uint32_t shot, uint32_t flags, Vector origin) {
+    typedef uint32_t (*Register)(uint64_t);
+    typedef uint32_t (*SetPosition)(uint64_t, const SenseAudioTransform *);
+    typedef uint32_t (*Post)(uint32_t, uint64_t, uint32_t, void *, void *, uint32_t, void *, uint32_t);
+    typedef uint32_t (*Unregister)(uint64_t);
+    if (!((SenseAudioInitialized)(0x265e5a0u + delta))()) return;
+    if (flags == 5u) {
+        sb_a10_weapon_mix(0);
+        return;
+    }
+    uint64_t object = UINT64_C(0x53424a5400000000) | shot;
+    if (((Register)(0x2661190u + delta))(object) != 1u) return;
+    SenseAudioTransform pose = {.front = {0, 1, 0}, .top = {0, 0, -1},
+                                .position = {origin.x, origin.z, -origin.y}};
+    if (flags & 1u) {
+        /* Don't pan or attenuate the pilot's weapon as the sniper camera
+         * pulls back after a launch. Keep other aircraft at the hardpoint. */
+        typedef uint32_t (*Listeners)(uint64_t, uint64_t *, uint32_t *);
+        typedef uint32_t (*ListenerPosition)(uint64_t, SenseAudioTransform *);
+        uint64_t listener = 0;
+        uint32_t count = 1;
+        if (((Listeners)(0x2665710u + delta))(object, &listener, &count) == 1u && count)
+            ((ListenerPosition)(0x2665630u + delta))(listener, &pose);
+    }
+    ((SetPosition)(0x2663310u + delta))(object, &pose);
+    /* Wwise FNV-1 of guns/tow/a10_pc and guns/tow/a10_npc. */
+    uint32_t event = (flags & 1u) ? 0x4367827cu : 0x6f2842c0u;
+    uint32_t playing = ((Post)(0x265f1b0u + delta))(event, object, 0, 0, 0, 0, 0, 0);
+    if (playing && (flags & 1u)) sb_a10_weapon_mix(1);
+    ((Unregister)(0x2664b70u + delta))(object);
+}
+#endif

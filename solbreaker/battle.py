@@ -7,7 +7,7 @@ import math
 
 from .account import pickle_document, variable16
 from .battle_events import event_messages
-from . import big_boss, gravity, mad_games, uprising
+from . import airframe, big_boss, gravity, mad_games, uprising
 from .sense_leakage import media as sense_media
 from .mercury import packed_blob, variable8
 from .motion import vehicle_snapshot
@@ -1334,12 +1334,13 @@ def hydro_hud_message(code):
 
 
 def magazine_hud_message(vehicle, clip):
-    # Only Czech autocannon magazines use the custom HUD; regular clip and
+    # Only autocannon magazines use the custom HUD; regular clip and
     # autoreloader tanks keep the client's native Shells indicator.
     weapon = getattr(vehicle.definition, 'weapon', None)
     if not (getattr(vehicle, 'autocannon', None) or getattr(weapon, 'heat_per_round', 0.) > 0.):
         return b''
-    capacity = getattr(weapon, 'clip', 1)
+    capacity = (airframe.clip_capacity(vehicle) if getattr(vehicle.definition, 'name', '') == airframe.A10
+                else getattr(weapon, 'clip', 1))
     if not 0 <= clip <= capacity <= 255:
         return b''
     return autocannon_hud_message(0x80000000 | capacity << 8 | clip)

@@ -35,8 +35,15 @@ GOD_MODE = 1 << 6
 SALVO_HOLD = 1 << 7
 FLARE_HOLD = 1 << 8
 ENGINE_TOGGLE = 1 << 9
+RUDDER_LEFT = 1 << 10
+RUDDER_RIGHT = 1 << 11
+AIRBRAKE = 1 << 12
+FREE_LOOK = 1 << 13
+FIRE_HELD = 1 << 14
+PILOT_MASK = (ASCEND | DESCEND | FLARE_HOLD | ENGINE_TOGGLE | RUDDER_LEFT
+              | RUDDER_RIGHT | AIRBRAKE | FREE_LOOK | FIRE_HELD)
 DOUBLE_BARREL_TAGS = frozenset(('R170_IS_2_II', 'R171_IS_3_II', 'R169_ST_II'))
-HELD_MASK = BOOST | FLIGHT | ASCEND | DESCEND | MISSILE_VIEW | FAST_RELOAD | GOD_MODE | SALVO_HOLD | FLARE_HOLD | ENGINE_TOGGLE
+HELD_MASK = BOOST | FLIGHT | MISSILE_VIEW | FAST_RELOAD | GOD_MODE | SALVO_HOLD | PILOT_MASK
 
 # Discrete one-shot command opcodes (`op: u8`).
 (
@@ -207,6 +214,18 @@ def salvo_report(arena, account_id, control):
             and _salvo_vehicle(arena, account_id))
 
 
+def _jet_pilot(arena, account_id):
+    player = getattr(arena, 'players', {}).get(account_id)
+    vehicle = arena.vehicles.get(player.vehicle_id) if player is not None else None
+    return getattr(getattr(vehicle, 'definition', None), 'flight_kind', None) == 'jet'
+
+
+def pilot_report(arena, account_id, control):
+    """Regular battles can accept the jet's camera and pilot keys only."""
+    return (control.op == OP_STATE and not control.arg and not control.held & ~PILOT_MASK
+            and _jet_pilot(arena, account_id))
+
+
 def _autocannon_barrel(arena, account_id):
     player = getattr(arena, 'players', {}).get(account_id)
     vehicle = arena.vehicles.get(player.vehicle_id) if player is not None else None
@@ -284,7 +303,8 @@ def advertisement(arena, *, account_id=None, notice=0, ability=False, resume_aim
         capabilities |= CAP_TARGET_AI
     capabilities |= notice or smooth
     # A missing capability word enables legacy sandbox keys on the client.
-    explicit_flags = capabilities or heat or mode == 'gravitizing' or _salvo_vehicle(arena, account_id)
+    explicit_flags = (capabilities or heat or mode == 'gravitizing'
+                      or _salvo_vehicle(arena, account_id) or _jet_pilot(arena, account_id))
     second = b'\1' + struct.pack('<I', capabilities) if explicit_flags else b'\0'
     return b'\x13' + variable8(96, b'\x03TFS1SBOX' + struct.pack('<I', token(arena)) + second) + heat
 
@@ -509,6 +529,7 @@ def receive(endpoint, addr, client, arena, body, now):
         control.op == OP_GRAVITY_JUMP or (not control.token and control.op == OP_STATE))
     if not (football_jump or sense or arena.sandbox_enabled or _thruster_mode(arena) or ability
             or automatic or salvo_report(arena, client.account_id, control)
+            or pilot_report(arena, client.account_id, control)
             or (not control.token and _autocannon_barrel(arena, client.account_id) is not None)):
         return True
     previous = client.sandbox_input

@@ -7,24 +7,22 @@ import random
 import time
 import uuid
 
+import numpy as np
+
 from . import big_boss, diagnostics, gravity, mad_games, proving_ground_rules, uprising, voidbreaker
 from .ballistics import (Projectile, ReconContact, SweepCache, TrackContact, advance, body_states,
                          interpolate, missile_guidance_target)
 from .arena_commands import decode_graviton_aim, decode_uprising_target
-from .autocannon import Barrel, ROUND_INTERVAL, TRIGGER_LEASE
+from .autocannon import AVENGER_INTERVAL, Barrel, ROUND_INTERVAL, TRIGGER_LEASE
 from .flight import (
-    FlightController, FlightInput, HELICOPTER_SPEC, JET_PLANE_SPEC, PROP_PLANE_SPEC,
+    FlightController, FlightInput, HELICOPTER_SPEC, JET_IDLE_THROTTLE, JET_PLANE_SPEC, PROP_PLANE_SPEC,
 )
 
-_FLIGHT_SPECS = {
-    'helicopter': HELICOPTER_SPEC,
-    'prop': PROP_PLANE_SPEC,
-    'jet': JET_PLANE_SPEC,
-}
 from .armor import MovableArmorStateSnapshot
 from .ammunition import (advance_pump, apply_burst_shell_switch, apply_queued_shell,
                          finish_magazine_reload, magazine_reload_allowed, spend_round,
                          start_pump_refill, switch_empty_shell, switch_shell)
+from . import airframe
 from .collision import CollisionWorld, GroundMotion, Motion, Pose
 from .entities import (BattleEvent, BattleResult, MotionFrame, MotionSample, Player,
                        TrainingSpawnUnavailable, Vehicle)
@@ -75,6 +73,42 @@ _CREW_EXTRAS = frozenset((39, 40, 41, 42, 43, 44))
 _INTERNAL_KINDS = ('ARMOR_PIERCING','ARMOR_PIERCING_CR','HOLLOW_CHARGE')
 _DROWNING_SECONDS = 10.
 _SHOT_CONCEALMENT_SECONDS = 5.
+_FLIGHT_SPECS = {
+    'helicopter': HELICOPTER_SPEC,
+    'prop': PROP_PLANE_SPEC,
+    'jet': JET_PLANE_SPEC,
+}
+_MAVERICK = airframe.MAVERICK
+_HYDRA = airframe.HYDRA
+_AVENGER = '_30mm_GAU_8A_AP'
+_A10 = airframe.A10
+
+
+def _flight_rocket(shell):
+    """Keep 70 mm Hydra pods separate from the Avenger's ammunition."""
+    return (shell is not None and shell.missile is None and
+            (getattr(shell, 'tag', '') == _HYDRA or getattr(shell, 'caliber', 0.) >= 75.))
+
+
+def _mavericks_loaded(vehicle):
+    """Include the current rail in the count until the launch is accepted."""
+    capacity = 3 * (2 - airframe.missing_stores(vehicle).bit_count())
+    for shell in vehicle.definition.weapon.shells:
+        if getattr(shell, 'tag', '') == _MAVERICK:
+            if shell.compact_id == vehicle.shell_id:
+                return min(capacity, vehicle.ammo, vehicle.clip)
+            stock = vehicle.ammo_by_shell.get(shell.compact_id, 0)
+            saved = getattr(vehicle, '_a10_magazines', {}).get(shell.compact_id)
+            return min(capacity, stock, saved[0] if saved else capacity)
+    return 0
+
+
+def _maverick_slots(vehicle):
+    """Surviving rails in launch order, outer pair first."""
+    damage = airframe.missing_stores(vehicle)
+    count = _mavericks_loaded(vehicle)
+    slots = [i for i in range(6) if not damage & (1 << (i % 2))]
+    return slots[-count:] if count else []
 
 
 def _step_budget(value):
@@ -1632,8 +1666,42 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                                  track_just_broke=state.broken and not before[0])
         return applied > 0
 
+    def _set_airframe_damage(self, vehicle, mask):
+        if self.world is not None:
+            self.world.set_airframe_damage(vehicle.entity_id, mask)
+        vehicle._a10_damage = mask
+        vehicle._jet_next = 0.
+
+    def _repair_airframe(self, vehicle):
+        if vehicle.alive and getattr(vehicle, '_a10_damage', 0):
+            wings = vehicle._a10_damage & 3
+            self._set_airframe_damage(vehicle, 0)
+            if not wings:
+                return
+            if self.unlimited_ammo or self.practice and vehicle.account_id is not None:
+                stock = dict(vehicle.starting_ammo)
+                mags = getattr(vehicle, '_a10_magazines', {})
+                for shell in vehicle.definition.weapon.shells:
+                    if shell.tag not in airframe.PER_WING:
+                        continue
+                    sid = shell.compact_id
+                    vehicle.ammo_by_shell[sid] = stock.get(sid, 0)
+                    # Restore the replaced pod or rails without cancelling any
+                    # cooldown or replenishing the rounds fired on the other side.
+                    added = wings.bit_count() * airframe.PER_WING[shell.tag]
+                    if sid == vehicle.shell_id:
+                        vehicle.ammo = vehicle.ammo_by_shell[sid]
+                        vehicle.clip = min(vehicle.clip_size, vehicle.ammo, vehicle.clip + added)
+                    elif sid in mags:
+                        clip, *timers = mags[sid]
+                        mags[sid] = (min(stock.get(sid, 0), clip + added), *timers)
+            else:
+                vehicle._a10_empty_wings |= wings
+            self.emit('ammo', vehicle.entity_id)
+
     def _repair_tracks(self, vehicle, now):
         """Repair kit: full HP for supported local modules."""
+        self._repair_airframe(vehicle)
         changed = [part for part,state in vehicle.tracks.items() if state.repair(now)]
         for part in changed:
             self._module_changed(vehicle,part,19,now,sync_track_modifiers=False)
@@ -1745,6 +1813,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             seen.add(cd);counts[cd] = count
         if sum(counts.values())>capacity:
             raise ValueError('Invalid vehicle ammunition loadout')
+        if getattr(vehicle.definition, 'name', '') == _A10:
+            vehicle._a10_empty_wings = 0
+            vehicle._a10_magazines = {}
         vehicle.ammo_by_shell = counts
         vehicle.starting_ammo = tuple(counts.items())
         vehicle.selected_shell = next((s.compact_id for s in shells
@@ -2280,6 +2351,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
     def _sbx_restore_hp(self, account_id, control):
         if self.sandbox_enabled:
             vehicle = self.vehicle_for(account_id)
+            self._repair_airframe(vehicle)
             if vehicle.health < vehicle.max_health:
                 vehicle.health = vehicle.max_health
                 self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
@@ -2419,6 +2491,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         if (not (self.sandbox_enabled or self.battle_mode == gravity.MODE or self.big_boss_mode or self.mad_games_mode
                  or (self.football_rules is not None and control.op == sandbox.OP_GRAVITY_JUMP)
+                 or sandbox.pilot_report(self, account_id, control)
                  or sandbox.salvo_report(self, account_id, control))
                 or control.token != sandbox.token(self)
                 or not player or not player.attached or not player.loaded
@@ -2494,6 +2567,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if abs(vx*forward_z-vz*forward_x) > .001:
             self.world.ground_motion[entity] = GroundMotion((vx, vz), active=True)
         vehicle.pose = pose
+        self._close_airspace(entity)
         vehicle.speed = vx*forward_x+vz*forward_z
         self.motion_frame = None
         for state in (self._sandbox_flights, self._aircraft_flights, self._landing_airborne_since, self._landing_skids,
@@ -2589,6 +2663,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if self.sense_spotting:
             restored.sense_spotted_by = {}
         restored.movable_armor_state = self._movable_armor_snapshot_at(restored, self.simulation_time)
+        if previous._a10_damage:
+            self.world.set_airframe_damage(entity, 0)
         self.world.relocate_training_body(entity, pose)
         self.world.set_turret(0., entity)
         if entity in self.ram_detached_hulls:
@@ -2610,8 +2686,14 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._clear_vehicle_motion(previous)
         return restored
 
+    def _close_airspace(self, entity):
+        opened = getattr(self.world, 'airspace_entities', None)
+        if isinstance(opened, (set, frozenset)) and entity in opened:
+            self.world.airspace_entities = opened - {entity}
+
     def _clear_vehicle_motion(self, vehicle):
         entity = vehicle.entity_id
+        self._close_airspace(entity)
         self._sandbox_inputs.pop(vehicle.account_id, None)
         if vehicle.autocannon is not None:
             vehicle.autocannon.held_until = 0.
@@ -2815,6 +2897,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     and vehicle.alive and self._player_attached(vehicle)):
                 self._sandbox_flights.pop(entity, None)
                 self._aircraft_flights.pop(entity, None)
+                # A wreck can still be hundreds of metres past the tank
+                # border. Keep its limits until removal/respawn, even if it
+                # settles on the outer mesh, to avoid warping it back in.
+                if vehicle.alive:
+                    self._close_airspace(entity)
                 continue
             radar_range = float(getattr(vehicle.definition, 'radar_range', 0.0) or 0.0)
             if radar_range > 0.0:
@@ -2832,15 +2919,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if eng_key and not getattr(vehicle, '_engine_key_prev', False):
                     vehicle._engine_off = not getattr(vehicle, '_engine_off', False)
                 vehicle._engine_key_prev = eng_key
-                engine_off = bool(getattr(vehicle, '_engine_off', False))
-
+                engine = self.engines.get(entity)
+                engine_off = bool(getattr(vehicle, '_engine_off', False)
+                                  or (engine is not None and engine.destroyed))
+                jet = flight_spec.jet_assist
                 x, y, z = vehicle.pose.position
-                ground_y = self.terrain.height(x, z)
+                ground_y = self.world.flight_height(x, z) if jet else self.terrain.height(x, z)
                 alt_agl = max(0.0, float(y) - float(ground_y))
                 controller = self._aircraft_flights.get(entity)
                 if controller is None:
-                    if flight_spec.kind.value == 'helicopter' and (engine_off or not (flags & sandbox.ASCEND)):
-                        # Ground taxi mode on landing gear until pilot starts engine and pulls collective (Space/ASCEND).
+                    if engine_off or not (flags & sandbox.ASCEND):
+                        # Ground taxi mode on landing gear until pilot starts engine and presses Space (ASCEND).
                         vehicle._touchdown_hold = 0.0
                         if engine_off:
                             vehicle.engine_mode = (0, 0)
@@ -2849,6 +2938,26 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         continue
                     controller = self._aircraft_flights[entity] = FlightController(flight_spec)
                     vehicle._touchdown_hold = 0.0
+                    if flight_spec.kind.value == 'airplane':
+                        # Catapult takeoff boost so fixed-wing jets clear spawn buildings cleanly
+                        yaw = float(vehicle.pose.yaw)
+                        launch_vel = (math.sin(yaw) * 32.0, 20.0, math.cos(yaw) * 32.0)
+                        if not self.world.set_flight_velocity(entity, launch_vel, (0., 0., 0.), sandbox_landing=False):
+                            self._aircraft_flights.pop(entity, None)
+                            continue
+                        if jet:
+                            # Do not change the tank sandbox border switch, even on a failed launch.
+                            self.world.airspace_entities = self.world.airspace_entities | {entity}
+                        controller.state.throttle = 0.78
+                        controller.state.airspeed = 32.0
+                        controller.state.launch_remaining = 2.25 if jet else 0.
+                        if jet and control and control.y < 0. and not flags & sandbox.MISSILE_VIEW:
+                            controller.state.launch_pitch = math.asin(control.direction()[1])
+                        flying.add(entity)
+                        piloted.add(entity)
+                        self._step_flares(vehicle, launch_vel, flags, now)
+                        self._emit_flight_hud(vehicle, controller, launch_vel, ground_y, now)
+                        continue
                 want_land = (
                     flight_spec.kind.value == 'helicopter'
                     and (state.grounded or alt_agl <= flight_spec.min_clearance + 0.55)
@@ -2857,10 +2966,15 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         or ((flags & sandbox.DESCEND) and not (flags & sandbox.ASCEND) and state.velocity[1] <= 0.8)
                     )
                 )
-                if want_land:
+                jet_landing = (jet and controller.state.landing and state.velocity[1] <= .8
+                               and self.world.assets.bounds[0] <= x <= self.world.assets.bounds[2]
+                               and self.world.assets.bounds[1] <= z <= self.world.assets.bounds[3]
+                               and (state.grounded or alt_agl <= .8))
+                if want_land or jet_landing:
                     vehicle._touchdown_hold = getattr(vehicle, '_touchdown_hold', 0.0) + dt
-                    if engine_off or vehicle._touchdown_hold >= 0.25:
+                    if jet_landing or engine_off or vehicle._touchdown_hold >= 0.25:
                         self._aircraft_flights.pop(entity, None)
+                        self._close_airspace(entity)
                         vehicle._touchdown_hold = 0.0
                         vx, _, vz = state.velocity
                         self.world.set_flight_velocity(
@@ -2874,18 +2988,35 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 else:
                     vehicle._touchdown_hold = 0.0
                 piloted.add(entity)
-                drive = 0 if engine_off else self._active_control_flags(vehicle, now)
-                eff_flags = (flags & ~(sandbox.ASCEND | sandbox.BOOST)) | sandbox.DESCEND if engine_off else flags
-                _, aim_dir = self.shot_ray(vehicle)
+                drive = 0 if engine_off and not jet else self._active_control_flags(vehicle, now)
+                eff_flags = ((flags & ~(sandbox.ASCEND | sandbox.BOOST)) | sandbox.DESCEND
+                             if engine_off and not jet else flags)
+                if jet:
+                    aim_dir = ((control.x, control.y, control.z)
+                               if control and not flags & sandbox.MISSILE_VIEW else None)
+                else:
+                    _, aim_dir = self.shot_ray(vehicle)
                 finp = FlightInput.from_sandbox(
                     drive, eff_flags, aim_dir=aim_dir, kind=flight_spec.kind,
                     hover=(False if engine_off else (not bool(flags & sandbox.FLIGHT)))
                     if flight_spec.kind.value == 'helicopter' else None,
                 )
+                if jet:
+                    vx, _, vz = state.velocity
+                    terrain_ahead = None
+                    if engine_off or controller.state.throttle < JET_IDLE_THROTTLE:
+                        terrain_ahead = self.world.flight_terrain_ahead(x, z, vx, vz)
+                    finp = dataclasses.replace(
+                        finp, engine_off=engine_off, brake=bool(flags & sandbox.AIRBRAKE),
+                        yaw=float(bool(flags & sandbox.RUDDER_RIGHT)) - float(bool(flags & sandbox.RUDDER_LEFT)),
+                        free_look=bool(flags & sandbox.FREE_LOOK), terrain_ahead=terrain_ahead,
+                        landing_bounds=self.world.assets.bounds,
+                    )
                 velocity, spin = controller.step(
                     vehicle.pose, state.velocity, self.world.flight_spin(entity),
                     ground_y, finp, self.world.GRAVITY, dt,
                     bounds=self.world.movement_bounds(entity),
+                    damage_mask=getattr(vehicle, '_a10_damage', 0),
                 )
                 if self.world.set_flight_velocity(entity, velocity, spin, sandbox_landing=False):
                     flying.add(entity)
@@ -2967,8 +3098,59 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self.emit('rotor_state', entity, stopped=stopped,
                       visible_teams=mad_games.visible_teams(vehicle))
 
+    def _emit_jet_state(self, vehicle, now):
+        """Broadcast the visible jet's controls, including when watched from a tank."""
+        entity = vehicle.entity_id
+        if (entity in self.observer_entities or entity in self.practice_slots and entity not in self.practice_spawned
+                or now < getattr(vehicle, '_jet_next', 0.)):
+            return
+        vehicle._jet_next = now + .08
+        controller = self._aircraft_flights.get(entity)
+        engine = self.engines.get(entity)
+        stopped = (not vehicle.alive or getattr(vehicle, '_engine_off', False)
+                   or engine is not None and engine.destroyed)
+        control = self._active_sandbox_control(vehicle, now)
+        keys = control.held if control else 0
+        if controller is not None:
+            state = controller.state
+            pitch, roll, yaw = state.surfaces
+            throttle = state.throttle
+            x, y, z = vehicle.pose.position
+            height = y - (self.world.flight_height(x, z) if self.world else self.terrain.height(x, z))
+            # Passing a ridge at speed is not an approach.
+            gear = (state.launch_remaining > 0. and height <= 6.) or (state.landing and height < 12.)
+            flaps = state.airspeed * 3.6 < 185. or height < 12.
+            brake = state.braking
+        else:
+            ground = FlightInput.from_sandbox(self._active_control_flags(vehicle, now), keys)
+            pitch, roll = ground.pitch, ground.roll
+            yaw = int(bool(keys & sandbox.RUDDER_RIGHT)) - int(bool(keys & sandbox.RUDDER_LEFT))
+            throttle = max(0., ground.throttle_delta) * .35
+            brake = bool(keys & sandbox.AIRBRAKE)
+            gear = flaps = True
+        firing = now < getattr(vehicle, '_avenger_until', 0.)
+        missiles = _mavericks_loaded(vehicle)
+        flags = int(stopped) | int(flaps) << 1 | int(gear) << 2 | int(brake) << 3 | int(firing) << 4
+        damage = getattr(vehicle, '_a10_damage', 0)
+        # Last byte is signed ground travel biased by 128 (0 = wheels free).
+        # The approach sink rate in flags[7:5] drives each observer's own
+        # touchdown spring, even when the viewer is flying another aircraft.
+        motion = getattr(getattr(self, 'world', None), 'motion', {}).get(entity)
+        travel = 0
+        if motion is not None and gear:
+            vx, vy, vz = motion.velocity
+            if motion.grounded:
+                forward = vx * math.sin(vehicle.pose.yaw) + vz * math.cos(vehicle.pose.yaw)
+                travel = 128 + max(-127, min(127, round(2. * forward)))
+            else:
+                flags |= max(0, min(7, round(-vy))) << 5
+        self.emit('jet_state', entity, visible_teams=mad_games.visible_teams(vehicle),
+                  axes=tuple(round(100. * value) for value in (pitch, roll, yaw)),
+                  throttle=0 if stopped else round(100. * throttle), flags=flags, missiles=missiles,
+                  damage=damage, travel=travel, empty_wings=getattr(vehicle, '_a10_empty_wings', 0))
+
     def _emit_flight_hud(self, vehicle, controller, velocity, ground_y, now):
-        """Emit compact ~12.5 Hz flight telemetry for the WT-style helicopter HUD overlay."""
+        """Emit compact flight telemetry for the pilot and external model."""
         if now < getattr(vehicle, '_hud_next', 0.0):
             return
         vehicle._hud_next = now + 0.08
@@ -2982,25 +3164,28 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         shells = weapon.shells if weapon else ()
         cur_shell = self.shell_for(vehicle)
         missile_selected = cur_shell is not None and cur_shell.missile is not None
-        rocket_selected = (cur_shell is not None and cur_shell.missile is None
-                           and getattr(cur_shell, 'caliber', 0.0) >= 75.0)
+        rocket_selected = _flight_rocket(cur_shell)
         ammo_map = getattr(vehicle, 'ammo_by_shell', None) or {}
         def _count(s):
             return vehicle.ammo if s.compact_id == vehicle.shell_id else ammo_map.get(s.compact_id, 0)
         cannon_ammo = sum(
             _count(s) for s in shells
-            if s.missile is None and getattr(s, 'caliber', 0.0) < 75.0
+            if s.missile is None and not _flight_rocket(s)
         )
         missile_ammo = sum(
-            _count(s) for s in shells if s.missile is not None
+            _mavericks_loaded(vehicle) if getattr(s, 'tag', '') == _MAVERICK else _count(s)
+            for s in shells if s.missile is not None
         )
         rocket_ammo = sum(
             _count(s) for s in shells
-            if s.missile is None and getattr(s, 'caliber', 0.0) >= 75.0
+            if _flight_rocket(s)
         )
         flare_burst = getattr(vehicle, '_flare_burst', 0) > 0
         flare_rem = max(0.0, getattr(vehicle, '_flare_cd', 0.0) - now)
         engine_off = bool(getattr(vehicle, '_engine_off', False))
+        engine = self.engines.get(vehicle.entity_id)
+        engine_off = engine_off or bool(engine is not None and engine.destroyed)
+        kind = getattr(vehicle.definition, 'flight_kind', '')
         if controller is None:
             hud_flags = (
                 (2 if missile_selected else 0)
@@ -3010,26 +3195,48 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 | 64  # grounded / taxi mode
                 | (128 if engine_off else 0)
             )
-            coll_pct = 0
+            coll_pct = (35 if not engine_off and kind == 'jet'
+                        and self._active_control_flags(vehicle, now) & 3 == 1 else 0)
         else:
             state = controller.state
+            # The HUD uses bit 4 for the low-altitude LEVEL annunciator.
+            # Mouse steering stays active even on a powered strafing run.
+            levelling = state.instructor_active and (kind != 'jet' or state.landing)
             hud_flags = (
                 (1 if state.hover else 0)
                 | (2 if missile_selected else 0)
                 | (4 if flare_burst else 0)
                 | (8 if flare_rem > 0.0 else 0)
-                | (16 if state.instructor_active else 0)
+                | (16 if levelling else 0)
                 | (32 if rocket_selected else 0)
                 | (128 if engine_off else 0)
             )
             coll_pct = 0 if engine_off else max(0, min(100, int(round(state.throttle * 100.0))))
         cd_tenths = max(0, min(255, int(round(flare_rem * 10.0))))
+        aircraft_flags = int(kind in ('prop', 'jet')) | (int(kind == 'jet') << 1)
+        seeker_range = 0
+        seeker_point = None
+        vehicle._seeker_entity = None
+        if getattr(cur_shell, 'tag', '') == _MAVERICK:
+            aircraft_flags |= 4
+            lock, point = self._maverick_lock(vehicle, cur_shell)
+            vehicle._seeker_entity = lock
+            if point is not None:
+                seeker_range = round(math.dist(vehicle.pose.position, point))
+                aircraft_flags |= 8 if lock is not None else 16
+                if lock is not None:
+                    seeker_point = point
+        if controller and controller.state.braking:
+            aircraft_flags |= 32
+        if controller and controller.state.return_course is not None:
+            aircraft_flags |= 64
         self.emit(
             'flight_hud', vehicle.entity_id,
             speed_kmh=speed_kmh, alt_agl=alt_agl, vspeed_ms=float(vy),
             yaw_deg=yaw_deg, pitch_deg=pitch_deg, roll_deg=roll_deg,
             cannon_ammo=cannon_ammo, missile_ammo=missile_ammo, rocket_ammo=rocket_ammo,
             hud_flags=hud_flags, coll_pct=coll_pct, cd_tenths=cd_tenths,
+            aircraft_flags=aircraft_flags, seeker_range=seeker_range, seeker_point=seeker_point,
         )
 
     def _emit_aps_hud(self, vehicle, now: float, *, force: bool = False):
@@ -3069,7 +3276,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         raw_contacts = []
         suspended = self._suspended_entities()
         for other in self.vehicles.values():
-            if not other.alive or other.team == vehicle.team or other.entity_id in suspended:
+            if (not other.alive or other.team == vehicle.team or other.entity_id in suspended
+                    or mad_games.concealed(other, vehicle.team)
+                    or other.entity_id in getattr(self, 'practice_slots', ()) and other.entity_id not in self.practice_spawned):
                 continue
             ox, oy, oz = other.pose.position
             dx, dy, dz = ox - px, oy - py, oz - pz
@@ -3083,7 +3292,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             raw_contacts.append((0 if is_air else 1, dist, other, rel_deg, is_air, dx, dy, dz))
 
         # Reserve a slot for a manual lock in 15 vs 15, then prefer aircraft.
-        autoaim_eid = vehicle.autoaim_target
+        seeker = (getattr(vehicle.definition, 'flight_kind', '') == 'jet'
+                  and getattr(self.shell_for(vehicle), 'tag', '') == _MAVERICK)
+        autoaim_eid = getattr(vehicle, '_seeker_entity', None) if seeker else vehicle.autoaim_target
         raw_contacts.sort(key=lambda item: (item[2].entity_id != autoaim_eid, item[0], item[1]))
         raw_contacts = raw_contacts[:12]
 
@@ -3095,7 +3306,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if autoaim_eid and other.entity_id == autoaim_eid:
                 locked_idx = idx
                 break
-        if locked_idx == 0xFF:
+        if locked_idx == 0xFF and not seeker:
             for idx, (_, dist, other, _, is_air, _, _, _) in enumerate(raw_contacts):
                 if is_air:
                     locked_idx = idx
@@ -3297,6 +3508,27 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                  if vehicle.definition else self.shell)
         return gravity.projectile(shell) if self.gravity_mode else shell
 
+    def _select_a10_weapon(self, vehicle, now):
+        """The belt, missile rails and rocket pods reload independently."""
+        # A shell selection can arrive before the polling frame that
+        # releases the old trigger. Never fire a new store on that click.
+        if vehicle.autocannon is not None:
+            control = self._active_sandbox_control(vehicle, now)
+            if control is not None and control.held & sandbox.FIRE_HELD:
+                vehicle._jet_trigger_latched = True
+        saved = getattr(vehicle, '_a10_magazines', {}).pop(vehicle.shell_id, None)
+        clip, until, kind, total = saved or (vehicle.clip_size, 0., 'interval', 0.)
+        if not clip and until <= now:
+            clip = vehicle.clip_size
+        vehicle.clip = min(clip, vehicle.ammo, vehicle.clip_size)
+        vehicle.reload_kind = kind
+        vehicle.reload_at = until if until > now else 0.
+        vehicle.reload_total = total if until > now else 0.
+        vehicle.next_shell = 0
+        self.emit('shell_selected', vehicle.entity_id, shell=vehicle.shell_id)
+        self.emit('ammo', vehicle.entity_id)
+        self.emit('reload', vehicle.entity_id, delay=max(0., until-now), total=vehicle.reload_total)
+
     def select_shell(self, account_id, setting, shell_id, now=None):
         self.step(time.monotonic() if now is None else now)
         vehicle = self.vehicle_for(account_id)
@@ -3315,7 +3547,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 ))
             )
         )
-        if setting==1 and not dual_weapon_switch:
+        a10 = getattr(vehicle.definition, 'name', '') == _A10
+        if setting==1 and not dual_weapon_switch and not a10:
             vehicle.next_shell = shell_id
             return True
         if shell_id==vehicle.shell_id:
@@ -3328,6 +3561,14 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             # Apply the new type immediately after its last scheduled round.
             vehicle.next_shell = 0
             vehicle.burst_switch_shell = shell_id
+            return True
+        if a10:
+            if not hasattr(vehicle, '_a10_magazines'):
+                vehicle._a10_magazines = {}
+            vehicle._a10_magazines[vehicle.shell_id] = (
+                vehicle.clip, vehicle.reload_at, vehicle.reload_kind, vehicle.reload_total)
+            switch_shell(vehicle, shell_id)
+            self._select_a10_weapon(vehicle, self.simulation_time)
             return True
         old_clip, old_reload_at = vehicle.clip, vehicle.reload_at
         switch_shell(vehicle, shell_id)
@@ -3423,6 +3664,25 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         player = self.players.get(vehicle.account_id)
         held = player is not None and player.attached and player.loaded and now < barrel.held_until
+        # Pilot frames include the current trigger state every 40 ms. Use
+        # one fire path after projectile integration, never a second shot
+        # from the longer-lived generic autocannon lease after mouse-up.
+        if getattr(vehicle.definition, 'name', '') == _A10 and player is not None:
+            ctl = self._active_sandbox_control(vehicle, now)
+            # Blitz can suppress its tank fire RPC when the marker is
+            # outside the tank map. The pilot trigger also drives the
+            # rails and pods. _fire_vehicle debounces the native RPC and
+            # latches a Maverick until release, including the last rail.
+            if ctl is not None:
+                held = player.loaded and bool(ctl.held & sandbox.FIRE_HELD)
+            elif self.shell_for(vehicle).tag != _AVENGER:
+                held = False
+            # The stock fire RPC can lead the corresponding pilot frame.
+            # Once its press was observed, the next release is authoritative.
+            if held and ctl is not None:
+                vehicle._maverick_release_at = 0.
+            elif not held and now >= getattr(vehicle, '_maverick_release_at', 0.):
+                vehicle._jet_trigger_latched = False
         if barrel.locked or (barrel.heat and (
                 player is not None and not held or barrel.last_round is None
                 or now - barrel.last_round > .22)):
@@ -3484,7 +3744,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 or vehicle.clip<=0 or vehicle.burst_pending):
             return
         barrel = vehicle.autocannon
-        if barrel is not None and barrel.locked:
+        if (barrel is not None and barrel.locked
+                and (getattr(vehicle.definition, 'name', '') != _A10 or self.shell_for(vehicle).tag == _AVENGER)):
             return
         if self.gun_destroyed(vehicle):
             # Native 0x182c050 refuses a destroyed gun; never trust the client.
@@ -3493,6 +3754,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         shell = self.shell_for(vehicle)
         if shell is None:
             raise ValueError('No shell configuration for this vehicle')
+        if getattr(vehicle, '_jet_trigger_latched', False):
+            return
         # Sandbox rule: an ACTIVE Tungsten Rounds snapshots its damage range into
         # this projectile's own Shell now; the impact still draws one uniform
         # roll. Its shot effect is only the tracer visual, carried by the shot
@@ -3510,9 +3773,30 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if self._is_boss(vehicle):
             shell = dataclasses.replace(shell, damage=shell.damage * big_boss.SHELL_DAMAGE)
         is_flight = bool(getattr(vehicle.definition, 'flight_kind', ''))
-        is_rocket = (shell.missile is None and getattr(shell, 'caliber', 0.0) >= 75.0 and is_flight)
+        is_rocket = is_flight and _flight_rocket(shell)
         pod_origin = None
-        if is_flight and shell.missile is not None:
+        tag = getattr(shell, 'tag', '')
+        if tag == _MAVERICK:
+            # L08, R08, L09, R09, L10, R10. The middle pair sits lower.
+            slots = _maverick_slots(vehicle)
+            if not slots:
+                return
+            slot = slots[0]
+            side = 1. if slot % 2 else -1.
+            rail = min(2, slot // 2)
+            pod_origin = self._flight_pod_origin(vehicle, side * (4.02 - .37 * rail),
+                                                 1.494, 1.451 if rail == 1 else 1.731)
+            vehicle._jet_trigger_latched = True
+            control = self._active_sandbox_control(vehicle, now)
+            pressed = control is not None and control.held & sandbox.FIRE_HELD
+            # Allow three 40 ms pilot reports if the RPC arrived first.
+            vehicle._maverick_release_at = 0. if pressed else now + .12
+        elif tag == _HYDRA:
+            lost = airframe.missing_stores(vehicle)
+            if lost == 3:
+                return
+            pod_origin = self._flight_pod_origin(vehicle, 4.733 if lost == 1 else -4.733, .874, 1.737)
+        elif is_flight and shell.missile is not None:
             side = -getattr(vehicle, '_vikhr_side', -1.0)
             vehicle._vikhr_side = side
             pod_origin = self._flight_pod_origin(vehicle, side * 2.74, 1.35, 1.05)
@@ -3528,11 +3812,20 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             tandem_state.stop(now)
             self._consumables(vehicle, now)
             shell = dataclasses.replace(shell, damage=shell.damage * voidbreaker.TANDEM_FIRST_DAMAGE_SCALE)
+        is_avenger = getattr(shell, 'tag', '') == _AVENGER
         origin,velocity,fired_shell = self._launch(
-            vehicle, shell, now, keep_aim=salvo_pair or tandem_fired or is_rocket,
+            vehicle, shell, now, keep_aim=salvo_pair or tandem_fired or is_rocket or is_avenger,
             origin_override=pod_origin,
-            dispersion_scale=2.6 if is_rocket else 1.0,
+            dispersion_scale=2.6 if is_rocket else (1.65 if is_avenger else 1.0),
         )
+        if is_avenger and self.world is not None and vehicle.entity_id in self._aircraft_flights:
+            spd = math.hypot(*velocity)
+            if spd > 1e-3:
+                recoil = -0.20 / spd
+                self.world.add_flight_velocity(
+                    vehicle.entity_id,
+                    (velocity[0] * recoil, velocity[1] * recoil, velocity[2] * recoil),
+                )
         if barrel is not None and shell.missile is None and not is_rocket:
             barrel.fired(now)
         weapon = vehicle.definition.weapon if vehicle.definition else None
@@ -3583,11 +3876,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         if is_rocket:
             shot_effect = 13  # hugeHighExplosive bright fiery rocket tracer + trail
-            # Fire left pod rocket, then immediately pair with right B-8V20A pod (Л+П salvo!)
+            # Spend one round from each pod if both are available.
             self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect,
                             uprising.DUPLET_SHOOTING if barrel is not None else 1)
-            if vehicle.ammo > 0:
-                r_origin = self._flight_pod_origin(vehicle, 2.01, 1.85, 1.05)
+            if vehicle.ammo > 0 and vehicle.clip > 0 and (tag != _HYDRA or not lost):
+                r_origin = (self._flight_pod_origin(vehicle, 4.733, .874, 1.737) if tag == _HYDRA
+                            else self._flight_pod_origin(vehicle, 2.01, 1.85, 1.05))
                 origin2, velocity2, fired_shell2 = self._launch(
                     vehicle, shell, now, keep_aim=False,
                     origin_override=r_origin, dispersion_scale=2.4,
@@ -3595,12 +3889,26 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self._emit_shot(vehicle, fired_shell2, origin2, velocity2, now, shot_effect, 0)
             self._after_magazine_shot(vehicle, now, missile_shot=False, rocket_shot=True)
             return
+        if is_avenger:
+            # The stock gun predicts only the first click and may reject
+            # even that outside tank bounds. Trigger the pilot's Wwise
+            # burst explicitly. One clip covers several physical rounds.
+            seq = getattr(vehicle, '_avenger_fx_seq', 0) if now < getattr(vehicle, '_avenger_until', 0.) else 0
+            vehicle._avenger_fx_seq = seq + 1
+            count = uprising.DUPLET_SHOOTING if seq % 3 == 0 else 0
+            self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect, count)
+            self._after_magazine_shot(vehicle, now, missile_shot=False, rocket_shot=False)
+            return
         self._emit_shot(vehicle, fired_shell, origin, velocity, now, shot_effect,
                         uprising.DUPLET_SHOOTING if barrel is not None and shell.missile is None else 1)
         self._after_magazine_shot(vehicle, now, missile_shot=shell.missile is not None, rocket_shot=False)
 
     def _after_magazine_shot(self, vehicle, now, switched=0, *, missile_shot=False, rocket_shot=False):
         switched = switched or switch_empty_shell(vehicle)
+        a10 = getattr(vehicle.definition, 'name', '') == _A10
+        if switched and a10:
+            self._select_a10_weapon(vehicle, now)
+            return
         if switched:
             self.emit('shell_selected', vehicle.entity_id, shell=switched)
         # Berserk affects both cycles; NewAutoloader only the intershot.
@@ -3609,14 +3917,24 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if vehicle.tandem_reload_override > 0.0:
             delay = vehicle.tandem_reload_override
             vehicle.tandem_reload_override = 0.0
-        elif missile_shot and vehicle.autocannon is not None:
+        elif missile_shot and (a10 or vehicle.autocannon is not None):
             delay = max(delay, 1.6)
-        elif rocket_shot and vehicle.autocannon is not None:
+        elif rocket_shot and (a10 or vehicle.autocannon is not None):
             delay = 0.10
-        vehicle.reload_at = now+delay
+        elif a10 and not missile_shot and vehicle.clip > 0:
+            delay = AVENGER_INTERVAL
+        belt = a10 and not missile_shot and not rocket_shot and vehicle.clip > 0
+        # Carry at most one tick of scheduling error. Without this, 45 ms
+        # rounds up to 50 ms for every shot on a 60 Hz simulation.
+        prev = getattr(vehicle, '_avenger_due', 0.)
+        base = prev if belt and 0. <= now - prev < self.STEP else now
+        vehicle.reload_at = base + delay
+        if a10:
+            vehicle._avenger_due = vehicle.reload_at if belt else 0.
         vehicle.reload_total = delay
         self.emit('ammo', vehicle.entity_id)
-        self.emit('reload', vehicle.entity_id, delay=delay)
+        if not belt:
+            self.emit('reload', vehicle.entity_id, delay=delay)
 
     def _training_bot_fire(self, bot, target, now, ai=None):
         """Fire only when the server collision query actually sees the target."""
@@ -3771,7 +4089,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         return braking*surface
 
     def _flight_pod_origin(self, vehicle, lateral: float, forward: float, up: float):
-        """World-space launch origin on a helicopter wing pylon (lateral>0 = right)."""
+        """Transform the hardpoint into the same frame as the rendered airframe."""
+        if getattr(vehicle.definition, 'name', '') == _A10:
+            p = vehicle.pose
+            offset = matrix(p.yaw, p.pitch, p.roll) @ (lateral, up, forward)
+            return tuple(float(x + d) for x, d in zip(p.position, offset))
         px, py, pz = vehicle.pose.position
         sy, cy = math.sin(vehicle.pose.yaw), math.cos(vehicle.pose.yaw)
         return (
@@ -3815,6 +4137,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if self.proving_ground:
             self.proving_ground.fired(vehicle, self.next_shot)
         origin,barrel_direction = self.shot_ray(vehicle)
+        sight_origin = origin
         if origin_override is not None:
             origin = origin_override
         base_direction = anchor_direction if anchor_direction is not None else barrel_direction
@@ -3827,6 +4150,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         velocity = tuple(v*shell.speed for v in direction)
         self.projectiles[self.next_shot] = Projectile(self.next_shot,vehicle.entity_id,
             shell,origin,velocity,now,recon_tracking=self.recon is not None)
+        if getattr(shell, 'tag', '') == _MAVERICK:
+            projectile = self.projectiles[self.next_shot]
+            projectile.fnf_entity, projectile.fnf_pos = self._maverick_lock(
+                vehicle, shell, (sight_origin, base_direction))
+            if projectile.fnf_entity is not None:
+                projectile.fnf_generation = self.vehicles[projectile.fnf_entity].generation
         if self.gravity_mode and shell.missile is None:
             self._gravity_shell_impulse(vehicle, shell, barrel_direction, recoil=True)
         return origin,velocity,shell
@@ -3883,6 +4212,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _emit_shot(self, vehicle, shell, origin, velocity, now, shot_effect, shooting_count=1):
         self._end_vehicle_cloak(vehicle, now)
+        tag = getattr(shell, 'tag', '')
+        if tag == _AVENGER:
+            vehicle._avenger_until = now + .18
+        # A missile or pod launch shouldn't also play the gun's firing event.
+        launch = tag in (_MAVERICK, _HYDRA) and shooting_count != 0
+        if launch:
+            shooting_count = 0
         if getattr(shell, 'railgun', False):
             shot_effect = big_boss.MEGASHOT_EFFECT
         self.projectiles[self.next_shot].trace_effect = shot_effect
@@ -3890,6 +4226,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                   velocity=velocity,gravity=shell.gravity,at=now,
                   shell_id=shell.compact_id,effect_index=shot_effect,
                   ammo_after=vehicle.ammo,
+                  **({'a10_gun': True} if tag == _AVENGER else {}),
+                  **({'a10_launch': 1 if tag == _MAVERICK else 2} if launch else {}),
                   **({'shooting_count':shooting_count} if shooting_count != 1 else {}),
                   **({'guided':True} if shell.missile is not None else {}))
 
@@ -3920,7 +4258,59 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         return projectile.impact(point, tuple(v/speed for v in projectile.velocity),
                                  at=start_time+nearest*(projectile.time-start_time), collision=True)
 
+    @staticmethod
+    def _maverick_point(target):
+        x, y, z = target.pose.position
+        return x, y + 1.1, z
+
+    def _maverick_lock(self, shooter, shell, ray=None):
+        """One boresight query for both the pilot's preview and launch snapshot."""
+        origin, direction = ray if ray is not None else self.shot_ray(shooter)
+        limit = min(950., shell.max_distance)
+        threshold = math.cos(math.radians(15.))
+        suspended = self._suspended_entities()
+        best = None
+        for entity, target in self.vehicles.items():
+            if (not target.alive or target.team == shooter.team or entity in suspended
+                    or entity in self.observer_entities or mad_games.concealed(target, shooter.team)
+                    or entity in self.practice_slots and entity not in self.practice_spawned
+                    or target.account_id is not None and not self._player_attached(target)
+                    or self.proving_ground and not self.proving_ground.can_hit(shooter, target)):
+                continue
+            point = self._maverick_point(target)
+            delta = tuple(t - o for t, o in zip(point, origin))
+            distance = math.hypot(*delta)
+            if not 15. <= distance <= limit:
+                continue
+            cosine = sum(a*b for a, b in zip(delta, direction)) / distance
+            if cosine < threshold:
+                continue
+            rank = (entity == shooter.autoaim_target, cosine, -distance)
+            if best is not None and best[0] >= rank:
+                continue
+            if self.world is not None and self.world.static_segment(origin, point)[0] is not None:
+                continue
+            best = rank, entity, point
+        if best is not None:
+            return best[1], best[2]
+        if self.world is not None:
+            end = tuple(o + limit*d for o, d in zip(origin, direction))
+            obstacle, _, point = self.world.static_segment(origin, end)
+            if obstacle is not None:
+                return None, point
+        return None, None  # sky: fly straight without silently acquiring a later target
+
     def _missile_target(self, projectile):
+        if projectile.shell.tag == _MAVERICK:
+            # Never follow the pilot's subsequent gun motion or a fresh vehicle
+            # that reused the locked entity ID. Coast to the last observed point.
+            target = self.vehicles.get(projectile.fnf_entity)
+            if target is not None and target.alive and target.generation == projectile.fnf_generation:
+                projectile.fnf_pos = self._maverick_point(target)
+            else:
+                projectile.fnf_entity = None
+            return projectile.fnf_pos
+
         shooter = self.vehicles[projectile.shooter]
         player = self.players.get(shooter.account_id)
         if not (player and self._player_attached(shooter) and shooter.alive):
@@ -4027,7 +4417,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self._emit_pump(vehicle,now)
 
     def _has_damaged_modules(self, vehicle):
-        return (any(s.critical for s in vehicle.tracks.values())
+        return (getattr(vehicle, '_a10_damage', 0) != 0
+                or any(s.critical for s in vehicle.tracks.values())
                 or (vehicle.entity_id in self.guns and self.guns[vehicle.entity_id].damaged)
                 or (vehicle.entity_id in self.engines and self.engines[vehicle.entity_id].health
                     < self.engines[vehicle.entity_id].spec.max_health)
@@ -5093,6 +5484,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             damage = self._damage_health(target, damage, event.shooter, fire_at, shell_hit=True,
                                          hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect),
                                          ammo_bay_exploded=bool(detonate_ammo_rack and enemy))
+            if getattr(target.definition, 'name', '') == _A10 and result.hit is not None:
+                self._apply_a10_part_damage(target, result.hit.point, damage,
+                                            hit_state=getattr(event, 'target_state', None) if direct else hit_state)
             if (self.sense_match and direct and damage and enemy and shooter.alive
                     and shell is not None and shell.healing_level is not None):
                 level = shell.healing_level
@@ -5336,6 +5730,70 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self._bomber_blast(target, death_blast, health_before_hit, at)
         return damage
 
+    def _apply_a10_part_damage(self, vehicle, world_point, value, *, is_impact=False,
+                               local_point=None, hit_state=None):
+        """Detach A-10A wing/tail structure based on 3D hit/impact location."""
+        if getattr(vehicle.definition, 'name', '') != _A10:
+            return 0
+        dmg = getattr(vehicle, '_a10_damage', 0)
+        if not vehicle.alive:
+            self._set_airframe_damage(vehicle, 0x0F)
+            return 0x0F
+        if ((world_point is None and local_point is None) or getattr(vehicle, 'sandbox_god_mode', False)
+                or value < (14. if is_impact else 160.)):
+            return 0
+        if local_point is None:
+            p = vehicle.pose if hit_state is None else hit_state.pose
+            rot = getattr(hit_state, 'rotation', None)
+            if rot is None:
+                rot = matrix(p.yaw, p.pitch, p.roll)
+            local_point = (np.asarray(world_point) - p.position) @ rot
+        bit = airframe.section(local_point[0], local_point[2], impact=True)
+        if not bit or dmg & bit:
+            return 0
+        stores = bit & 3 and getattr(vehicle.definition, 'weapon', None)
+        if stores:
+            self._discard_wing_stores(vehicle, bit)
+        self._set_airframe_damage(vehicle, dmg | bit)
+        if stores:
+            if switch_empty_shell(vehicle):
+                self._select_a10_weapon(vehicle, self.simulation_time)
+            else:
+                self.emit('ammo', vehicle.entity_id)
+        return bit
+
+    def _discard_wing_stores(self, vehicle, bit):
+        """Remove the occupied rails and pod before changing the wing mask."""
+        missing = airframe.missing_stores(vehicle)
+        if missing & bit:
+            return
+        rails = _maverick_slots(vehicle)
+        mags = getattr(vehicle, '_a10_magazines', {})
+        unlimited = self.unlimited_ammo or self.practice and vehicle.account_id is not None
+        for shell in vehicle.definition.weapon.shells:
+            per_side = airframe.PER_WING.get(shell.tag)
+            if not per_side:
+                continue
+            sid = shell.compact_id
+            stock = vehicle.ammo_by_shell.get(sid, 0)
+            if not stock:
+                continue
+            saved = mags.get(sid)
+            selected = sid == vehicle.shell_id
+            clip = vehicle.clip if selected else (saved[0] if saved else stock)
+            if shell.tag == _MAVERICK:
+                lost = sum(1 for i in rails if bit == 1 << (i % 2))
+            else:  # LAU-61 pods fire in pairs until a wing is lost.
+                lost = clip if missing else (clip + int(bit == 2)) // 2
+            capacity = 0 if missing else per_side
+            remaining = min(capacity, stock if unlimited else max(0, stock - lost))
+            vehicle.ammo_by_shell[sid] = remaining
+            clip = min(remaining, max(0, clip - lost))
+            if selected:
+                vehicle.clip, vehicle.ammo = clip, remaining
+            elif saved:
+                mags[sid] = (clip, *saved[1:])
+
     def _fall_impacts(self, impacts, at):
         """Apply contact-episode fractions through the normal HP/death path."""
         if self.gravity_mode or getattr(self, 'football_rules', None) is not None:
@@ -5344,9 +5802,21 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle = self.vehicles[impact['entity']]
             if not vehicle.alive or self._protected_jump_contact(vehicle.entity_id):
                 continue
+            clipped = 0
+            if getattr(vehicle.definition, 'name', '') == _A10:
+                clipped = self._apply_a10_part_damage(
+                    vehicle, impact.get('point'), float(impact.get('speed', 0.0)), is_impact=True,
+                    local_point=impact.get('local_point'),
+                )
             raw = vehicle.max_health*impact['fraction'] + self.fall_hp_carry.get(vehicle.entity_id,0.)
             damage = math.floor(raw+.5)
+            # Carry only fractional HP. A structural damage cap forgives
+            # the excess, it must never become debt on the next contact.
             self.fall_hp_carry[vehicle.entity_id] = raw-damage
+            if clipped in (1, 2):
+                damage = min(damage, int(vehicle.max_health * 0.32))
+            elif clipped in (4, 8):
+                damage = min(damage, int(vehicle.max_health * 0.22))
             source = None
             if self.boss_effects is not None:
                 if self._is_boss(vehicle):
@@ -5357,6 +5827,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if impact['kind'] == 'terrain' or at >= expires:
                     self.boss_effects.impulses.pop(vehicle.entity_id, None)
             applied = self._damage_health(vehicle,damage,source,at,shell_hit=False,kinetic=True)
+            if getattr(vehicle.definition, 'name', '') == _A10 and not vehicle.alive:
+                self._set_airframe_damage(vehicle, 0x0F)
             self.emit('fall_impact',vehicle.entity_id,side=impact['kind'],
                       speed=impact['speed'],damage_speed=impact.get('damage_speed',impact['speed']),
                       point=impact['point'],
@@ -6390,6 +6862,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         shot_age = None if vehicle.last_shot_at is None else now - vehicle.last_shot_at
         gun_state = self.guns.get(vehicle.entity_id)
         barrel = vehicle.autocannon
+        if (barrel and getattr(vehicle.definition, 'name', '') == _A10
+                and self.shell_for(vehicle).tag != _AVENGER):
+            barrel = None
         return dispersion_tangent(getattr(vehicle.definition, 'aiming', None), shot_age=shot_age,
                                   factor=vehicle.effective_dispersion_factor * (barrel.dispersion if barrel else 1.),
                                   aim_factor=vehicle.effective_aiming_time_factor,
@@ -6457,6 +6932,13 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self.emit('reload',vehicle.entity_id,delay=0.,total=vehicle.reload_total)
                 self._emit_pump(vehicle,now)
             elif vehicle.reload_at and now + 1e-9 >= vehicle.reload_at and not vehicle.burst_pending:
+                if (vehicle.clip and vehicle.reload_kind == 'interval'
+                        and getattr(vehicle.definition, 'name', '') == _A10
+                        and self.shell_for(vehicle).tag == _AVENGER):
+                    # Only the full belt reload should cause an Avatar 12
+                    # transition. The HUD count was sent with the shot.
+                    vehicle.reload_at = 0.
+                    continue
                 switched = finish_magazine_reload(vehicle)
                 if switched:
                     self.emit('shell_selected',vehicle.entity_id,shell=switched)
@@ -6522,6 +7004,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self._emit_aps_hud(vehicle, now)
                 if has_aircraft and getattr(vehicle.definition, 'flight_kind', '') == 'helicopter':
                     self._emit_rotor_state(vehicle, now)
+                elif has_aircraft and getattr(vehicle.definition, 'flight_kind', '') == 'jet':
+                    self._emit_jet_state(vehicle, now)
                 if (vehicle.entity_id in flying or vehicle.entity_id == loop_entity
                         or vehicle.entity_id in self.observer_entities):
                     continue

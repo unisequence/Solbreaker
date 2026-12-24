@@ -17,6 +17,7 @@ void sb_flight_hud_set_visible(int visible);
 
 /* Called from sandbox_client.c set_battle_fov with live native sniper camera state. */
 void sb_flight_hud_set_sniper(int sniper);
+void sb_flight_hud_track(float x, float y);
 
 /* Called from dx11_hook.c during Present before flipping the swap chain. */
 void sb_flight_hud_render(void *context, void *swapchain, UINT width, UINT height);
@@ -26,6 +27,7 @@ void sb_flight_hud_on_resize(void);
 
 /* Returns 1 while live flight telemetry is active (helicopter/aircraft in battle). */
 int sb_flight_hud_is_active(void);
+int sb_flight_hud_is_jet(void);
 
 /* Returns smoothed helicopter yaw rate in deg/s (positive = turning right). */
 float sb_flight_hud_yaw_rate(void);
@@ -41,5 +43,9 @@ float sb_flight_hud_rotor_rpm(void);
 
 /* Returns 1 when helicopter/aircraft engine is shut down via 'I'. */
 int sb_flight_hud_engine_off(void);
+
+/* A launch acknowledgement is consumed only in the focused battle view. */
+int sb_flight_hud_in_seeker(void);
+void sb_flight_hud_leave_seeker(void);
 
 #endif

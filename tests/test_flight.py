@@ -44,6 +44,7 @@ def _simulate(
     ground=0.0,
     gravity=9.81,
     bounds=None,
+    damage_mask=0,
 ):
     R = matrix(yaw, pitch, roll)
     p = np.asarray(pos, dtype=float)
@@ -54,7 +55,7 @@ def _simulate(
         inp = input_fn(i, p, v, R) if callable(input_fn) else input_fn
         v, spin = ctrl.step(
             pose, v, spin, ground, inp, gravity, dt,
-            bounds=bounds, rotation=R, apply_gravity=True,
+            bounds=bounds, rotation=R, apply_gravity=True, damage_mask=damage_mask,
         )
         p = p + np.asarray(v, dtype=float) * dt
         R = _integrate_rotation(R, spin, dt)
@@ -113,12 +114,177 @@ class FlightControllerTests(TestCase):
         self.assertLess(p[1], 56.0)
         self.assertLess(v[1], -3.0)
 
-        dive_ctrl = FlightController(JET_PLANE_SPEC, FlightState(mode=ControlMode.DIRECT, throttle=0.5))
-        _, v_dive, _, _ = _simulate(
-            dive_ctrl, 60, FlightInput(), pos=(0.0, 220.0, 0.0),
-            vel=(0.0, -30.0, 52.0), pitch=math.radians(30.0),  # +pitch = nose down in BigWorld
-        )
-        self.assertGreater(math.hypot(*v_dive), 68.0)
+        # Compare at the same initial speed and throttle. At the old 60 m/s
+        # start the scaled jet is already faster than its half-power dive.
+        cruise = JET_PLANE_SPEC.cruise_speed
+        def speed_after(pitch):
+            jet = FlightController(JET_PLANE_SPEC, FlightState(mode=ControlMode.DIRECT, throttle=0.5))
+            _, velocity, _, _ = _simulate(
+                jet, 60, FlightInput(), pos=(0., 220., 0.),
+                vel=(0., -cruise * math.sin(pitch), cruise * math.cos(pitch)), pitch=pitch,
+            )
+            return math.hypot(*velocity)
+        dive = speed_after(math.radians(30.))
+        self.assertGreater(dive, cruise + 3.)
+        self.assertGreater(dive, speed_after(0.) + 5.)
+
+    def test_jet_holds_level_after_launch_with_stock_downward_camera(self):
+        pitch = math.radians(-15.)
+        ctrl = FlightController(JET_PLANE_SPEC, FlightState(
+            throttle=.78, launch_remaining=2.25, launch_pitch=pitch))
+        def launch(i, *_):
+            return FlightInput(aim_dir=(0., math.sin(pitch), math.cos(pitch)), pitch=float(i < 9))
+        pos, vel, spin, orientation = _simulate(
+            ctrl, 205, launch, pos=(0., 0., 0.), vel=(0., 20., 32.), pitch=math.radians(7.))
+        self.assertGreater(pos[1], 30.)
+        self.assertLess(pos[1], 50.)
+        self.assertLess(abs(vel[1]), .1)
+        self.assertLess(math.hypot(*spin), .01)
+        self.assertGreater(orientation[2, 2], .999)
+
+    def test_jet_camera_turn_holds_altitude_and_settles_without_roll_reversal(self):
+        for side in (-1., 1.):
+            ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=.78))
+            banks = []
+            def turn(i, p, v, r):
+                banks.append(-r[1, 0] * side)
+                return FlightInput(aim_dir=(side, 0., 0.))
+            pos, _, spin, orientation = _simulate(ctrl, 165, turn)
+            self.assertGreater(max(banks), .65)
+            self.assertGreater(min(banks), -.02)
+            self.assertLess(abs(pos[1] - 60.), 5.)
+            self.assertLess(math.hypot(*spin), .02)
+            self.assertGreater(side * orientation[0, 2], .999)
+
+    def test_missing_wing_overpowers_mouse_aim_but_fin_loss_allows_recovery(self):
+        for side, bit in ((-1, 1), (1, 2)):
+            with self.subTest(side=side):
+                ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=.78))
+                inp = FlightInput(aim_dir=(0., 0., 1.))
+                samples = []
+                def record(i, p, v, rotation):
+                    samples.append(rotation.copy())
+                    return inp
+                pos, _, _, rot = _simulate(ctrl, 180, record, pos=(0., 180., 0.),
+                                           dt=1./60., damage_mask=bit)
+                self.assertGreater(-side * samples[60][1, 0], .6)
+                self.assertLess(rot[1, 1], -.6)
+                self.assertLess(pos[1], 165.)
+                self.assertFalse(ctrl.state.landing)
+                ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=.78))
+                _, _, _, rot = _simulate(ctrl, 180, inp, dt=1./60., damage_mask=bit << 2)
+                self.assertGreater(side * rot[0, 2], .1)
+                self.assertGreater(rot[1, 1], .75)
+
+    def test_powered_jet_follows_mouse_or_stick_down_to_contact(self):
+        for command in (FlightInput(aim_dir=(0., -.16, .99), terrain_ahead=80.),
+                        FlightInput(pitch=-1., terrain_ahead=80.)):
+            with self.subTest(command=command):
+                def dive(height):
+                    ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=.78))
+                    result = _simulate(ctrl, 65, command, pos=(0., height, 0.),
+                                       vel=(0., -5., 48.), dt=1./60.)
+                    self.assertFalse(ctrl.state.landing)
+                    return result
+
+                low, high = dive(2.), dive(102.)
+                # No collision solver here. The instructor must let Rapier
+                # handle contact instead of changing pitch or sink rate.
+                self.assertLess(low[0][1], 0.)
+                self.assertLess(low[1][1], -4.)
+                np.testing.assert_allclose(low[0], high[0] - (0., 100., 0.), atol=1e-8)
+                for a, b in zip(low[1:], high[1:]):
+                    np.testing.assert_allclose(a, b, atol=1e-8)
+
+    def test_jet_can_strafe_level_below_old_floor_and_dive_in_boundary_turn(self):
+        ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=.78))
+        pos, vel, _, _ = _simulate(ctrl, 180, FlightInput(aim_dir=(0., 0., 1.), terrain_ahead=30.),
+                                    pos=(0., 2., 0.), dt=1./60.)
+        self.assertAlmostEqual(pos[1], 2.)
+        self.assertAlmostEqual(vel[1], 0.)
+        cmd = FlightInput(aim_dir=(0., -.15, .99), landing_bounds=(-250., -250., 250., 250.))
+        _simulate(ctrl, 1, cmd, pos=(0., 7., 600.), bounds=(-650., -650., 650., 650.))
+        self.assertIsNotNone(ctrl.state.return_course)
+        self.assertLess(ctrl.state.surfaces[0], -.1)
+
+    def test_idle_jet_returns_to_real_landing_area(self):
+        ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=0.))
+        inp = FlightInput(aim_dir=(0., 0., 1.), landing_bounds=(-250., -250., 250., 250.))
+        approach = []
+        def record(i, p, v, rotation):
+            approach.append((p.copy(), ctrl.state.landing))
+            return inp
+        _simulate(ctrl, 1050, record, pos=(0., 45., 410.), vel=(0., 0., 43.),
+                  bounds=(-650., -650., 650., 650.))
+        self.assertTrue(any(land for _, land in approach))
+        self.assertLess(max(p[2] for p, _ in approach), 650.)
+        self.assertGreater(min(p[1] for p, land in approach if p[2] > 250.), 10.)
+        self.assertFalse(any(land and p[2] > 250. for p, land in approach))
+
+    def test_jet_airbrake_and_power_off(self):
+        normal = FlightController(JET_PLANE_SPEC)
+        braking = FlightController(JET_PLANE_SPEC)
+        _, vel, _, _ = _simulate(normal, 40, FlightInput())
+        _, slower, _, _ = _simulate(braking, 40, FlightInput(brake=True))
+        self.assertTrue(braking.state.braking)
+        self.assertLess(math.hypot(*slower), math.hypot(*vel) - 8.)
+        pos, _, _, _ = _simulate(braking, 90, FlightInput(throttle_delta=1., engine_off=True))
+        self.assertEqual(braking.state.throttle, 0.)
+        self.assertTrue(braking.state.landing)
+        self.assertLess(pos[1], 48.)
+
+    def test_jet_turns_back_from_sides_and_corners_before_losing_airspeed(self):
+        bounds = (-255., -255., 255., 255.)
+        for angle in (0., 20., 45., 90., 155., 225., 315.):
+            with self.subTest(angle=angle):
+                ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=.78))
+                yaw = math.radians(angle)
+                aim = (math.sin(yaw), 0., math.cos(yaw))
+                speeds, positions, turns = [], [], []
+
+                def hold(i, p, v, rotation):
+                    speeds.append(math.hypot(*v))
+                    positions.append(max(abs(p[0]), abs(p[2])))
+                    turns.append(ctrl.state.return_course is not None)
+                    return FlightInput(aim_dir=aim)
+
+                _simulate(ctrl, 450, hold, vel=tuple(x*53. for x in aim), yaw=yaw, bounds=bounds)
+                self.assertIn(True, turns)
+                self.assertIn(False, turns[turns.index(True):])
+                self.assertLess(max(positions), 239.)
+                self.assertGreater(min(speeds), 2.*JET_PLANE_SPEC.stall_speed)
+                self.assertLessEqual(sum(b and not a for a, b in zip(turns, turns[1:])), 2)
+
+    def test_jet_idle_approach_turns_in_before_the_border_and_flares(self):
+        bounds = (-256., -251., 260., 254.3)
+        # Desert Sands eastbound approach, outbound corner, and short final.
+        for x, z, altitude, speed, heading, expect_turn in (
+                (113., -70., 43., 37., 100., True),
+                (160., 160., 15., 55., 45., True),
+                (0., 0., 8., 22., 0., False)):
+            with self.subTest(x=x, z=z, heading=heading):
+                ctrl = FlightController(JET_PLANE_SPEC, FlightState(throttle=0.))
+                yaw = math.radians(heading)
+                aim = (math.sin(yaw), 0., math.cos(yaw))
+                samples = []
+
+                def approach(i, p, v, rotation):
+                    if not samples or samples[-1][0] > .8:
+                        margin = min(p[0] - bounds[0], p[2] - bounds[1],
+                                     bounds[2] - p[0], bounds[3] - p[2])
+                        samples.append((p[1], margin, v[1], rotation[1, 0], ctrl.state.stalling,
+                                        ctrl.state.return_course is not None))
+                    return FlightInput(aim_dir=aim)
+
+                _simulate(ctrl, 20 * 30, approach, bounds=bounds, yaw=yaw,
+                          pos=(x, altitude, z), vel=tuple(speed * a for a in aim))
+                self.assertEqual(any(row[5] for row in samples), expect_turn)
+                self.assertGreater(min(row[1] for row in samples), 16.)
+                self.assertFalse(any(row[4] for row in samples))
+                agl, _, sink, tilt, _, _ = samples[-1]
+                self.assertLessEqual(agl, .8)
+                self.assertGreater(sink, -1.7)
+                self.assertLess(abs(tilt), .08)
 
     def test_mouse_aim_turns_onto_target_and_keyboard_overrides_cleanly(self):
         # Target 90 degrees to the right (+X). Plane should bank right and align nose toward +X.

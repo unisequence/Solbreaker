@@ -487,32 +487,63 @@ _LIGHT_TRACK_ROUGHNESS_MEDIA = {61091693, 574814248}
 
 
 KA50_PLAYER_ENGINE = 'tanks/pc/engine/ussr_ka50'
+A10_PLAYER_ENGINE = 'tanks/pc/engine/usa_a10'
+A10_PLAYER_GUN = 'play_wpn_a10_1p'
 
 
 def ka50_engine_bank(raw: bytes) -> bytes:
     """Bind the player rotor loop to the DLL's per-object spool-down control."""
+    return _aircraft_engine_bank(raw, KA50_PLAYER_ENGINE, 'sol_ka50')
+
+
+def a10_engine_bank(raw: bytes) -> bytes:
+    """Bind the TF34 loop to the player jet's throttle and shutdown curve."""
+    return _aircraft_engine_bank(raw, A10_PLAYER_ENGINE, 'sol_a10')
+
+
+def a10_weapon_bank(raw: bytes) -> bytes:
+    """Attenuate only the pilot's predicted gun effect during rocket launches."""
+    # Default 0 keeps the stock gun audible. The 620 ms release in the DLL
+    # covers the 420 ms WEM plus prediction delay, even at a lower pitch.
+    curve = _aircraft_curve('sol_a10_launch', 'sol_a10_gun_fade', 0,
+                            [(0., 0.), (.1, -96.), (1., -96.)])
+    return _aircraft_sound_curves(raw, A10_PLAYER_GUN, [curve])
+
+
+def _aircraft_curve(control, name, prop, points):
+    # Wwise v135, GameParameter, additive Volume (dB) or Pitch (cents).
+    header = struct.pack('<IBBBIBH', fnv1_32(control), 0, 2, prop, fnv1_32(name), 0, len(points))
+    return header + b''.join(struct.pack('<ffI', x, y, 4) for x, y in points)
+
+
+def _aircraft_engine_bank(raw: bytes, event: str, prefix: str) -> bytes:
+    def curve(prop, points):
+        return _aircraft_curve(prefix + '_spool_down', f'{prefix}_fade_{prop}', prop, points)
+
+    if event == A10_PLAYER_ENGINE:
+        curves = [curve(0, [(0., 0.), (.68, -4.), (.9, -18.), (1., -96.)]),
+                  curve(2, [(0., 0.), (.68, -320.), (1., -1300.)])]
+    else:
+        curves = [curve(0, [(0., 0.), (.5, -7.), (.85, -18.), (1., -96.)]),
+                  curve(2, [(0., 0.), (.5, -450.), (1., -1500.)])]
+    return _aircraft_sound_curves(raw, event, curves)
+
+
+def _aircraft_sound_curves(raw: bytes, event: str, entries: list[bytes]) -> bytes:
     chunks = parse_bnk_chunks(raw)
     bank = dict(chunks)
     if bank.get(b'BKHD', b'')[:4] != struct.pack('<I', 135) or b'HIRC' not in bank:
         return raw
     objects = _parse_hirc(bank[b'HIRC'])
     by_id = {ident: (kind, body) for kind, ident, body in objects}
-    player = fnv1_32(KA50_PLAYER_ENGINE)
+    player = fnv1_32(event)
     if by_id.get(player, (None,))[0] != 4:
         return raw
 
-    # v135: additive Volume (dB) and Pitch (cents). Zero is the unchanged
-    # running sound, including in clients that never send this parameter.
-    def curve(prop, points):
-        header = struct.pack('<IBBBIBH', fnv1_32('sol_ka50_spool_down'), 0, 2, prop,
-                             fnv1_32(f'sol_ka50_fade_{prop}'), 0, len(points))
-        return header + b''.join(struct.pack('<ffI', x, y, 4) for x, y in points)
-
-    curves = (curve(0, [(0., 0.), (.5, -7.), (.85, -18.), (1., -96.)])
-              + curve(2, [(0., 0.), (.5, -450.), (1., -1500.)]))
+    curves = struct.pack('<H', len(entries)) + b''.join(entries)
     # Only the cloned embedded WEM belongs to us. Leave the donor, NPC
     # event, silence generators and any unrelated, shared nodes alone.
-    media = fnv1_32(KA50_PLAYER_ENGINE + '_wem_0')
+    media = fnv1_32(event + '_wem_0')
     reachable = set(_collect_reachable_hirc(by_id, player))
     changed = False
     for index, (kind, ident, body) in enumerate(objects):
@@ -524,7 +555,7 @@ def ka50_engine_bank(raw: bytes) -> bytes:
         # The pinned donor has no per-sound RTPCs. Never replace a live list.
         if body[-2:] != b'\0\0':
             return raw
-        objects[index] = (kind, ident, body[:-2] + struct.pack('<H', 2) + curves)
+        objects[index] = (kind, ident, body[:-2] + curves)
         changed = True
     if not changed:
         return raw

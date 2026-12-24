@@ -75,3 +75,49 @@ pub fn quaternion(pose: Pose) -> [f64; 4] {
         cy * cp * cr + sy * sp * sr,
     ]
 }
+
+/// Conservative XZ coverage of the fixed solid map. Most suspension samples
+/// can only touch the heightfield. Mark the full projected triangle bounds
+/// so a bridge, kerb, or even a vertical wall still gets the exact ray test.
+pub(crate) struct RoadMask {
+    cells: Vec<u8>,
+    x: f64,
+    z: f64,
+    scale: f64,
+}
+
+impl RoadMask {
+    const SIZE: usize = 512;
+
+    pub fn new([x, z, max_x, max_z]: [f64; 4]) -> Self {
+        Self {
+            cells: vec![0; Self::SIZE * Self::SIZE],
+            x,
+            z,
+            scale: Self::SIZE as f64 / (max_x - x).max(max_z - z).max(1.0),
+        }
+    }
+
+    pub fn insert(&mut self, points: [[f64; 2]; 3]) {
+        let [[a, b], [c, d], [e, f]] = points;
+        let cell = |v: f64| (v * self.scale).clamp(0.0, (Self::SIZE - 1) as f64) as usize;
+        let x0 = cell(a.min(c).min(e) - self.x - 1e-5);
+        let x1 = cell(a.max(c).max(e) - self.x + 1e-5);
+        let z0 = cell(b.min(d).min(f) - self.z - 1e-5);
+        let z1 = cell(b.max(d).max(f) - self.z + 1e-5);
+        for z in z0..=z1 {
+            let start = z * Self::SIZE;
+            self.cells[start + x0..=start + x1].fill(1);
+        }
+    }
+
+    #[inline]
+    pub fn may_intersect(&self, x: f64, z: f64) -> bool {
+        let i = (x - self.x) * self.scale;
+        let j = (z - self.z) * self.scale;
+        let range = 0.0..Self::SIZE as f64;
+        !range.contains(&i)
+            || !range.contains(&j)
+            || self.cells[j as usize * Self::SIZE + i as usize] != 0
+    }
+}

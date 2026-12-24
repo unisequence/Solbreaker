@@ -1044,10 +1044,10 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         raise ValueError('Missing vehicle resourcesPath mapping')
     visual_asset = _asset_base(game/'Data/3d', paths, 'blitzModelPath', 'Tanks')
     collision_asset = _asset_base(game/'Data/3d/Tanks', paths, 'collisionMesh', 'CollisionMeshes')
-    from .autocannon import HEAT_PER_ROUND, ROUND_INTERVAL
+    from .autocannon import AVENGER_GUN, AVENGER_INTERVAL, HEAT_PER_ROUND, ROUND_INTERVAL
     heat = HEAT_PER_ROUND.get(gun.tag, 0.)
     if heat:
-        interval = ROUND_INTERVAL
+        interval = AVENGER_INTERVAL if gun.tag == AVENGER_GUN else ROUND_INTERVAL
         burst_count, burst_interval = 1, 0.
     definition = VehicleDefinition(nation,nation_id,name,int(listing.findtext('id')),
         describe(hull,0),describe(chassis,ci),describe(turret,ti),describe(gun,gi),

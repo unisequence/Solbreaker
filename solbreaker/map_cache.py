@@ -73,6 +73,10 @@ def _fingerprint(spec, terrain):
     identity = (FORMAT, map_id, key, spec.state_tag, spec.allow_empty_obstacles,
                 hashlib.sha256(heights.tobytes()).hexdigest(),
                 spec.bounds, spec.landscape_bbox, [_digest(Path(path)) for path in source_files])
+    # Invalidate the affected maps (including their weather variants)
+    # whose older prewarmed scenes omit the exterior terrain.
+    if key in ('plant', 'rudniki'):
+        identity += ('exterior-1',)
     return hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
 
 

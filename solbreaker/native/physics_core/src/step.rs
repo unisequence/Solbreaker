@@ -465,6 +465,12 @@ impl UnifiedWorld {
                     }
                 }
                 let rb_mut = &mut self.rigid_body_set[work.rb_handle];
+                // A wing against a detailed building can stall the swept TOI
+                // solver. Only jets use discrete contacts at 240 Hz. Speed
+                // and length alone must never disable CCD for gravity tanks.
+                if self.tanks[&work.eid].spec.jet {
+                    rb_mut.enable_ccd(h > (1.0 / 240.0 + 1e-9));
+                }
                 if self.pitch_acceleration > 0.0 && !work.now_grounded {
                     // Mode 42 flight fits g down plus the projection of
                     // another 5 m/s² down onto the hull's local +Z axis.
@@ -556,16 +562,17 @@ impl UnifiedWorld {
                         let mut best_pt_b = Point3::origin();
                         let mut best_normal = Vector3::zeros();
                         let mut total_imp = 0.0;
-                        let iso1 = *self.collider_set[pair.collider1].position();
-                        let iso2 = *self.collider_set[pair.collider2].position();
                         for manifold in &pair.manifolds {
                             let n_world = if flip { -manifold.data.normal } else { manifold.data.normal };
                             for pt in &manifold.points {
                                 total_imp += pt.data.impulse;
                                 if pt.dist < deepest_dist {
                                     deepest_dist = pt.dist;
-                                    let p1 = iso1 * pt.local_p1;
-                                    let p2 = iso2 * pt.local_p2;
+                                    // Rapier reports points local to each child of
+                                    // a compound. Restore their offsets before using
+                                    // the pre-impact pose for the contact arms.
+                                    let p1 = manifold.subshape_pos1.map_or(pt.local_p1, |m| m * pt.local_p1);
+                                    let p2 = manifold.subshape_pos2.map_or(pt.local_p2, |m| m * pt.local_p2);
                                     best_pt_a = if flip { p2 } else { p1 };
                                     best_pt_b = if flip { p1 } else { p2 };
                                     best_normal = n_world;
@@ -576,7 +583,9 @@ impl UnifiedWorld {
                     })
                     .collect();
 
-                for (other, dist, pt_a, pt_b, normal_out_of_a, total_imp) in pairs {
+                for (other, dist, local_a, local_b, normal_out_of_a, total_imp) in pairs {
+                    let arm_a = rot_a * (local_a - self.tanks[&eid].spec.local_com);
+                    let pt_a = com_a + arm_a;
                     // Note: in Rapier, `manifold.data.normal` points from collider1 toward collider2!
                     // So `normal_out_of_a` points from A toward `other`. Inward normal into A is `-normal_out_of_a`!
                     let n_into_a = -normal_out_of_a;
@@ -585,13 +594,13 @@ impl UnifiedWorld {
                         if eid < other_eid {
                             let pair_key = (eid, other_eid);
                             touched_tank_pairs.insert(pair_key);
-                            if let Some(&(com_b, _rot_b, v_b, w_b, pre_grounded_b)) =
+                            if let Some(&(com_b, rot_b, v_b, w_b, pre_grounded_b)) =
                                 pre_states.get(&other_eid)
                             {
                                 // Normal pointing from B toward A is `n_into_a`!
                                 let n = n_into_a;
-                                let arm_a = pt_a - com_a;
-                                let arm_b = pt_b - com_b;
+                                let arm_b = rot_b * (local_b - self.tanks[&other_eid].spec.local_com);
+                                let pt_b = com_b + arm_b;
                                 let va_pt = v_a + w_a.cross(&arm_a);
                                 let vb_pt = v_b + w_b.cross(&arm_b);
                                 let rel = va_pt - vb_pt;
@@ -600,8 +609,7 @@ impl UnifiedWorld {
                                     let spec_a = &self.tanks[&eid].spec;
                                     let spec_b = &self.tanks[&other_eid].spec;
                                     let ang_a = arm_a.cross(&n).transpose() * rot_a;
-                                    let ang_b = arm_b.cross(&n).transpose()
-                                        * pre_states[&other_eid].1;
+                                    let ang_b = arm_b.cross(&n).transpose() * rot_b;
                                     let inv_a = 1.0 / spec_a.mass
                                         + ang_a.x * ang_a.x / spec_a.inertia_diag.x
                                         + ang_a.y * ang_a.y / spec_a.inertia_diag.y
@@ -674,21 +682,19 @@ impl UnifiedWorld {
                                 scrape_normal_accum += n_into_a;
                                 scrape_normal_imp += total_imp.max(0.0);
                             }
-                            let arm = pt_a - com_a;
-                            let v_pt = v_a + w_a.cross(&arm);
+                            let v_pt = v_a + w_a.cross(&arm_a);
                             let closing_speed = -v_pt.dot(&n_into_a);
                             let center_closing = (-v_a.dot(&n_into_a)).max(0.0);
                             if closing_speed > 0.5 && !pre_grounded_a {
                                 let origin_a =
                                     com_a.coords - rot_a * self.tanks[&eid].spec.local_com.coords;
-                                let local_pt = rot_a.transpose() * (pt_a.coords - origin_a);
                                 let local_n = rot_a.transpose() * n_into_a;
                                 let drop_h =
                                     (self.tanks[&eid].fall_peak_y - origin_a.y).max(0.0);
                                 self.fall_witnesses.push(FallWitness {
                                     entity: eid,
                                     episode: self.tanks[&eid].fall_episode,
-                                    local_point: [local_pt.x, local_pt.y, local_pt.z],
+                                    local_point: [local_a.x, local_a.y, local_a.z],
                                     local_normal: [local_n.x, local_n.y, local_n.z],
                                     world_point: [pt_a.x, pt_a.y, pt_a.z],
                                     world_normal: [n_into_a.x, n_into_a.y, n_into_a.z],

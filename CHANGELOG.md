@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0-beta.1
+
+- Added fixed-wing jet support (`<flightSpec>jet</flightSpec>`) in `solbreaker/flight.py`, `solbreaker/arena.py`, `solbreaker/airframe.py`, `solbreaker/battle_events.py`, and `d3d11.dll` (`flight_hud.c`, `wheel_steer.c`, `sandbox_client.c`): mouse-aim flight instructor, catapult takeoff and landing, expanded airspace bounds beyond the tank border (`airspace_entities`), Fire-and-Forget AGM-65D seeker locking with a DX11 TV seeker overlay, compact autocannon HUD + rotary fire cadence for `_30mm_GAU_8A`, and 30-axis control surface / landing gear / wing-tail detachment replication (`TFS1JET1`).
+- Added live Rapier collider reshaping (`reshape_jet`) and localized wing/tail damage filtering in `solbreaker/airframe.py` and `solbreaker/native/physics_core`, plus per-wing store tracking on detachment and repair.
+- Fixed 50+ ms server tick stalls during jet dives and building impacts in `solbreaker/native/physics_core/src/step.rs` by disabling swept-TriMesh CCD on jets at 240 Hz substeps while keeping CCD active for fast tanks, fixed compound collider contact offsets (`subshape_pos1/2`), and added a 512x512 `RoadMask` in `terrain.rs` to skip static raycasts over open terrain.
+- Fixed `AttributeError: 'DepotLogPanel' object has no attribute 'append_line'` in `solbreaker/desktop_classic_maps.py` that blocked classic Blitz `7.8` map downloads when clicking the download button.
+- Fixed the `H` HUD toggle in `d3d11.dll` (`sandbox_client.c`) so `HUDReplayLayer` and `HUDReplay` also hide in markers-only and clean-frame replay modes.
+- Added Wwise audio curves for jet engines (`a10_engine_bank`) and launch-gated weapon attenuation (`a10_weapon_bank`) in `solbreaker/wot_pc/wwise_patcher.py`.
+
+### Русский
+
+- Добавили поддержку реактивной авиации (`<flightSpec>jet</flightSpec>`) в `solbreaker/flight.py`, `solbreaker/arena.py`, `solbreaker/airframe.py`, `solbreaker/battle_events.py` и `d3d11.dll`: полётный инструктор по мыши, руление на шасси, взлёт и посадку, расширенное воздушное пространство за красной линией карты (`airspace_entities`), ПТУР «выстрелил и забыл» с DX11 ТВ-прицелом, компактный счётчик и скорострельную очередь для `_30mm_GAU_8A`, а также репликацию 30-осевой механизации, подвески шасси и отрыва крыльев/килей (`TFS1JET1`).
+- Добавили живую перестройку Rapier-коллайдера (`reshape_jet`) и фильтрацию попаданий при отрыве крыльев и килей (`solbreaker/airframe.py`, `physics_core`), с учётом подвесов на оторванной консоли.
+- Устранили просадки тика сервера (до 50+ мс) при пролётах и ударах самолёта о здания в `physics_core/src/step.rs` (отключение swept-CCD только для `jet` на 240 Гц с сохранением CCD для быстрых танков), исправили смещение точек контакта составных коллайдеров (`subshape_pos1/2`) и добавили `RoadMask` (512×512) в `terrain.rs` для ускорения подвески на открытой местности.
+- Исправили `AttributeError: 'DepotLogPanel' object has no attribute 'append_line'` в `solbreaker/desktop_classic_maps.py`, из-за которого кнопка скачивания классических карт `7.8` не запускала загрузку.
+- Исправили скрытие строки реплея (`HUDReplayLayer` / `HUDReplay`) при переключении HUD клавишей `H` в `d3d11.dll` (`sandbox_client.c`) в режимах «только маркеры» и «чистый кадр».
+- Добавили кривые Wwise для реактивных двигателей (`a10_engine_bank`) и подавления перекрытия звука пушки при пуске ракет (`a10_weapon_bank`) в `solbreaker/wot_pc/wwise_patcher.py`.
+
 ## 0.8.0-alpha.4
 
 - Fixed `KeyError: '#id'` in `solbreaker/wot_pc/sc2_patcher.py` (`break_track_visuals`) that broke installation of tracked WoT PC branches (Object 705A, Soviet double-barrels, Swedish TDs, Czech LTs) on `0.8.0-alpha.3` (#35).

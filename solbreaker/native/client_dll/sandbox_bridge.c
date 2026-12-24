@@ -7,6 +7,8 @@ uint32_t g_sb_game_delta = 0;
 /* External hook entry points compiled from ../sandbox_client.c (-DSOLBREAKER_DLL). */
 extern void sandbox_controls_page(void);
 extern void sandbox_battle_fov(void);
+extern void sandbox_jet_view_axis(void);
+extern void sandbox_jet_shake_axis(void);
 extern void sandbox_arcade_camera(void);
 extern void sandbox_camera_center_ray(void);
 extern void sandbox_camera_corner_ray(void);
@@ -107,6 +109,8 @@ typedef struct {
 static const CallHook k_calls[] = {
     { 0x01C3D319u, 0x00BDCB30u, (const void *)&sandbox_controls_page },
     { 0x01CB3466u, 0x013546F0u, (const void *)&sandbox_battle_fov },
+    { 0x01CBE9D1u, 0x01C912C0u, (const void *)&sandbox_jet_view_axis },
+    { 0x01CBEAB6u, 0x01C912C0u, (const void *)&sandbox_jet_shake_axis },
     { 0x01CBEB87u, 0x01C98B30u, (const void *)&sandbox_arcade_camera },
     { 0x01C98E5Eu, 0x00772BD0u, (const void *)&sandbox_camera_center_ray },
     { 0x01C99032u, 0x00772BD0u, (const void *)&sandbox_camera_corner_ray },

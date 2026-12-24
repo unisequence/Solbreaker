@@ -1,4 +1,5 @@
 """Guided projectile flight and the pinned client's ATGM messages."""
+from dataclasses import replace
 import math
 from random import Random
 import struct
@@ -7,12 +8,12 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from solbreaker.arena import Arena
+from solbreaker.arena import Arena, _mavericks_loaded
 from solbreaker.arena_commands import apply_input, decode_input
 from solbreaker.ballistics import Projectile, advance
 from solbreaker.battle import avatar_method, event_messages, missile_message, shooting_message
 from solbreaker.collision import Pose
-from solbreaker.entities import BattleEvent
+from solbreaker.entities import BattleEvent, Vehicle
 from solbreaker.vehicle_data import MissileFlight, Shell, _missile_flight, _shell_effect
 
 
@@ -153,6 +154,111 @@ class MissileTests(unittest.TestCase):
         self.assertEqual(point,(x-6.,y,z+60.))
         self.assertIsNone(advance(rocket,world,{},{},.1,Random(0),missile_target=point))
         self.assertGreater(rocket.velocity[0],0.)
+
+    def test_maverick_follows_only_the_launch_target_and_survives_a_break_turn(self):
+        shell = replace(self.shell(), tag='_30mm_GAU_8A_ATGM')
+        arena = Arena([dict(id=1, nickname='Pilot')], b'',
+                      SimpleNamespace(height=lambda x, z: 0.), now=1., shell=shell)
+        self.addCleanup(arena.close)
+        pilot = arena.vehicle_for(1)
+        target = next(v for v in arena.vehicles.values() if v.team == 2)
+        arena.ready(1, 1.)
+        origin, direction = arena.shot_ray(pilot)
+        point = tuple(a + b*200. for a, b in zip(origin, direction))
+        target.pose = Pose((point[0], point[1]-1.1, point[2]), 0.)
+        arena._launch(pilot, shell, 1., origin_override=(origin[0]-4., origin[1], origin[2]))
+        projectile, = arena.projectiles.values()
+        self.assertEqual(projectile.fnf_entity, target.entity_id)
+        pilot.pose = Pose(pilot.pose.position, pilot.pose.yaw + math.pi)
+        pilot.autoaim_target = 0
+        target.pose = Pose((point[0]+5., point[1]-1.1, point[2]), 0.)
+        last = arena._missile_target(projectile)
+        self.assertAlmostEqual(last[0], point[0]+5.)
+        target.generation += 1
+        target.pose = Pose((99., 10., 50.), 0.)
+        self.assertEqual(arena._missile_target(projectile), last)
+        self.assertIsNone(projectile.fnf_entity)
+
+    def test_maverick_rejects_occlusion_outside_cone_and_late_acquisition(self):
+        arena = object.__new__(Arena)
+        arena.observer_entities = set()
+        arena.practice_slots, arena.practice_spawned = set(), set()
+        arena.world = arena.proving_ground = None
+        pilot = SimpleNamespace(team=1, autoaim_target=203)
+        def bot(x, z):
+            return SimpleNamespace(team=2, alive=True, account_id=None, pose=Pose((x, -1.1, z), 0.))
+        arena.vehicles = {201: bot(0., 800.), 202: bot(3., 200.), 203: bot(27., 100.)}
+        shell = replace(self.shell(), tag='_30mm_GAU_8A_ATGM')
+        ray = ((0., 0., 0.), (0., 0., 1.))
+        # A manual target outside 15 degrees cannot override the seeker.
+        self.assertEqual(arena._maverick_lock(pilot, shell, ray)[0], 202)
+        arena.vehicles[203] = bot(26., 100.)
+        self.assertEqual(arena._maverick_lock(pilot, shell, ray)[0], 203)
+        arena.vehicles[203].mad_cloaked = True
+        arena.practice_slots.add(202)
+        self.assertEqual(arena._maverick_lock(pilot, shell, ray), (None, None))
+        arena.practice_spawned.add(202)
+        wall = (0., 0., 42.)
+        arena.world = SimpleNamespace(static_segment=lambda a, b: (1, .2, wall))
+        rocket = self.projectile(shell)
+        rocket.fnf_entity, rocket.fnf_pos = arena._maverick_lock(pilot, shell, ray)
+        self.assertIsNone(rocket.fnf_entity)
+        arena.world = None
+        self.assertEqual(arena._missile_target(rocket), wall)
+        self.assertIsNone(arena._missile_target(self.projectile(shell)))
+
+    def test_a10_switch_keeps_cannon_clip_and_maverick_cooldown(self):
+        arena = object.__new__(Arena)
+        shells = tuple(SimpleNamespace(compact_id=i, tag='_30mm_GAU_8A_' + tag)
+                       for i, tag in enumerate(('AP', 'ATGM', 'HE'), 1))
+        jet = Vehicle(200, 1, 'pilot', 1, b'', Pose((0., 0., 0.), 0.))
+        jet.definition = SimpleNamespace(name='USA_A_10A_Late',
+                                         weapon=SimpleNamespace(shells=shells, clip=80))
+        jet.ammo_by_shell = {1: 530, 2: 6, 3: 36}
+        jet.ammo, jet.clip = 530, 52
+        arena.started, arena.finished_at, arena.simulation_time = True, None, 2.
+        arena.step = lambda now: None
+        arena.vehicle_for = lambda account: jet
+        arena.practice_client_ids, arena.events = {}, []
+        self.assertTrue(arena.select_shell(1, 1, 2))
+        self.assertEqual((jet.clip, _mavericks_loaded(jet)), (6, 6))
+        jet.ammo, jet.clip, jet.reload_at, jet.reload_total = 5, 5, 3.6, 1.6
+        self.assertTrue(arena.select_shell(1, 1, 3))
+        self.assertEqual((jet.clip, _mavericks_loaded(jet)), (36, 5))
+        self.assertTrue(arena.select_shell(1, 0, 2))
+        self.assertEqual((jet.clip, jet.reload_at, jet.reload_total), (5, 3.6, 1.6))
+        self.assertTrue(arena.select_shell(1, 0, 1))
+        self.assertEqual((jet.clip, jet.ammo, jet.reload_at), (52, 530, 0.))
+        arena.simulation_time = 4.
+        self.assertTrue(arena.select_shell(1, 0, 2))
+        self.assertEqual((jet.clip, jet.reload_at), (5, 0.))
+        jet.clip = jet.ammo = 0
+        arena._after_magazine_shot(jet, 4., missile_shot=True)
+        self.assertEqual((jet.shell_id, jet.clip, _mavericks_loaded(jet)), (1, 52, 0))
+
+    def test_aircraft_launch_sound_and_seeker_exit_use_the_accepted_shot(self):
+        # A gun uses the normal third-person effect. The pilot alone gets
+        # bit 0, and a pair of rockets must post exactly one launch event.
+        arena = SimpleNamespace(vehicles={})
+        origin = (2., 3., 4.)
+        base = dict(shot=7, effect_index=17, origin=origin, velocity=(0., 0., 85.), gravity=0.)
+        for pilot in (True, False):
+            viewer = SimpleNamespace(vehicle_id=200 if pilot else 201, team=1)
+            for kind, attrs, flags in (
+                ('maverick', dict(a10_launch=1, guided=True, shooting_count=0), int(pilot)),
+                ('hydra', dict(a10_launch=2, shooting_count=0), 2 | int(pilot)),
+                ('second pod', dict(shooting_count=0), None),
+                ('avenger', dict(a10_gun=True), 5 if pilot else None),
+                ('stock', {}, None),
+            ):
+                with self.subTest(pilot=pilot, kind=kind):
+                    event = BattleEvent('shot', 200, 0, dict(base, **attrs))
+                    packet = event_messages(arena, viewer, [event])
+                    self.assertEqual(packet.count(b'TFS1A10S'), int(flags is not None))
+                    if flags is not None:
+                        body = struct.pack('<II3f', 7, flags, *origin)
+                        self.assertIn(b'\x07TFS1A10S' + body + b'\0', packet)
+                    self.assertEqual(shooting_message(200) in packet, kind in ('avenger', 'stock'))
 
     def test_launch_update_and_stop_use_atgm_rpc_framing(self):
         player = SimpleNamespace(vehicle_id=200,team=1)

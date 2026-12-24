@@ -19,6 +19,7 @@ _CONTACT_NUMPY = (type(_CONTACT_MEAN).__name__ == '_ArrayFunctionDispatcher'
                   and type(_CONTACT_NORM).__name__ == '_ArrayFunctionDispatcher')
 _contact_queries = None
 
+from . import airframe
 from .arena_bounds import CircularZone
 from .collision_dynamics import _CollisionDynamicsMixin
 from .collision_scene import (CollisionScene, Destructible, DynamicBody, GroundMotion, Motion,
@@ -114,6 +115,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
     # A private timeline can bound its active hull without modifying map assets.
     movement_circle = None  # (entity, center_x, center_z, radius)
     open_map_borders = frozenset()
+    airspace_entities = frozenset()
+    AIRSPACE_MARGIN = 350.
     SKIN = .008
     LARGE_BATTLE_PIVOT_RETRY = 7
     LARGE_BATTLE_GLANCE_SPEED = .75
@@ -275,6 +278,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
         self._terrain_probes = {}
         self._kinematic_shapes = {}
         self.dynamic_bounds = {}
+        self.airframe_damage = {}
         self.dynamic_fall_peak = {}
         self.dynamic_fall_gap = {}
         self.fall_impacts = []
@@ -905,6 +909,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
         self._terrain_probes.clear()
         self._kinematic_shapes.clear()
         self.dynamic_bounds.clear()
+        self.airframe_damage.clear()
         self.dynamic_fall_peak.clear()
         self.dynamic_fall_gap.clear()
         self.fall_impacts.clear()
@@ -1469,6 +1474,15 @@ class CollisionWorld(_CollisionDynamicsMixin):
         and the rise of their sloped ends. A vehicle without track meshes
         keeps flat patches.
         """
+        if (getattr(getattr(assets, 'definition', None), 'name', '') == airframe.A10
+                and airframe.hull_boxes(assets.tank_shapes, 0)):
+            # Use exactly three tyre patches. Donor tank tracks leave the
+            # nose unsupported and can bury a main wheel on uneven ground.
+            a, b, half = np.array(airframe.GEAR).T
+            weights = np.linalg.solve(np.array((np.ones(3), a, b)), (1., 0., 0.))
+            patches = tuple((x-r, x+r, np.array((z-r, z+r)), np.zeros(2))
+                            for x, z, r in zip(a, b, half))
+            return SupportLayout(a, b, np.zeros(3), weights, patches, float(b.max()))
         width, length = (float(value) for value in assets.support)
         spans = max(1, math.ceil(2*length/cls.SUPPORT_SPACING - 1e-9))
         patch = np.linspace(-length, length, spans+1)
@@ -2136,7 +2150,47 @@ class CollisionWorld(_CollisionDynamicsMixin):
         return (terrain.MIN, terrain.MIN_Z, terrain.MAX_X - terrain.WIDTH / terrain.size,
                 terrain.MAX_Z - terrain.DEPTH / terrain.size)
 
+    def set_airframe_damage(self, entity, mask):
+        if self.airframe_damage.get(entity, 0) == mask:
+            return
+        if (self._unified_physics is not None
+                and self.assets_for(entity).definition.name == airframe.A10):
+            self._unified_physics.reshape_jet(self, entity, mask)
+        if mask:
+            self.airframe_damage[entity] = mask
+        else:
+            self.airframe_damage.pop(entity, None)
+
+    def flight_height(self, x, z):
+        """AGL reference for jets over the rendered landscape beyond the red line."""
+        height = self.terrain.height(x, z)
+        x0, z0, x1, z1 = self.assets.bounds
+        if x0 <= x <= x1 and z0 <= z <= z1:
+            return height
+        # The landscape extends beyond the sampled grid. Its outer hills
+        # live in the scene mesh, so use the same ray as missile LOS.
+        hit = self._static_ray((x, height + 400., z), (x, height, z))
+        return max(height, hit[3][1]) if hit[0] >= 0 else height
+
+    def flight_terrain_ahead(self, x, z, vx, vz):
+        x0, z0, x1, z1 = self.assets.bounds
+        height = max(self.flight_height(x + t*vx, z + t*vz) for t in (.45, .90))
+        # Start climbing in time for the steep backdrop. Inside the
+        # normal playfield keep the short strafing/landing lookahead.
+        for t in (1.35, 1.8, 2.25, 2.7):
+            px, pz = x + t*vx, z + t*vz
+            if not (x0 <= px <= x1 and z0 <= pz <= z1):
+                height = max(height, self.flight_height(px, pz) - (t - .90) * 8.)
+        return height
+
+    def airspace_bounds(self):
+        lo_x, lo_z, hi_x, hi_z = self.sandbox_terrain_bounds()
+        margin = self.AIRSPACE_MARGIN
+        return (lo_x - margin, lo_z - margin, hi_x + margin, hi_z + margin)
+
     def movement_bounds(self, entity):
+        if entity in self.airspace_entities:
+            return self.airspace_bounds()
         if entity in self.open_map_borders:
             return self.sandbox_terrain_bounds()
         return self.assets.bounds
@@ -2513,7 +2567,7 @@ class CollisionWorld(_CollisionDynamicsMixin):
                     if self._native_physics is not None:
                         native = self._native_physics.move(self,entity,distance,yaw_delta,dt,state,
                                                           planar_displacement)
-                    elif self.movement_circle or entity in self.open_map_borders or self.collision_zone:
+                    elif self.movement_circle or entity in self.open_map_borders or entity in self.airspace_entities or self.collision_zone:
                         native = None
                     else:
                         if self._rust_drive is None:
@@ -4025,6 +4079,8 @@ class CollisionWorld(_CollisionDynamicsMixin):
                 kwargs['movable_state'] = armor_states[entity]
             armor_hits = self.assets_for(entity).armor.intersections(
                 origin,direction,pose,yaw,pitch,distance=limit,**kwargs)
+            if armor_hits and (mask := self.airframe_damage.get(entity)):
+                armor_hits = airframe.surviving_hits(armor_hits, mask, pose, rotation)
             if armor_hits and (closest is None or armor_hits[0].distance < closest[1][0].distance):
                 closest = entity,armor_hits
         if closest:

@@ -63,6 +63,7 @@ class FlightSpec:
     max_altitude: float = 220.0
     min_clearance: float = 1.5
     throttle_rate: float = 0.65
+    jet_assist: bool = False
 
     @property
     def drag_forward(self) -> float:
@@ -88,23 +89,26 @@ PROP_PLANE_SPEC = FlightSpec(
     max_altitude=240.0,
 )
 
+JET_IDLE_THROTTLE = .12
+
 JET_PLANE_SPEC = FlightSpec(
     kind=VehicleKind.AIRPLANE,
-    cruise_speed=76.0,
-    max_speed=104.0,
-    stall_speed=24.0,
-    wep_multiplier=1.28,
-    max_thrust=28.0,
-    lift_factor=42.0,
-    drag_lateral=2.8,
-    drag_vertical=1.8,
-    pitch_rate=1.85,
-    roll_rate=3.4,
-    yaw_rate=0.95,
-    angular_accel=9.0,
-    max_bank=math.radians(74.0),
-    max_pitch=math.radians(60.0),
-    max_altitude=300.0,
+    cruise_speed=46.0,
+    max_speed=68.0,
+    stall_speed=14.0,
+    wep_multiplier=1.22,
+    max_thrust=22.0,
+    lift_factor=36.0,
+    drag_lateral=2.4,
+    drag_vertical=1.6,
+    pitch_rate=1.45,
+    roll_rate=2.35,
+    yaw_rate=0.85,
+    angular_accel=6.5,
+    max_bank=math.radians(68.0),
+    max_pitch=math.radians(55.0),
+    max_altitude=260.0,
+    jet_assist=True,
 )
 
 HELICOPTER_SPEC = FlightSpec(
@@ -146,6 +150,10 @@ class FlightInput:
     free_look: bool = False
     hover: bool | None = None
     manual_roll: bool | None = None
+    brake: bool = False
+    engine_off: bool = False
+    terrain_ahead: float | None = None
+    landing_bounds: tuple[float, float, float, float] | None = None
 
     @classmethod
     def from_sandbox(
@@ -200,6 +208,12 @@ class FlightState:
     aoa: float = 0.0
     stalling: bool = False
     instructor_active: bool = False
+    launch_remaining: float = 0.0
+    launch_pitch: float | None = None
+    return_course: float | None = None
+    braking: bool = False
+    landing: bool = False
+    surfaces: tuple[float, float, float] = (0., 0., 0.)  # pitch, roll, yaw
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -331,6 +345,7 @@ class FlightController:
         bounds: tuple[float, float, float, float] | None = None,
         rotation=None,
         apply_gravity: bool = False,
+        damage_mask: int = 0,
     ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
         """Advance flight control by ``dt`` and return ``(velocity, angular_velocity)``.
 
@@ -357,10 +372,13 @@ class FlightController:
         return self._step_airplane(
             pose, velocity, spin, ground, inp, gravity, dt,
             bounds=bounds, rotation=rotation, apply_gravity=apply_gravity,
+            damage_mask=damage_mask,
         )
 
     def _update_throttle(self, inp: FlightInput, dt: float) -> float:
-        if inp.throttle_target is not None:
+        if inp.engine_off:
+            self.state.throttle = 0.
+        elif inp.throttle_target is not None:
             target = _clamp(inp.throttle_target, 0.0, 1.0)
             self.state.throttle = _approach(self.state.throttle, target, self.spec.throttle_rate * 2.0, dt)
         elif abs(inp.throttle_delta) > _DEADZONE:
@@ -373,6 +391,7 @@ class FlightController:
 
     def _step_airplane(
         self, pose, velocity, spin, ground, inp, gravity, dt, *, bounds, rotation, apply_gravity,
+        damage_mask: int = 0,
     ):
         spec = self.spec
         state = self.state
@@ -401,9 +420,40 @@ class FlightController:
         cur_p, cur_r, cur_y = _body_rates(ang, right, up, forward)
 
         # Compute axis commands according to control mode & WT keyboard override.
-        pitch_cmd, roll_cmd, yaw_cmd, inst_used = self._airplane_commands(
-            inp, right, up, forward, pitch_up, bank_right, airspeed, cur_p, cur_r,
-        )
+        assisted = spec.jet_assist and state.mode is ControlMode.MOUSE_AIM
+        state.launch_remaining = max(0., state.launch_remaining - dt)
+        # Airspace may extend beyond the physical mesh. Return to a real
+        # runway area on idle before deploying the gear or handing off to
+        # ground motion. The hard position limits always remain the airspace.
+        idle = spec.jet_assist and throttle < JET_IDLE_THROTTLE and not state.launch_remaining
+        approach = idle and assisted and inp.landing_bounds is not None
+        return_to_map = False
+        if approach:
+            x0, z0, x1, z1 = inp.landing_bounds
+            x, _, z = pose.position
+            return_to_map = not (x0 + 24. <= x <= x1 - 24. and z0 + 24. <= z <= z1 - 24.)
+        state.landing = idle and not return_to_map and not (damage_mask & 3)
+        state.braking = inp.brake or (spec.jet_assist and throttle < .28 and airspeed > 34.)
+        # Idle thrust alone doesn't guarantee enough runway. Finish a turn
+        # already in progress, but never start one below gear extension height.
+        if assisted and bounds and (not state.landing or pose.position[1] - ground > 12.
+                                    or state.return_course is not None):
+            course_bounds = inp.landing_bounds if approach else bounds
+            self._jet_boundary(pose.position, forward, bank_right, airspeed, course_bounds, inp)
+            if return_to_map:
+                state.return_course = math.atan2((x0 + x1) * .5 - x, (z0 + z1) * .5 - z)
+        else:
+            state.return_course = None
+        if assisted:
+            pitch_cmd, roll_cmd, yaw_cmd = self._jet_commands(
+                inp, pose.position[1], ground, forward, pitch_up, bank_right, airspeed, return_to_map,
+            )
+            inst_used = True
+        else:
+            pitch_cmd, roll_cmd, yaw_cmd, inst_used = self._airplane_commands(
+                inp, right, up, forward, pitch_up, bank_right, airspeed, cur_p, cur_r,
+            )
+        state.surfaces = pitch_cmd, roll_cmd, yaw_cmd
         state.instructor_active = inst_used
 
         # Stall nose-drop tendency when below stall speed without full override.
@@ -411,9 +461,23 @@ class FlightController:
         if airspeed < spec.stall_speed * 0.85 and pitch_up > -0.25:
             stall_pitch_drop = -0.55 * (1.0 - airspeed / max(spec.stall_speed * 0.85, 1.0))
 
-        target_p = (pitch_cmd * spec.pitch_rate * authority) + stall_pitch_drop
-        target_r = roll_cmd * spec.roll_rate * authority
-        target_y = yaw_cmd * spec.yaw_rate * authority
+        wings_lost = int(bool(damage_mask & 1)) + int(bool(damage_mask & 2))
+        tails_lost = int(bool(damage_mask & 4)) + int(bool(damage_mask & 8))
+        # A surviving aileron cannot cancel the moment of an entire
+        # missing wing. The instructor can still slow the roll on one
+        # side, but cannot hold a steady bank or fly level on a bare body.
+        wing_side = int(bool(damage_mask & 2)) - int(bool(damage_mask & 1))
+        tail_side = int(bool(damage_mask & 8)) - int(bool(damage_mask & 4))
+        roll_asym = 1.82 * wing_side
+        yaw_asym = .28 * tail_side + .22 * wing_side
+        roll_auth = max(0., 1. - .58 * wings_lost)
+        yaw_auth = max(0.20, 1.0 - 0.42 * tails_lost)
+
+        target_p = pitch_cmd * spec.pitch_rate * authority + stall_pitch_drop
+        if wings_lost:
+            target_p = target_p * (1. - .36 * wings_lost) - .32 * wings_lost * authority
+        target_r = roll_cmd * spec.roll_rate * authority * roll_auth + roll_asym * authority
+        target_y = yaw_cmd * spec.yaw_rate * authority * yaw_auth + yaw_asym * authority
 
         next_p = _approach(cur_p, target_p, spec.angular_accel, dt)
         next_r = _approach(cur_r, target_r, spec.angular_accel * 1.2, dt)
@@ -422,34 +486,183 @@ class FlightController:
 
         # Fixed-wing aerodynamics: thrust, lift, parasitic + induced drag, keel damping.
         thrust = spec.max_thrust * throttle * (spec.wep_multiplier if inp.wep else 1.0)
+        if assisted and idle and not inp.engine_off and not wings_lost:
+            # A running engine at idle can sustain a turn just above stall.
+            thrust = max(thrust, _clamp((1.22 * spec.stall_speed - airspeed) * 1.65, 0., 4.))
         q = min(2.2, (airspeed / max(spec.cruise_speed, 1.0)) ** 2)
         aoa_clamped = _clamp(aoa, -0.45, 0.45)
-        base_lift = gravity * min(1.0, (airspeed / max(spec.stall_speed * 1.12, 1.0)) ** 2)
-        lift = (base_lift + spec.lift_factor * q * aoa_clamped) * stall_scale * low_speed_scale
+        lift_scale = 1. - .46 * wings_lost
+        base_lift = gravity * min(1.0, (airspeed / max(spec.stall_speed * 1.12, 1.0)) ** 2) * lift_scale
+        lift = (base_lift + spec.lift_factor * q * aoa_clamped * lift_scale) * stall_scale * low_speed_scale
 
         drag_f = spec.drag_forward * v_fwd * abs(v_fwd) + 0.85 * (aoa_clamped ** 2) * airspeed
+        if state.braking:
+            drag_f += .008 * v_fwd * abs(v_fwd)
         keel = spec.drag_lateral * v_side * (0.35 + 0.65 * min(1.5, airspeed / stall_ref))
         vert_damp = spec.drag_vertical * v_up * (0.3 + 0.7 * min(1.5, airspeed / stall_ref))
 
+        # Normal damping models the intact airframe and otherwise acts
+        # like an invisible parachute after both panels are gone.
+        if wings_lost:
+            vert_damp *= lift_scale
+            keel *= 1. - .23 * wings_lost
         accel = (thrust - drag_f) * forward + (lift - vert_damp) * up - keel * right
+        if assisted and not wings_lost:
+            # Replace only the component of weight lost to banking. Without
+            # this correction a level mouse turn gradually sinks into terrain.
+            accel += _WORLD_UP * (base_lift * (1. - math.cos(bank_right)) * low_speed_scale)
         if apply_gravity:
             accel = accel - gravity * _WORLD_UP
 
         next_vel = vel + accel * dt
+        if assisted and state.launch_remaining > 0. and not inp.engine_off:
+            # Carry the catapult impulse through the first rotation off a slope.
+            next_vel[1] = max(next_vel[1], min(15., 11. * state.launch_remaining))
         # Clamp absolute speed to avoid numerical runaway in steep dives.
         speed_mag = float(np.linalg.norm(next_vel))
         hard_cap = spec.max_speed * 1.35
         if speed_mag > hard_cap:
             next_vel = next_vel * (hard_cap / speed_mag)
 
-        # Gentle ground-collision avoidance only when Instructor is assisting.
-        floor_y = ground + spec.min_clearance
-        if pose.position[1] < floor_y + 2.0 and next_vel[1] < -4.0 and state.mode is not ControlMode.DIRECT:
+        # A powered jet can skim or hit terrain. Only the idle approach
+        # and the propeller instructor may soften the last metres.
+        if (not spec.jet_assist or idle) and state.mode is not ControlMode.DIRECT and (
+                pose.position[1] < ground + spec.min_clearance + 2.0 and next_vel[1] < -4.0):
             next_vel[1] = _approach(float(next_vel[1]), -1.5, 22.0, dt)
 
+        if return_to_map and not wings_lost:
+            # No landing surface outside the map. A clamped terrain sample
+            # is a safe floor here, never a touchdown witness.
+            next_vel[1] = max(next_vel[1], _clamp((ground + 14. - pose.position[1]) * .7, -6., 6.))
+        if assisted and state.landing:
+            # Flare vertically even if sideslip reduced longitudinal lift.
+            agl = max(0., pose.position[1] - ground)
+            next_vel[1] = max(next_vel[1], -1.05 - .47 * agl)
         next_vel = _apply_bounds(next_vel, pose.position, ground, spec, bounds, dt)
         return (float(next_vel[0]), float(next_vel[1]), float(next_vel[2])), (
             float(next_ang[0]), float(next_ang[1]), float(next_ang[2]),
+        )
+
+    def _jet_boundary(self, position, forward, bank, speed, bounds, inp):
+        """Bank back before the hard map clamp can bleed off all airspeed."""
+        x, _, z = position
+        x0, z0, x1, z1 = bounds
+        state = self.state
+        # Allow a turn radius plus the time needed to roll in and shed sideslip.
+        # A low-speed approach has reduced authority and needs a wider arc.
+        reach = max(98., 2.75 * speed) if state.landing else max(58., 2. * speed)
+        reach = min(reach, .38 * min(x1 - x0, z1 - z0))
+
+        def safe(dx, dz):
+            # At a corner the turn initially closes on one of the two edges.
+            # Use a full radius on the closest approach even on a diagonal.
+            t = reach / max(.1, abs(dx), abs(dz))
+            return (x0 + 16. < x + dx*t < x1 - 16.
+                    and z0 + 16. < z + dz*t < z1 - 16.)
+
+        dx, dz = (x0+x1)*.5 - x, (z0+z1)*.5 - z
+        distance = math.hypot(dx, dz)
+        course = math.atan2(dx, dz)
+        closing = forward[0]*dx + forward[2]*dz
+        if state.return_course is not None:
+            # Keep turning until clear. The pilot can take over sooner by
+            # pointing into the playable area.
+            aim = inp.aim_dir if not inp.free_look else None
+            inward = (aim is not None and aim[0]*dx + aim[2]*dz > 0.
+                      and safe(aim[0], aim[2]))
+            if safe(forward[0], forward[2]) and (
+                    distance < .15 * min(x1-x0, z1-z0) or inward):
+                state.return_course = None
+            elif closing > -.8 * distance:
+                # The centre moves relative to us during the turn. Following
+                # a stale bearing can trap the aircraft in a corner.
+                state.return_course = course
+            return
+        if safe(forward[0], forward[2]):
+            return
+        # A head-on approach has two equally short turns. Resolve the tie
+        # once, favouring the current bank, instead of alternating every tick.
+        if closing < -.995 * distance:
+            course -= math.copysign(.13, inp.roll or bank or 1.)
+        state.return_course = course
+
+    def _jet_commands(self, inp, height, ground, forward, pitch, bank, speed, return_to_map):
+        """Track the camera in the horizon frame, then mix into body rates.
+
+        A banked turn needs both elevator and rudder even at zero pitch error.
+        Steering each body axis independently feeds yaw back into pitch.
+        """
+        spec, state = self.spec, self.state
+        aim = None if inp.free_look or inp.aim_dir is None else _normalize(np.asarray(inp.aim_dir))
+        heading_error = desired_pitch = 0.
+        if aim is not None:
+            heading_error = math.atan2(forward[2]*aim[0] - forward[0]*aim[2],
+                                       forward[0]*aim[0] + forward[2]*aim[2])
+            desired_pitch = math.asin(_clamp(float(aim[1]), -1., 1.))
+            # The stock chase camera starts looking down at the parked jet.
+            # Hold level until a deliberate vertical movement after liftoff.
+            if state.launch_pitch is not None:
+                if abs(desired_pitch - state.launch_pitch) < .024:
+                    desired_pitch = 0.
+                else:
+                    state.launch_pitch = None
+        # A/D command a bank, Q/E command a flat yaw. Free look levels the wings.
+        yaw_rate = _clamp(heading_error * 1.95, -.97, .97)
+        desired_bank = yaw_rate * 1.05
+        if abs(inp.roll) > _DEADZONE:
+            desired_bank = inp.roll * spec.max_bank
+            yaw_rate = math.sin(bank) * 1.04
+        if abs(inp.yaw) > _DEADZONE:
+            yaw_rate = inp.yaw * .68
+            if abs(inp.roll) <= _DEADZONE:
+                desired_bank = 0.
+        return_error = 0.
+        if state.return_course is not None:
+            return_error = math.remainder(state.return_course - math.atan2(forward[0], forward[2]), math.tau)
+            yaw_rate = _clamp(return_error * 1.95, -.97, .97)
+            desired_bank = yaw_rate * 1.05
+            if return_to_map:
+                desired_pitch = max(0., desired_pitch)
+        if abs(inp.pitch) > _DEADZONE:
+            desired_pitch = inp.pitch * spec.max_pitch
+        if state.launch_remaining > 0.:
+            # Don't interpret the takeoff key's release latency as a pull-up.
+            climb = min(.34, .41 * state.launch_remaining)
+            desired_pitch = max(climb, min(desired_pitch, .34))
+        elif state.landing:
+            # Power off gives a shallow glide, flaring just above the runway.
+            clearance = max(0., height - ground)
+            desired_pitch = -_clamp((1.1 + .46 * clearance) / max(speed, 15.), .035, .24)
+            if state.return_course is not None:
+                # Shallow the glide while still pointed out of the map.
+                # Release this correction near the ground to avoid floating.
+                outbound = _clamp((abs(return_error) - .8) * 1.25, 0., 1.)
+                blend = _clamp(min((20. - clearance) / 8., (clearance - 5.) / 6.), 0., 1.)
+                desired_pitch *= 1. - outbound * blend
+            if inp.pitch > 0.:
+                desired_pitch = .18
+            # Level the wings before giving up the last bit of yaw authority.
+            limit = (.93 if state.return_course is not None else .45) * _clamp((clearance - 2.) / 8., 0., 1.)
+            bank_limit = min(.60, limit) * _clamp((clearance - 5.) / 12., 0., 1.)
+            desired_bank = _clamp(desired_bank, -bank_limit, bank_limit)
+            yaw_rate = _clamp(yaw_rate, -limit, limit)
+        elif return_to_map:
+            # Look ahead only on an idle return to the landing area. A
+            # powered boundary turn controls heading, never dive angle.
+            terrain = ground if inp.terrain_ahead is None else max(ground, inp.terrain_ahead)
+            clearance = height - terrain
+            lower = _clamp((14. - clearance) / max(30., speed * 1.45), -.72, .52)
+            desired_pitch = max(desired_pitch, lower)
+        desired_pitch = min(desired_pitch, (ground + spec.max_altitude - height) / 75.)
+        desired_pitch = _clamp(desired_pitch, -spec.max_pitch, spec.max_pitch)
+        pitch_rate = _clamp((desired_pitch - pitch) * 2.8, -1.05, 1.05)
+        bank_rate = _clamp((desired_bank - bank) * 3.2, -spec.roll_rate, spec.roll_rate)
+        c, s = math.cos(bank), math.sin(bank)
+        turn = math.cos(pitch) * yaw_rate
+        return (
+            _clamp((pitch_rate*c + turn*s) / spec.pitch_rate, -1., 1.),
+            _clamp((bank_rate - yaw_rate*math.sin(pitch)) / spec.roll_rate, -1., 1.),
+            _clamp((turn*c - pitch_rate*s) / spec.yaw_rate, -1., 1.),
         )
 
     def _airplane_commands(
