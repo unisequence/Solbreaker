@@ -164,7 +164,7 @@ def room_options(description, previous=None):
     difficulty = values.get('difficulty', existing.battle_settings.bot_difficulty
                             if existing else DEFAULT_DIFFICULTY)
     if difficulty not in DIFFICULTIES:
-        raise ValueError('Choose easy, normal or hard bot difficulty')
+        raise ValueError('Choose bot difficulty from ' + ', '.join(DIFFICULTIES))
     settings = RoomBattleSettings(unlimited_lives=lives == 'unlimited', minutes=minutes,
                                   unlimited_ammo=ammo == 'unlimited', large_teams=teams == '15',
                                   bot_difficulty=difficulty, sense_autopilot=bool(watch))

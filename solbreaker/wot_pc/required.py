@@ -215,6 +215,9 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
                 raise ValueError(f'В пакетах WoT отсутствуют танки ветки {key}.')
         if not assets_ready(lab):
             raise ValueError('Установка танков World of Tanks не завершена. Повтори попытку.')
+        from .. import client_practice_picker
+        with suppress(OSError, ValueError):
+            client_practice_picker.install(lab, force=True)
         if managed:
             retire_import_packages(lab, cache=cache)
 

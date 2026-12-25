@@ -84,6 +84,38 @@ _AVENGER = '_30mm_GAU_8A_AP'
 _A10 = airframe.A10
 
 
+def _bot_standard_shell(shell):
+    """Ordinary tank rounds only. Ability ammunition has its own lifecycle."""
+    return (shell.kind in ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR', 'HOLLOW_CHARGE', 'HIGH_EXPLOSIVE')
+            and shell.damage > 0. and shell.missile is None
+            and not shell.railgun and shell.healing_level is None and shell.poison_level is None
+            and shell.tag not in (_HYDRA, _MAVERICK, _AVENGER))
+
+
+def _bot_ammo_loadout(weapon, allowed):
+    """Reserve up to 20% for better penetration and 15% for HE, within capacity."""
+    base = weapon.shells[0]
+    if (base.compact_id not in allowed or not _bot_standard_shell(base)
+            or base.kind == 'HIGH_EXPLOSIVE' or weapon.ammo <= weapon.clip):
+        return None
+    extras = [s for s in weapon.shells[1:] if s.compact_id in allowed and _bot_standard_shell(s)]
+    piercing = max((s for s in extras if s.kind != 'HIGH_EXPLOSIVE'),
+                   key=lambda s: s.power(100.), default=None)
+    he = next((s for s in extras if s.kind == 'HIGH_EXPLOSIVE'), None)
+    if piercing is not None and piercing.power(100.) <= base.power(100.) + 10.:
+        piercing = None
+    remaining = weapon.ammo
+    reserve = []
+    for shell, percent in ((piercing, 20), (he, 15)):
+        if shell is None:
+            continue
+        count = min(remaining - weapon.clip, (weapon.ammo * percent + 50) // 100)
+        if count:
+            remaining -= count
+            reserve.extend((shell.compact_id, count))
+    return (base.compact_id, remaining, *reserve)
+
+
 def _flight_rocket(shell):
     """Keep 70 mm Hydra pods separate from the Avenger's ammunition."""
     return (shell is not None and shell.missile is None and
@@ -475,6 +507,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         if scenes and (set(scenes) != {a['id'] for a in accounts} or collision_scene is None):
             raise ValueError('Vehicle scenes must match the arena accounts and share a map')
         entity_assets = {}
+        self.player_vehicle_classes = {}
         slots = dict.fromkeys(TEAMS,0)
         for i,account in enumerate(accounts):
             team = teams[i]
@@ -507,8 +540,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 self.spawn_slots[player.vehicle_id] = (team, slot)
             own = self.vehicles[player.vehicle_id]
             own.definition = assets.definition if assets else None
+            if not obs_mode and (bot_enabled or self.autopilot_accounts):
+                self.player_vehicle_classes[own.entity_id] = vehicle_class(bot_game, own.definition)
             if player.account_id in self.autopilot_accounts:
-                ai = TrainingBot(own.entity_id, bot_difficulty, vehicle_class=vehicle_class(bot_game, own.definition))
+                ai = TrainingBot(own.entity_id, bot_difficulty,
+                                 vehicle_class=self.player_vehicle_classes.get(own.entity_id))
                 self.training_bots[own.entity_id] = ai
                 self.training_bot = self.training_bot or ai
             if self.sandbox_enabled and (not sense_mode or self.sense_sandbox):
@@ -632,8 +668,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         if self.training_bot is None:
                             self.training_bot = ai
                         if not self.practice and not target.consumables:
+                            is_clip = (definition is not None and (
+                                getattr(definition.weapon, 'clip', 1) > 1
+                                or bool(getattr(definition.weapon, 'pump_reload_times', ()))))
                             target.consumables = tuple(
                                 ConsumableState(spec) for spec in _BOT_DEFAULT_CONSUMABLES
+                                if not (is_clip and spec.reload_speed_factor > 1.)
                             )
                     target.definition = definition
                     if self.sandbox_enabled and self.bot_roster and (not sense_mode or self.sense_sandbox):
@@ -823,10 +863,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if self._bot_navigation_builder is None:
                     self._navigation_build_started = time.monotonic()
                     self._navigation_cpu_ms = 0.
-                    goals={eid:self.bot_director.patrol_goal(self.vehicles[eid],self.training_bots[eid])
-                           for eid in self.training_bots}
                     self._bot_navigation_builder = Navigation.build(
-                        self.world, self.training_bots, goals, defer_landmarks=self.sense_match is not None)
+                        self.world, self.training_bots, self._initial_bot_goals,
+                        defer_landmarks=self.sense_match is not None)
                 cpu = time.thread_time()
                 try:
                     next(self._bot_navigation_builder)
@@ -835,12 +874,20 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self.bot_director.navigation=complete.value
                     self._bot_navigation_builder=None
                     self.navigation_build_ms = (time.monotonic()-self._navigation_build_started)*1000
-                    if self.large_teams:
-                        self._settle_large_team_spawns(complete.value)
                 finally:
                     self._navigation_cpu_ms += (time.thread_time()-cpu)*1000
         self.building = False
         return True
+
+    def _initial_bot_goals(self, navigation):
+        # A local route on a tiny island is a false success for 15v15.
+        # Resolve formation placement before deriving the reachable rollout.
+        if self.large_teams:
+            self._settle_large_team_spawns(navigation)
+        director = self.bot_director
+        director.ensure_heatmaps(navigation)
+        return {eid: director.patrol_goal(self.vehicles[eid], ai)
+                for eid, ai in self.training_bots.items() if director.patrols.get(eid)}
 
     @staticmethod
     def _large_spawn_candidates(navigation, position, rings=18):
@@ -869,14 +916,19 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         """Move formation cells off blockers or isolated navigation islands."""
         points = [list(team) for team in self.map_spec.team_spawns]
         flat = navigation.walkable.ravel()
-        minimum_spacing2 = 12.**2
+        # Leave room to turn after a placement correction. Keep the old
+        # 12 m safety floor as a fallback on tightly packed city maps.
+        minimum_spacing2, preferred_spacing2 = 12.**2, 15.**2
         adjustments = {}
-        components = None
+        components = navigation.route_components().ravel()
+        def viable(position):
+            node = navigation.node(position)
+            return node is not None and navigation.formation_component(components[node])
+
         routed = {
             team: [self.world.poses[entity].position for entity, vehicle in self.vehicles.items()
                    if vehicle.team == team and entity in self.training_bots
-                   and (search := navigation.searches.get(entity)) is not None
-                   and search.route is not None]
+                   and viable(self.world.poses[entity].position)]
             for team in TEAMS
         }
         for entity, (team, slot) in self.spawn_slots.items():
@@ -885,13 +937,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             position = self.world.poses[entity].position
             node = navigation.node(position)
             route = navigation.searches.get(entity)
-            if (node is not None and flat[node]
-                    and (ai is None or route is not None and route.route is not None)):
+            if (node is not None and flat[node] and (ai is None or
+                    viable(position) and (route is None or route.route is not None))):
                 continue
-            goals = self.bot_director.patrols.get(entity, ()) if ai is not None else ()
+            goals = self.bot_director.patrols.get(entity, ()) if route is not None else ()
             goal_nodes = [navigation.nearest(goal) for goal in goals]
-            if goal_nodes and components is None:
-                components = navigation.ground_components()
             others = [other.position for other_entity, other in self.world.poses.items()
                       if other_entity != entity]
             anchors = [position]
@@ -906,28 +956,32 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if candidate_node in seen:
                     continue
                 seen.add(candidate_node)
-                if any((x-other[0])**2 + (z-other[2])**2 < minimum_spacing2
-                       for other in others):
+                spacing = min(((x-other[0])**2 + (z-other[2])**2 for other in others),
+                              default=math.inf)
+                if spacing < minimum_spacing2:
                     continue
                 patrol = next((index for index, target in enumerate(goal_nodes)
                                if target is not None and target != candidate_node
                                and components[target] == components[candidate_node]), None)
-                if goal_nodes and patrol is None and fallback is not None:
+                suitable = (ai is None or navigation.formation_component(components[candidate_node])
+                            and (not goal_nodes or patrol is not None))
+                preferred = ai is None or spacing >= preferred_spacing2
+                if fallback is not None and (not suitable or not preferred and fallback[2]):
                     continue
                 pose = self.world.training_placement(entity, x, z, vehicle.pose.yaw, stationary=True)
                 if pose is None:
                     continue
-                if goal_nodes and patrol is None:
-                    # Preserve a safe pose on maps without a nearby route.
-                    fallback = pose
+                if not suitable or not preferred:
+                    # A reachable tight spot beats an isolated open one.
+                    fallback = pose, patrol, suitable
                     continue
-                if patrol is not None:
-                    ai.patrol_index = patrol
                 break
             else:
                 if fallback is None:
                     raise ValueError('30-tank spawn has no nearby navigable placement')
-                pose = fallback
+                pose, patrol, _ = fallback
+            if patrol is not None:
+                ai.patrol_index = patrol
             self.world.relocate_training_body(entity, pose)
             vehicle.pose = pose
             points[team-1][slot] = (pose.position[0], pose.position[2])
@@ -938,7 +992,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.map_spec = dataclasses.replace(self.map_spec,
             team_spawns=tuple(tuple(team) for team in points))
         self.large_spawn_adjustments = adjustments
-        for entity in adjustments.keys() & self.training_bots.keys():
+        for entity in sorted(adjustments.keys() & self.training_bots.keys() & navigation.searches.keys()):
             bot = self.vehicles[entity]
             goal = self.bot_director.patrol_goal(bot, self.training_bots[entity])
             navigation.request(entity, bot.pose.position, goal, restart=True)
@@ -1799,6 +1853,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         allowed = (tuple(s.compact_id for s in weapon.ammunition) if weapon and weapon.ammunition
                    else tuple(s.compact_id for s in shells) or (default,))
         raw = vehicle.loadout_shells
+        if (raw is None and vehicle.loadout_ammo is None and vehicle.account_id is None
+                and vehicle.entity_id in self.training_bots and len(shells) > 1
+                and not heat and not getattr(vehicle.definition, 'flight_kind', None)
+                and self.sense_match is None and self.football_rules is None):
+            raw = _bot_ammo_loadout(weapon, allowed)
         if raw is None:
             count = capacity if vehicle.loadout_ammo is None else vehicle.loadout_ammo
             raw = (default,count)
@@ -2517,8 +2576,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         self.emit('sandbox_map_border', entity, notice=notice)
 
     def _set_enemy_ai(self, player_vehicle, selection):
-        everyone, level = divmod(selection, sandbox.AI_APPLY_ALL)
-        difficulty = sandbox.AI_LEVELS[level]
+        everyone, difficulty = sandbox.AI_SELECTIONS[selection]
         editor = self.scenario_editor_allowed(player_vehicle.account_id)
         group = ((self._owned_targets(player_vehicle) | self.training_bots.keys())
                  if editor else self.training_bots)
@@ -3045,7 +3103,167 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if self.world.set_flight_velocity(entity, velocity, spin, sandbox_landing=False):
                 flying.add(entity)
                 vehicle.engine_mode = (3, drive & 15) if drive else (1, 0)
+        self._bot_aircraft_frame(now, dt, flying, piloted)
         return flying, piloted
+
+    def _bot_aircraft_frame(self, now, dt, flying, piloted):
+        """Autonomous flight pilot for bot-controlled aircraft (A-10A jet and Ka-50 helicopter)."""
+        if not (self.started and not self.finished_at and self.world
+                and self.world.supports_flight and self.training_bots):
+            return
+        bounds = self.world.assets.bounds
+        cx = (bounds[0] + bounds[2]) * 0.5
+        cz = (bounds[1] + bounds[3]) * 0.5
+        for entity, ai in self.training_bots.items():
+            vehicle = self.vehicles.get(entity)
+            if vehicle is None or vehicle.account_id is not None:
+                continue
+            flight_spec = _FLIGHT_SPECS.get(getattr(vehicle.definition, 'flight_kind', ''))
+            if flight_spec is None:
+                continue
+            if not vehicle.alive or entity not in self.world.motion:
+                self._aircraft_flights.pop(entity, None)
+                continue
+            engine = self.engines.get(entity)
+            engine_off = bool(getattr(vehicle, '_engine_off', False)
+                              or (engine is not None and engine.destroyed))
+            jet = flight_spec.jet_assist
+            is_heli = flight_spec.kind.value == 'helicopter'
+            x, y, z = vehicle.pose.position
+            ground_y = self.world.flight_height(x, z) if jet else self.terrain.height(x, z)
+            alt_agl = max(0.0, float(y) - float(ground_y))
+            state = self.world.motion[entity]
+            controller = self._aircraft_flights.get(entity)
+            if controller is None:
+                if engine_off or (jet and self.step_count < 60):
+                    continue
+                controller = self._aircraft_flights[entity] = FlightController(flight_spec)
+                vehicle._touchdown_hold = 0.0
+                if flight_spec.kind.value == 'airplane':
+                    yaw = float(vehicle.pose.yaw)
+                    launch_vel = (math.sin(yaw) * 32.0, 20.0, math.cos(yaw) * 32.0)
+                    if not self.world.set_flight_velocity(entity, launch_vel, (0., 0., 0.), sandbox_landing=False):
+                        self._aircraft_flights.pop(entity, None)
+                        continue
+                    if jet:
+                        self.world.airspace_entities = self.world.airspace_entities | {entity}
+                    controller.state.throttle = 0.78
+                    controller.state.airspeed = 32.0
+                    controller.state.launch_remaining = 2.25 if jet else 0.
+                    flying.add(entity)
+                    piloted.add(entity)
+                    continue
+            # Pick target position: visible combat target -> nearest known enemy -> map center.
+            target_pos = None
+            target_visible = False
+            if ai.target_id is not None and ai.target_id in ai.visible and ai.target_id in ai.known:
+                target_pos = ai.known[ai.target_id][0]
+                target_visible = True
+            elif ai.known:
+                best = min(
+                    ai.known.values(),
+                    key=lambda row: (row[0][0] - x) ** 2 + (row[0][2] - z) ** 2,
+                )
+                target_pos = best[0]
+            if target_pos is None:
+                target_pos = (cx, self.terrain.height(cx, cz), cz)
+            tx, ty, tz = target_pos
+            dx, dz = tx - x, tz - z
+            horiz = math.hypot(dx, dz)
+            flags = 0
+            if 0. <= now - getattr(ai, 'last_hit_at', -999.) <= 1.5:
+                flags |= sandbox.FLARE_HOLD
+            drive = 0
+            hover = None
+            aim_dir = None
+            if jet or flight_spec.kind.value == 'airplane':
+                drive = 1  # FORWARD throttle
+                vx, _, vz = state.velocity
+                ahead_fn = getattr(self.world, 'flight_terrain_ahead', None)
+                terrain_ahead = ahead_fn(x, z, vx, vz) if callable(ahead_fn) else None
+                eff_ground = max(ground_y, terrain_ahead) if terrain_ahead is not None else ground_y
+                eff_alt = max(0.0, float(y) - float(eff_ground))
+                pullup_until = getattr(vehicle, '_bot_pullup_until', 0.0)
+                yaw = float(vehicle.pose.yaw)
+                nose_err = abs(wrap(math.atan2(dx, dz) - yaw)) if horiz > 1.0 else math.pi
+                if eff_alt < 28.0:
+                    # Emergency terrain/mountain pull-up using forward terrain lookahead.
+                    aim_dir = (math.sin(yaw) * 0.87, 0.48, math.cos(yaw) * 0.87)
+                    vehicle._bot_pullup_until = max(pullup_until, now + 3.2)
+                elif (flags & sandbox.FLARE_HOLD) and eff_alt >= 34.0:
+                    # Break hard sideways while popping flares so incoming missiles miss.
+                    evade_yaw = yaw + (1.05 if (entity & 1) else -1.05)
+                    aim_dir = (math.sin(evade_yaw) * 0.94, 0.25, math.cos(evade_yaw) * 0.94)
+                elif (target_visible and 105.0 <= horiz <= 460.0
+                      and eff_alt >= 32.0 and now >= pullup_until):
+                    # Attack run: turn nose onto visible target (with lead for moving/air targets)
+                    # so fixed GAU-8 lines up and fires.
+                    atx, aty, atz = tx, ty + 1.0, tz
+                    t_state = self.world.motion.get(ai.target_id) if ai.target_id is not None else None
+                    if t_state is not None:
+                        tvx, tvy, tvz = t_state.velocity
+                        lead_t = min(1.0, math.hypot(horiz, aty - y) / 700.0)
+                        atx += tvx * lead_t
+                        aty += tvy * lead_t
+                        atz += tvz * lead_t
+                    adx, ady, adz = atx - x, aty - y, atz - z
+                    d3 = max(1.0, math.sqrt(adx * adx + ady * ady + adz * adz))
+                    aim_dir = (adx / d3, ady / d3, adz / d3)
+                else:
+                    if target_visible and (horiz < 105.0 or eff_alt < 34.0) and now >= pullup_until:
+                        vehicle._bot_pullup_until = now + 5.5
+                    # Reposition / climb out to ~250m offset before turning back in for next pass.
+                    orbit_r = 250.0
+                    orbit_ang = now * 0.22 + (entity % 7) * 0.9
+                    ox = tx + math.sin(orbit_ang) * orbit_r
+                    oz = tz + math.cos(orbit_ang) * orbit_r
+                    ox = max(bounds[0] + 50.0, min(bounds[2] - 50.0, ox))
+                    oz = max(bounds[1] + 50.0, min(bounds[3] - 50.0, oz))
+                    desired_y = eff_ground + (94.0 if now < getattr(vehicle, '_bot_pullup_until', 0.0) else 78.0)
+                    odx, ody, odz = ox - x, desired_y - y, oz - z
+                    d3 = max(1.0, math.sqrt(odx * odx + ody * ody + odz * odz))
+                    aim_dir = (odx / d3, ody / d3, odz / d3)
+            elif is_heli:
+                if alt_agl < 26.0:
+                    flags |= sandbox.ASCEND
+                elif alt_agl > 40.0:
+                    flags |= sandbox.DESCEND
+                dy = (ty + 1.0) - y
+                d3 = max(1.0, math.sqrt(dx * dx + dy * dy + dz * dz))
+                aim_dir = (dx / d3, dy / d3, dz / d3)
+                if target_visible and 75.0 <= horiz <= 260.0:
+                    hover = True
+                    # Gentle lateral strafe while hovering so Ka-50 isn't a sitting duck.
+                    strafe_right = ((int(now * 0.3) + entity) & 1) == 0
+                    drive = 8 if strafe_right else 4
+                elif target_visible and horiz < 75.0:
+                    hover = False
+                    flags |= sandbox.FLIGHT
+                    drive = 2  # REVERSE
+                else:
+                    hover = False
+                    flags |= sandbox.FLIGHT
+                    drive = 1  # FORWARD
+            piloted.add(entity)
+            finp = FlightInput.from_sandbox(
+                drive, flags, aim_dir=aim_dir, kind=flight_spec.kind,
+                hover=(False if engine_off else hover) if is_heli else None,
+            )
+            if jet:
+                finp = dataclasses.replace(
+                    finp, engine_off=engine_off, brake=False, yaw=0.0,
+                    free_look=False, terrain_ahead=None, landing_bounds=bounds,
+                )
+            velocity, spin = controller.step(
+                vehicle.pose, state.velocity, self.world.flight_spin(entity),
+                ground_y, finp, self.world.GRAVITY, dt,
+                bounds=self.world.movement_bounds(entity),
+                damage_mask=getattr(vehicle, '_a10_damage', 0),
+            )
+            if self.world.set_flight_velocity(entity, velocity, spin, sandbox_landing=False):
+                flying.add(entity)
+                vehicle.engine_mode = (0, 0) if engine_off else ((3, drive & 15) if drive else (1, 0))
+            self._step_flares(vehicle, velocity, flags, now)
 
     def _step_flares(self, vehicle, velocity, flags, now):
         """Release paired decoy flare tracers (ЛТЦ) on custom flare keybind."""
@@ -3607,21 +3825,27 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                   total=vehicle.reload_total)
         return True
 
-    def reload_magazine(self, account_id):
-        """Reload a partially spent magazine without spending stored shells."""
-        vehicle = self.vehicle_for(account_id)
-        player = self.players[account_id]
-        if (not self.started or self.finished_at or not player.attached or not player.loaded
-                or not vehicle.alive or vehicle.pump_times or vehicle.burst_pending
+    def _start_magazine_reload(self, vehicle, now):
+        """Start a manual partial-magazine reload for a player or bot."""
+        if (not self.started or self.finished_at or not vehicle.alive
+                or vehicle.pump_times or vehicle.burst_pending
                 or not magazine_reload_allowed(vehicle)):
             return False
         vehicle.clip = 0
         vehicle.reload_kind = 'reload'
         vehicle.reload_total = self._magazine_duration(vehicle, 'reload')
-        vehicle.reload_at = self.simulation_time + vehicle.reload_total
-        self.emit('ammo',vehicle.entity_id)
-        self.emit('reload',vehicle.entity_id,delay=vehicle.reload_total)
+        vehicle.reload_at = now + vehicle.reload_total
+        self.emit('ammo', vehicle.entity_id)
+        self.emit('reload', vehicle.entity_id, delay=vehicle.reload_total)
         return True
+
+    def reload_magazine(self, account_id):
+        """Reload a partially spent magazine without spending stored shells."""
+        vehicle = self.vehicle_for(account_id)
+        player = self.players[account_id]
+        if not player.attached or not player.loaded:
+            return False
+        return self._start_magazine_reload(vehicle, self.simulation_time)
 
     def aim_hit(self, vehicle, *, ray=None):
         origin,direction = self.shot_ray(vehicle) if ray is None else ray
@@ -3910,7 +4134,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._select_a10_weapon(vehicle, now)
             return
         if switched:
-            self.emit('shell_selected', vehicle.entity_id, shell=switched)
+            self._report_shell_switch(vehicle, switched)
         # Berserk affects both cycles; NewAutoloader only the intershot.
         vehicle.reload_kind = 'interval' if vehicle.clip else 'reload'
         delay = self._magazine_duration(vehicle, vehicle.reload_kind)
@@ -3949,15 +4173,19 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         if bot.mad_cloaked and bot.flags & TrainingBot.REVERSE:
             return
-        if self.uprising and uprising.active(bot, uprising.PLAY_DEAD, now):
+        if self.uprising and (uprising.active(bot, uprising.PLAY_DEAD, now)
+                              or uprising.active(target, uprising.PLAY_DEAD, now)):
             return
         visible,impact = self.aim_hit(bot)
         blocked = False
         gun = bot.gun
         low, high = gun.pitch_limits(gun.yaw)
         pitch = max(low, min(high, gun.desired_pitch))
+        pitch_sign = 1 if gun.desired_pitch > high + .025 else -1 if gun.desired_pitch < low - .025 else 0
         aimed = abs(wrap(gun.desired_yaw - gun.yaw)) <= .08 and abs(pitch - gun.pitch) <= .06
-        if visible != target.entity_id and impact is not None and not self.gun_destroyed(bot):
+        if not self.gun_destroyed(bot) and pitch_sign != 0 and abs(wrap(gun.desired_yaw - gun.yaw)) <= .20:
+            blocked = True
+        elif visible != target.entity_id and impact is not None and not self.gun_destroyed(bot):
             blocker = self.vehicles.get(visible)
             known = (blocker is None or blocker.team == bot.team
                      or visible in controller.visible or visible in controller.seen_obstacles)
@@ -3967,6 +4195,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                        and math.dist(bot.pose.position, impact) + .75
                            < math.dist(bot.pose.position, target.pose.position))
         controller.observe_firing_lane(target.entity_id, blocked, now)
+        if hasattr(controller, 'observe_pitch_limit'):
+            controller.observe_pitch_limit(
+                target.entity_id,
+                pitch_sign if (not self.gun_destroyed(bot) and abs(wrap(gun.desired_yaw - gun.yaw)) <= .20) else 0,
+                now)
         lead_on_target = False
         if (visible != target.entity_id
                 and getattr(controller, 'lead_active', False) is True
@@ -3990,10 +4223,54 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     lead_clear = False
             lead_on_target = lead_clear
         on_target = visible == target.entity_id or lead_on_target
-        if (on_target if ai is None else
-                controller.sight_confirmed(target.entity_id, on_target, now)):
+        blind_shot = False
+        if (not on_target and not blocked and barrel is None
+                and controller.difficulty in ('hard', 'unicum')
+                and not self.gun_destroyed(bot)
+                and target.entity_id not in controller.visible
+                and not controller.visible
+                and abs(wrap(gun.desired_yaw - gun.yaw)) <= .045
+                and abs(pitch - gun.pitch) <= .045):
+            known_row = controller.known.get(target.entity_id)
+            if known_row is not None and 1.0 <= now - known_row[1] <= 3.5:
+                kpos, kstamp = known_row
+                if controller.blind_shot_targets.get(target.entity_id) != kstamp:
+                    blocker = self.vehicles.get(visible) if visible is not None else None
+                    if blocker is None or blocker.team != bot.team:
+                        clear = True
+                        if hasattr(self.world, '_static_rays'):
+                            origin, _ = self.shot_ray(bot)
+                            hit, = self.world._static_rays([origin], [(kpos[0], kpos[1] + 1.0, kpos[2])])
+                            if hit[0] >= 0 and hit[2] < .98:
+                                clear = False
+                        if clear:
+                            controller.blind_shot_targets[target.entity_id] = kstamp
+                            director = getattr(self, 'bot_director', None)
+                            if director is not None and 'blind_shots' in director.stats:
+                                director.stats['blind_shots'] += 1
+                            blind_shot = True
+        if (on_target or blind_shot if ai is None else
+                controller.sight_confirmed(target.entity_id, on_target, now) or blind_shot):
             if not controller.reacted_to_reveal(target, now):
                 return
+            # Aim discipline: on hard/unicum at long range, wait briefly for the
+            # gun to finish settling before firing instead of snapping on the move.
+            if (barrel is None and controller.difficulty in ('hard', 'unicum')
+                    and math.dist(bot.pose.position, target.pose.position) >= 85.
+                    and getattr(bot, 'health', 1) > getattr(bot, 'max_health', 1) * .25):
+                moving_or_slewing = (abs(getattr(bot, 'speed', 0.)) > 2.5
+                                     or abs(wrap(gun.desired_yaw - gun.yaw)) > .028
+                                     or abs(pitch - gun.pitch) > .028)
+                if moving_or_slewing:
+                    if getattr(controller, 'aim_hold_target', None) != target.entity_id:
+                        controller.aim_hold_target = target.entity_id
+                        controller.aim_hold_until = now + .55
+                    if now < getattr(controller, 'aim_hold_until', 0.):
+                        director = getattr(self, 'bot_director', None)
+                        if director is not None and 'aim_discipline_holds' in director.stats:
+                            director.stats['aim_discipline_holds'] += 1
+                        return
+            controller.aim_hold_target = None
             if self.mad_games_mode:
                 self._training_bot_mad_attack(bot, target, now)
             elif self.uprising is not None:
@@ -4011,7 +4288,64 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         if frame is not None and frame.health - bot.health >= bot.max_health * .15:
                             if self._activate_uprising_time_jump(bot, ability, now):
                                 return
+            self._training_bot_choose_shell(bot, target, controller, now)
             self._fire_vehicle(bot,now)
+
+    def _training_bot_choose_shell(self, bot, target, controller, now):
+        """Select the next magazine without changing a loaded round or a timer."""
+        definition = getattr(bot, 'definition', None)
+        if (definition is None or bot.autocannon is not None or bot.burst_pending
+                or bot.burst_switch_shell or getattr(definition, 'flight_kind', None)
+                or self.sense_match is not None or self.football_rules is not None
+                or bot.account_id is not None):
+            return
+        weapon = definition.weapon
+        if len(weapon.shells) < 2 or not bot.ammo_by_shell:
+            return
+        normal = [s for s in weapon.shells if _bot_standard_shell(s)]
+        if (not any(s.compact_id == bot.shell_id for s in normal)
+                or bot.next_shell and not any(s.compact_id == bot.next_shell for s in normal)):
+            return
+        if controller.difficulty == 'easy' or bot.clip > max(1, getattr(weapon, 'burst_count', 1)):
+            bot.next_shell = 0
+            return
+        available = [s for s in normal if bot.ammo_by_shell.get(s.compact_id, 0) > 0]
+        if not available:
+            bot.next_shell = 0
+            return
+        piercing = [s for s in available if s.kind != 'HIGH_EXPLOSIVE']
+        base = piercing[0] if piercing else available[0]
+        wanted = base
+        if target is not None and target.health > 0:
+            distance = math.dist(bot.pose.position, target.pose.position)
+            he = next((s for s in available if s.kind == 'HIGH_EXPLOSIVE'
+                       and s.max_distance >= distance), None)
+            threshold = 1 if controller.difficulty in ('hard', 'unicum') else 2
+            if he is not None and target.health <= he.damage * .42:
+                wanted = he
+            elif controller.recent_bounces(target.entity_id, now) >= threshold:
+                # Shell.penetration is the (100m, 500m) pair, not a scalar.
+                best = max((s for s in piercing if s.max_distance >= distance),
+                           key=lambda s: s.power(distance), default=base)
+                if best.power(distance) > base.power(distance) + 10.:
+                    wanted = best
+        bot.next_shell = wanted.compact_id if wanted.compact_id != bot.shell_id else 0
+
+    def _report_shell_switch(self, vehicle, shell_id):
+        if self.bot_director is not None and vehicle.entity_id in self.training_bots:
+            self.bot_director.stats['shell_switches'] += 1
+        self.emit('shell_selected', vehicle.entity_id, shell=shell_id)
+
+    def _training_bot_reload(self, bot, controller, now):
+        # The previous projectile may have bounced after firing. The target
+        # may also have died, gone dark, or changed during a long reload.
+        eid = controller.target_id
+        target = self.vehicles.get(eid) if eid in controller.visible else None
+        if target is not None and (not target.alive or mad_games.concealed(target, bot.team)
+                                   or getattr(self, 'uprising', None) is not None
+                                   and uprising.active(target, uprising.PLAY_DEAD, now)):
+            target = None
+        self._training_bot_choose_shell(bot, target, controller, now)
 
     def _training_bot_consumables(self, bot, target, now):
         """Use repair/medkit/extinguisher/adrenaline for bots at decision cadence."""
@@ -4045,11 +4379,28 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     on_fire = needs_repair = needs_heal = False
             elif (action == BOOST and in_duel
                   and slot.spec.reload_speed_factor > 1.
+                  and getattr(bot, 'clip_size', 1) <= 1
+                  and not getattr(bot, 'pump_times', ())
                   and slot.spec not in mad_games.ACTIVE_SPECS
                   and slot.spec not in uprising.ALL_ACTIVE_ABILITIES
                   and slot.spec not in big_boss.ACTIVE_SPECS):
                 self._activate_consumable(bot, slot, now)
                 in_duel = False
+        # Press 'C' to reload a partially spent drum during a lull in combat.
+        controller = getattr(self, 'training_bots', {}).get(bot.entity_id)
+        if (controller is not None and controller.difficulty != 'easy'
+                and not controller.visible and not bot.pump_times
+                and magazine_reload_allowed(bot)
+                and now - getattr(controller, 'last_shot_at', -999.) >= 5.0):
+            nearby_known = any(
+                now - stamp < 8.0 and math.dist(bot.pose.position, pos) <= 45.
+                for pos, stamp in controller.known.values()
+            )
+            idle_long = now - getattr(controller, 'last_shot_at', -999.) >= 10.0
+            if (not nearby_known and bot.clip <= bot.clip_size // 2) or (not nearby_known and idle_long):
+                if self._start_magazine_reload(bot, now):
+                    if self.bot_director is not None and 'clip_resets' in self.bot_director.stats:
+                        self.bot_director.stats['clip_resets'] += 1
 
     def _training_bot_closing_speed(self, bot, target):
         """Relative horizontal approach speed from real motion, in m/s."""
@@ -4384,7 +4735,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return
         switched = apply_queued_shell(vehicle) or switch_empty_shell(vehicle)
         if switched:
-            self.emit('shell_selected', vehicle.entity_id, shell=switched)
+            self._report_shell_switch(vehicle, switched)
         self._pump_segment(vehicle, now)
         self.emit('ammo', vehicle.entity_id)
         self._emit_pump_gate(vehicle, now)
@@ -4408,7 +4759,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             vehicle.reload_at = 0.
             self._pump_segment(vehicle,now)
         if switched:
-            self.emit('shell_selected',vehicle.entity_id,shell=switched)
+            self._report_shell_switch(vehicle, switched)
         self.emit('ammo',vehicle.entity_id)
         if vehicle.clip:
             self.emit('reload',vehicle.entity_id,delay=vehicle.reload_total)
@@ -5332,6 +5683,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
               and shell.kind in SHIELDED_SHELL_KINDS):
             factor *= self._shield_factor(target,event.at)
         raw = result.damage
+        armor_outcome = result.outcome
         reflected = 0.
         if (self.mad_games_mode or self.sense_match) and enemy and not scenario_target and target.alive:
             factor *= self._mad_outgoing_factor(shooter, target, event.at)
@@ -5424,6 +5776,16 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                    and result.hit is not None and not result.hit.external and shell is not None
                    and shell.kind != 'HIGH_EXPLOSIVE'
                    and result.outcome in ('ricochet','not_penetrated') else 0)
+        if (direct and enemy and target.alive and not scenario_target
+                and self.bot_director is not None and result.hit is not None):
+            self.bot_director.observe_incoming_hit(target, shooter, event.at, event.direction)
+            if (not target.sandbox_god_mode and shell is not None and _bot_standard_shell(shell)
+                    and not he and not result.hit.external):
+                # Shield/APS effects may turn a penetration into a synthetic block.
+                if armor_outcome in ('ricochet', 'not_penetrated') and not damage:
+                    self.bot_director.observe_bounce(shooter, target, event.at)
+                elif damage and shooter.entity_id in self.training_bots:
+                    self.training_bots[shooter.entity_id].bounces_on_target.pop(target_id, None)
         track_blocked = 0
         if (direct and enemy and target.alive and not damage and shell is not None
                 and result.hit is not None and result.hit.external
@@ -5724,6 +6086,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 if winner is not None and self._combat_can_finish():
                     self.finish(winner, 'supremacy', at)
             if self.bot_director is not None:
+                self.bot_director.observe_death(target, at)
                 self.bot_director.orders.forget_enemy(target.entity_id)
             self._lose_target(target.entity_id)
             if death_blast is not None:
@@ -5813,10 +6176,20 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             # Carry only fractional HP. A structural damage cap forgives
             # the excess, it must never become debt on the next contact.
             self.fall_hp_carry[vehicle.entity_id] = raw-damage
+            flight_kind = getattr(vehicle.definition, 'flight_kind', '')
             if clipped in (1, 2):
                 damage = min(damage, int(vehicle.max_health * 0.32))
             elif clipped in (4, 8):
                 damage = min(damage, int(vehicle.max_health * 0.22))
+            elif flight_kind in ('jet', 'helicopter') and float(impact.get('fraction', 0.0)) >= 0.05:
+                impact_speed = float(impact.get('speed', 0.0))
+                impact_side = impact.get('kind', '')
+                lethal_speed = 22.0 if flight_kind == 'jet' else 18.0
+                side_lethal = 16.0 if flight_kind == 'jet' else 13.0
+                if impact_speed >= lethal_speed or (impact_side in ('side', 'top') and impact_speed >= side_lethal):
+                    damage = vehicle.max_health
+                else:
+                    damage = max(damage, int(damage * 2.0))
             source = None
             if self.boss_effects is not None:
                 if self._is_boss(vehicle):
@@ -6444,6 +6817,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 vehicle.speed, target, acceleration, slope, rolling_step, dt)
             if instant_brake:
                 vehicle.speed = 0.
+        passive = None
         if track_motion is not None and not emergency_drive:
             before_drag = vehicle.speed
             passive = passive_track_step(vehicle.speed,track_motion.yaw_rate,
@@ -6582,7 +6956,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             # A wall that blocks this turn must also remove its stored yaw
             # momentum. Do not accumulate an invisible turn behind geometry.
             expected = yaw_delta/dt
-            if abs(actual_yaw_rate-expected) > 1e-5:
+            if passive is not None and abs(actual_yaw_rate-expected) > 1e-5:
                 # Keep the end-of-step damping. A partially blocked turn
                 # scales that end rate, rather than replacing it with this
                 # slice's larger average angular rate.
@@ -6939,9 +7313,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     # transition. The HUD count was sent with the shot.
                     vehicle.reload_at = 0.
                     continue
+                controller = self.training_bots.get(vehicle.entity_id)
+                if not vehicle.clip and controller is not None and vehicle.alive:
+                    self._training_bot_reload(vehicle, controller, now)
                 switched = finish_magazine_reload(vehicle)
                 if switched:
-                    self.emit('shell_selected',vehicle.entity_id,shell=switched)
+                    self._report_shell_switch(vehicle, switched)
                 if vehicle.clip_size > 1:
                     vehicle.reload_kind = 'interval' if vehicle.clip > 1 else 'reload'
                     vehicle.reload_total = self._magazine_duration(vehicle, vehicle.reload_kind)

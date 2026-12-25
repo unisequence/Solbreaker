@@ -2,7 +2,7 @@
 import re
 from dataclasses import replace
 
-from .battle_settings_wire import LEGACY_PREFIX, PREFIX, RULES_SHIFT, TITLE
+from .battle_settings_wire import DIFFICULTY_KEYS, LEGACY_PREFIX, PREFIX, RULES_SHIFT, TITLE
 from .training_config import BATTLE_MODES, TrainingConfig
 
 
@@ -17,14 +17,14 @@ def packed_recipe(config, catalog, *, include_rules=True):
     counts = config.allies if config.large_teams else config.enemies * 10 + config.allies
     return ((flags << RULES_SHIFT) + map_id * 10000
             + BATTLE_MODES.index(config.battle_mode) * 1000
-            + ('easy', 'normal', 'hard').index(config.difficulty) * 100
+            + DIFFICULTY_KEYS.index(config.difficulty) * 100
             + counts)
 
 
 def decode(title, description, map_id, catalog):
     if title != TITLE:
         return None
-    base_fields = r'([0-9]{1,2})/([0-9]{1,2})/([0-2])/([0-7])'
+    base_fields = r'([0-9]{1,2})/([0-9]{1,2})/([0-3])/([0-7])'
     match = re.fullmatch(re.escape(PREFIX) + base_fields
                          + r'/([01])/(-1|[0-9]{1,2})/([01])(?:/([01]))?', description)
     legacy = re.fullmatch(re.escape(LEGACY_PREFIX) + r'([0-6])/([1-7])/([0-2])/([0-6])',
@@ -36,7 +36,7 @@ def decode(title, description, map_id, catalog):
         raise ValueError('Bot battle map is unavailable')
     large_teams = bool(int(match.group(8))) if match is not None and match.group(8) else False
     config = TrainingConfig(mode='bots', allies=allies, enemies=enemies,
-        difficulty=('easy', 'normal', 'hard')[difficulty], map=catalog[map_id] if map_id else None,
+        difficulty=DIFFICULTY_KEYS[difficulty], map=catalog[map_id] if map_id else None,
         battle_mode=BATTLE_MODES[capture], large_teams=large_teams)
     if match is None:
         return config

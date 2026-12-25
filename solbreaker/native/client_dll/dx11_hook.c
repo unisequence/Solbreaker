@@ -3,6 +3,7 @@
 #include "patcher.h"
 #include "shader_pack.h"
 #include "flight_hud.h"
+#include "fps_unlock.h"
 
 typedef HRESULT (STDCALL *CreateTexture2DFn)(void *, const D3D11_TEXTURE2D_DESC *, const D3D11_SUBRESOURCE_DATA *, void **);
 typedef HRESULT (STDCALL *CreateDSVFn)(void *, void *, const D3D11_DEPTH_STENCIL_VIEW_DESC *, void **);
@@ -38,6 +39,9 @@ static ResizeBuffersFn       g_orig_resize = NULL;
 
 static void *g_context = NULL;
 static void *g_swapchain = NULL;
+/* Identity only. A failed replacement can leave the old chain in use.
+ * Never touch the old COM object until it supplies a live call again. */
+static void *g_previous_swapchain = NULL;
 static int   g_shaders_enabled = 0;
 static UINT  g_bb_w = 0, g_bb_h = 0;
 
@@ -382,10 +386,19 @@ static void STDCALL hook_om_set_rt(void *self, UINT num_views, void *const *rtvs
     g_orig_om_set_rt(self, num_views, rtvs, dsv);
 }
 
-static HRESULT STDCALL hook_present(void *self, UINT sync, UINT flags) {
-    if (!g_in_hook) {
-        g_in_hook = 1;
+static int active_swapchain(void *self) {
+    if (!g_swapchain && self == g_previous_swapchain) {
         g_swapchain = self;
+        g_previous_swapchain = NULL;
+    }
+    return self == g_swapchain;
+}
+
+static HRESULT STDCALL hook_present(void *self, UINT sync, UINT flags) {
+    /* A COM vtable can be shared by other swapchains or an old device. */
+    if (g_in_hook || !active_swapchain(self)) return g_orig_present(self, sync, flags);
+    if (!(flags & SB_PRESENT_TEST)) {
+        g_in_hook = 1;
         refresh_bb_size();
         if (g_shaders_enabled) {
             if (!g_pre_hud_done) {
@@ -416,10 +429,13 @@ static HRESULT STDCALL hook_present(void *self, UINT sync, UINT flags) {
         clear_tracked_scene();
         g_in_hook = 0;
     }
-    return g_orig_present(self, sync, flags);
+    HRESULT hr = g_orig_present(self, sync, flags);
+    if (self == g_swapchain) sb_fps_unlock_on_present(flags, hr);
+    return hr;
 }
 
 static void prepare_swapchain_change(int unbind_rt) {
+    sb_fps_unlock_reset();
     sb_shader_pack_on_resize();
     sb_flight_hud_on_resize();
     clear_tracked_scene();
@@ -429,17 +445,22 @@ static void prepare_swapchain_change(int unbind_rt) {
         ((OMSetRTFn)com_vtbl(g_context)[33])(g_context, 0, NULL, NULL);
         ((FlushFn)com_vtbl(g_context)[111])(g_context);
     }
+    if (!unbind_rt) g_previous_swapchain = NULL; /* device change */
+    else if (g_swapchain) g_previous_swapchain = g_swapchain;
     g_swapchain = NULL;
     g_bb_w = 0;
     g_bb_h = 0;
 }
 
 static HRESULT STDCALL hook_resize(void *self, UINT count, UINT w, UINT h, UINT fmt, UINT flags) {
+    if (g_in_hook || !active_swapchain(self)) return g_orig_resize(self, count, w, h, fmt, flags);
     g_in_hook = 1;
     prepare_swapchain_change(1);
     HRESULT hr = g_orig_resize(self, count, w, h, fmt, flags);
+    /* A failed ResizeBuffers leaves the original swapchain usable. */
+    g_swapchain = self;
+    g_previous_swapchain = NULL;
     if (SUCCEEDED(hr)) {
-        g_swapchain = self;
         refresh_bb_size();
     } else {
         sb_log_kv_hex("[dx11] ResizeBuffers failed hr=", (uint32_t)hr);
@@ -451,6 +472,7 @@ static HRESULT STDCALL hook_resize(void *self, UINT count, UINT w, UINT h, UINT 
 static void hook_swapchain(void *sc) {
     if (!sc) return;
     g_swapchain = sc;
+    g_previous_swapchain = NULL;
     refresh_bb_size();
     if (sb_hook_vtable(sc, 8, (void *)hook_present, (void **)&g_orig_present)) {
         sb_log_str("[dx11] Hooked IDXGISwapChain::Present");
@@ -542,7 +564,7 @@ void sb_dx11_on_device_created(void *device, void *context, void *swapchain, int
         }
         sb_shader_pack_attach_device(device, context);
     } else {
-        sb_log_str("[dx11] Attaching lightweight Present hook for flight HUD");
+        sb_log_str("[dx11] Attaching lightweight Present hook for flight HUD and frame pacing");
     }
     if (swapchain) {
         hook_swapchain(swapchain);

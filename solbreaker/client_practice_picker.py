@@ -83,6 +83,7 @@ STRINGS = {
     'AiEasy': ('Easy', 'Лёгкий'),
     'AiNormal': ('Normal', 'Обычный'),
     'AiHard': ('Hard', 'Сложный'),
+    'AiUnicum': ('Unicum', 'Уникум'),
     'AiSet': ('Enemy AI updated', 'Настройки ИИ применены'),
     'AiMiss': ('No enemy target selected', 'Подходящая цель не найдена'),
     'SandboxBack': ('Back to sandbox', 'Назад в песочницу'),
@@ -117,7 +118,7 @@ _MENU_HELP = {'StatsHelp', 'PickHint', 'PickEmpty', 'PickHow', 'PickUnavailable'
 for _key, _texts in STRINGS.items():
     if (_key not in _MENU_HELP
             and (_key.startswith(('Picker', 'Target', 'Sandbox', 'Stats', 'Pick'))
-                 or _key in ('Borders', 'Ai', 'AiTarget', 'AiAll', 'AiOff', 'AiEasy', 'AiNormal', 'AiHard'))):
+                 or _key in ('Borders', 'Ai', 'AiTarget', 'AiAll', 'AiOff', 'AiEasy', 'AiNormal', 'AiHard', 'AiUnicum'))):
         STRINGS[_key] = tuple(text.upper() for text in _texts)
 
 
@@ -140,7 +141,7 @@ def search_index(game):
                 row.name_key.rsplit(':', 1)[-1] + '_tutorial_'):
             key = row.model
         rows.append((row, key))
-    rows.sort(key=lambda row: names[0].get(row[1], row[0].model).casefold())
+    rows.sort(key=lambda row: (-(row[0].tier or 0), names[0].get(row[1], row[0].model).casefold()))
     if len(rows) > INDEX_ROWS:
         raise ValueError('Polygon catalogue exceeds the pinned client capacity')
     records, options = bytearray(), bytearray()
@@ -152,6 +153,8 @@ def search_index(game):
         aliases = (target.model, *(table.get(key, '') for table in names),
                    *(table.get(target.name_key, '') for table in names))
         searchable = ' '.join(dict.fromkeys(aliases)).casefold().encode()
+        if len(searchable) > 181:
+            searchable = searchable[:181].decode('utf-8', 'ignore').encode('utf-8')
         encoded = key.encode()
         if len(encoded) >= 64:
             raise ValueError('Polygon vehicle name key is too long')
@@ -159,7 +162,7 @@ def search_index(game):
         options.extend(module_records(game, target))
         count = len(options) // INDEX_MODULE.size - start
         records.extend(INDEX_RECORD.pack(target.compact_id, tier, nation, vehicle_class,
-                                        start, count, encoded, searchable[:181]))
+                                        start, count, encoded, searchable))
     count = len(options) // INDEX_MODULE.size
     if count > INDEX_MODULES:
         raise ValueError('Polygon module catalogue exceeds the pinned client capacity')
@@ -180,21 +183,30 @@ def module_records(game, target):
                     for slot, turret, names in groups for module in names[:16])
 
 
-def install(lab):
+def install(lab, *, force=False):
     game = lab/'client'
     vehicles = game/'Data/XML/item_defs/vehicles'
     if (not (vehicles/'common/nations.xml.dvpl').is_file()
             or not all((game/f'Data/Strings/{locale}.yaml.dvpl').is_file() for locale in ('en', 'ru'))):
         return
     path = lab/'documents'/INDEX
-    if path.is_file():
+    if not force and path.is_file():
         cached = path.stat()
+        watched = [
+            *vehicles.glob('*/list.xml.dvpl'),
+            vehicles/'common/nations.xml.dvpl',
+            game/'Data/Strings/en.yaml.dvpl',
+            game/'Data/Strings/ru.yaml.dvpl',
+        ]
+        packs_state = lab/'packs/installed.json'
+        if packs_state.is_file():
+            watched.append(packs_state)
         if (cached.st_size == INDEX_SIZE
-                and all(entry.stat().st_mtime_ns <= cached.st_mtime_ns
-                        for entry in vehicles.glob('*/list.xml.dvpl'))):
+                and all(entry.stat().st_mtime_ns <= cached.st_mtime_ns for entry in watched)):
             with path.open('rb') as source:
                 if source.read(4) == INDEX_MAGIC:
                     return
+    practice_catalog.clear_caches()
     atomic_write(path, search_index(game))
 
 
@@ -398,15 +410,20 @@ def patch_menu(document, root, buttons):
         _button('Back', 'Local/SbSandboxBack', 134., 312., 252., 2, height=40.),
     ]))
     root['children'].append(tank_stats_panel())
+    root['children'].append(ai_panel())
+
+
+def ai_panel():
     rows = []
     for scope, label in enumerate(('AiTarget', 'AiAll')):
         y = 12. + scope * 88.
         rows.append(_module_text(label, 'Local/Sb' + label, 0., y, 520., 28., title=True))
         rows.extend(_button(f'AI{scope}{level}', 'Local/SbAi' + name,
-                            131. * level, y + 34., 123., 42 + 4 * scope + level, height=40.)
-                    for level, name in enumerate(('Off', 'Easy', 'Normal', 'Hard')))
+                            105. * level, y + 34., 100.,
+                            59 + scope if level == 4 else 42 + 4 * scope + level, height=40.)
+                    for level, name in enumerate(('Off', 'Easy', 'Normal', 'Hard', 'Unicum')))
     rows.append(_button('Back', 'Local/SbSandboxBack', 134., 199., 252., 2, height=44.))
-    root['children'].append(_sandbox_panel('SolTargetAI', 'Ai', 267., rows))
+    return _sandbox_panel('SolTargetAI', 'Ai', 267., rows)
 
 
 def _stats_group(group, names, x, y):
@@ -517,4 +534,4 @@ def module_panel():
 def actions():
     return ''.join(f'action SolTarget{i}() {{ ChangeData(solTargetCommand, '
                    f'(64 + solTargetCommand - solTargetCommand % 64) % 32000 + {i}); }}\n'
-                   for i in (*range(1, 18 + 4 * MODULE_COLUMNS), *range(39, 59)))
+                   for i in (*range(1, 18 + 4 * MODULE_COLUMNS), *range(39, 61)))

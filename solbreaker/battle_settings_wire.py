@@ -3,6 +3,8 @@ TITLE = 'SolbreakerBotSetup'
 PREFIX = 'SolbreakerBots/2/'
 LEGACY_PREFIX = 'SolbreakerBots/1/'
 RULES_SHIFT = 21
+# Decimal digit in the native recipe. Existing indices must stay stable.
+DIFFICULTY_KEYS = ('easy', 'normal', 'hard', 'unicum')
 SAVED_RESULT = 127
 LOADED_RESULT = 128
 GET_TITLE = 'SolbreakerBotGet'

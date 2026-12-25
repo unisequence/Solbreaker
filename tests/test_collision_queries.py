@@ -151,5 +151,60 @@ class SpottingGeometryTests(unittest.TestCase):
             with self.subTest(port=port), self.assertRaises(ValueError):
                 self.world.spotting_rays(200, 201, port)
 
+    def test_casemate_three_vertex_pivot_turret_is_stripped_from_rigid_body(self):
+        from unittest.mock import patch
+        from solbreaker import collision_scene as cs
+
+        hull_verts = self.box((-1.5, 0., -2.5), (1.5, 1.8, 2.5))
+        # Mirrors Oth69_Souleater: a 3-vertex casemate pivot triangle with max_norm ~0.235m.
+        pivot_verts = np.array(((0.0, 0.235, 0.0), (-0.12, 0.0, 0.05), (0.12, 0.0, 0.05)), dtype=float)
+        track_verts = self.box((-1.6, 0., -2.6), (-1.0, 0.8, 2.6))
+        fake_collision_scene = {
+            '#hierarchy': [
+                {'name': 'hull', 'components': {'RenderComponent': {'batches': [{'rb.datasource': 'h'}]}}},
+                {'name': 'turret_01', 'components': {'RenderComponent': {'batches': [{'rb.datasource': 't'}]}}},
+            ]
+        }
+        fake_collision_geom = {
+            'h': SimpleNamespace(vertices=hull_verts),
+            't': SimpleNamespace(vertices=pivot_verts),
+        }
+        fake_visual_scene = {
+            '#hierarchy': [
+                {'name': 'chassis_track_L', 'components': {'RenderComponent': {'batches': [{'rb.datasource': 'l'}]}}},
+                {'name': 'chassis_track_R', 'components': {'RenderComponent': {'batches': [{'rb.datasource': 'r'}]}}},
+            ]
+        }
+        fake_visual_geom = {
+            'l': SimpleNamespace(vertices=track_verts),
+            'r': SimpleNamespace(vertices=track_verts + np.array((2.6, 0., 0.))),
+        }
+        definition = SimpleNamespace(
+            collision_asset='fake_col',
+            visual_asset='fake_vis',
+            hull_position=np.zeros(3),
+            turret=SimpleNamespace(geometry='turret_01'),
+            aiming=SimpleNamespace(yaw_limits=(-0.25, 0.25), turret_position=np.zeros(3)),
+            gun_angles=SimpleNamespace(yaw_limits=(-0.25, 0.25)),
+            drive=SimpleNamespace(
+                support=(1.3, 2.4),
+                max_slope=0.5, forward=10., reverse=5., rotation=1.,
+            ),
+            armor_states_controller=None,
+        )
+        scene_obj = cs.CollisionScene.__new__(cs.CollisionScene)
+        with (patch.object(cs, 'scene', side_effect=[fake_collision_scene, fake_visual_scene]),
+              patch.object(cs, 'geometry', side_effect=[fake_collision_geom, fake_visual_geom]),
+              patch.object(cs, 'active_nodes', side_effect=lambda h: [(n, n['components']) for n in h]),
+              patch.object(cs, 'batches', side_effect=lambda c: c['RenderComponent']['batches']),
+              patch.object(cs, 'turretless', return_value=False),
+              patch('solbreaker.armor.ArmorModel', return_value=SimpleNamespace()),
+              patch('solbreaker.hit_effects.load_frames', return_value=())):
+            scene_obj._configure_vehicle('.', definition)
+        self.assertIsNone(scene_obj.turret_node)
+        self.assertEqual([name for name, _ in scene_obj.tank_shapes], ['hull', 'chassis_track_L', 'chassis_track_R'])
+        self.assertGreaterEqual(len(scene_obj.contact_proxies), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

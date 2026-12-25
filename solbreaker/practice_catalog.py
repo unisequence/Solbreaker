@@ -22,6 +22,13 @@ class Target:
     installed: bool
 
 
+def clear_caches():
+    """Drop cached vehicle/module XML lookups after packs or branches change."""
+    catalog.cache_clear()
+    _component_catalogs.cache_clear()
+    modules.cache_clear()
+
+
 @lru_cache(maxsize=4)
 def catalog(game):
     root = game/'Data/XML/item_defs/vehicles'

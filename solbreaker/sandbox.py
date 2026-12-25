@@ -17,6 +17,7 @@ import struct
 
 from . import big_boss, mad_games
 from .autocannon import Barrel
+from .battle_settings_wire import DIFFICULTY_KEYS
 from .mercury import variable8
 from .sense_leakage.abilities import ACTIVE_COUNT, PASSIVE_COUNT
 from .training_config import PROVING_GROUND_KEY
@@ -138,8 +139,11 @@ MAP_BORDER_CLOSED = NOTICE_MAP_BORDER_CLOSED
 MAP_BORDER_OUTSIDE = NOTICE_MAP_BORDER_OUTSIDE
 PRACTICE_FEEDBACK = NOTICE_PRACTICE_FEEDBACK
 
-AI_LEVELS = (None, 'easy', 'normal', 'hard')
+AI_LEVELS = (None, *DIFFICULTY_KEYS)
 AI_APPLY_ALL = 4
+# Keep the original eight SBX2 selections. Value 4 already means "off, all".
+AI_SELECTIONS = (tuple((everyone, level) for everyone in (False, True) for level in AI_LEVELS[:AI_APPLY_ALL])
+                 + tuple((everyone, level) for level in AI_LEVELS[AI_APPLY_ALL:] for everyone in (False, True)))
 TARGET_FIRE_OFF, TARGET_FIRE_ON, TARGETS_CLEARED, TARGET_SLOTS_FULL = range(4, 8)
 INPUT_LEASE = .85
 BOOST_POWER = 2.4
@@ -647,7 +651,7 @@ class Control:
                 raise ValueError('Invalid practice menu request')
             return control
         if op == OP_TARGET_AI:
-            if held or length or arg >= 2 * AI_APPLY_ALL:
+            if held or length or arg >= len(AI_SELECTIONS):
                 raise ValueError('Invalid target AI request')
             return control
         # Frame ops (OP_STATE + one-shot frame triggers may accompany held state).

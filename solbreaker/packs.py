@@ -411,6 +411,33 @@ def _save_state(packs_root: Path, state: dict) -> None:
     )
 
 
+def _check_xml_id_collision(rel: str, parent: ET.Element, tag: str, node: ET.Element) -> None:
+    """Reject XML patches whose numeric <id> or <ids> value collides with another tag."""
+    id_child = node.find('id')
+    if id_child is not None:
+        new_id = (id_child.text or '').strip()
+        if new_id.isdecimal():
+            for child in parent:
+                if child.tag == tag:
+                    continue
+                if (child.findtext('id') or '').strip() == new_id:
+                    raise PackError(
+                        f"XML ID collision in {rel}: '{tag}' uses id={new_id}, "
+                        f"which is already used by '{child.tag}'"
+                    )
+    elif parent.tag == 'ids':
+        new_id = (node.text or '').strip()
+        if new_id.isdecimal():
+            for child in parent:
+                if child.tag == tag:
+                    continue
+                if (child.text or '').strip() == new_id:
+                    raise PackError(
+                        f"XML ID collision in {rel} (<ids>): '{tag}' uses id={new_id}, "
+                        f"which is already used by '{child.tag}'"
+                    )
+
+
 def _apply_xml_patch(client_dir: Path, patch: dict) -> None:
     rel = patch['target']
     path = _materialize_parents(client_dir, rel)
@@ -421,9 +448,10 @@ def _apply_xml_patch(client_dir: Path, patch: dict) -> None:
     if parent is None:
         raise PackError(f'XML parent {parent_path!r} not found in {rel}')
     tag = patch['tag']
+    node = ET.fromstring(patch['xml'])
+    _check_xml_id_collision(rel, parent, tag, node)
     for old in list(parent.findall(tag)):
         parent.remove(old)
-    node = ET.fromstring(patch['xml'])
     parent.append(node)
     ET.indent(root, space='  ')
     out_bytes = ET.tostring(root, encoding='utf-8')
@@ -742,6 +770,12 @@ def _edit_packs(client, root, scratch, pack_id, incoming=None):
     changes.append((stored, incoming[0] if incoming else None))
     state['packs'] = next_records
     _publish_changes(root, changes, state)
+    if client.name == 'client' and (client.parent/'documents').is_dir():
+        from . import client_practice_picker
+        try:
+            client_practice_picker.install(client.parent, force=True)
+        except (OSError, ValueError):
+            pass
     return incoming[2] if incoming else old
 
 

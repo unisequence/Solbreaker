@@ -334,6 +334,84 @@ class PackTests(unittest.TestCase):
             uninstall_pack(lab, 'gunfx')
             self.assertEqual(dvpl.read(yaml_path).decode('utf-8'), orig_yaml)
 
+    def test_xml_id_collision_blocks_conflicting_packs_and_rolls_back(self):
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp) / 'lab')
+            comp = lab / 'client/Data/XML/item_defs/vehicles/usa/components'
+            comp.mkdir(parents=True, exist_ok=True)
+            shells_path = comp / 'shells.xml.dvpl'
+            guns_path = comp / 'guns.xml.dvpl'
+            orig_shells = b'<root><_105mm_AP><id>412</id></_105mm_AP></root>'
+            orig_guns = b'<root><ids><_105mm_M68>901</_105mm_M68></ids><shared/></root>'
+            shells_path.write_bytes(dvpl.encode(orig_shells))
+            guns_path.write_bytes(dvpl.encode(orig_guns))
+
+            bad_shell_pack = build_pack(
+                Path(tmp) / 'bad-shell.sbpack',
+                pack_id='bad-shell-pack',
+                name='Bad Shell Pack',
+                scope='shared',
+                xml_patches=[{
+                    'target': 'Data/XML/item_defs/vehicles/usa/components/shells.xml.dvpl',
+                    'op': 'upsert_child',
+                    'parent': '.',
+                    'tag': '_Custom_Shell',
+                    'xml': '<_Custom_Shell><id>412</id></_Custom_Shell>',
+                }],
+            )
+            with self.assertRaisesRegex(PackError, "XML ID collision.*'_Custom_Shell'.*id=412.*'_105mm_AP'"):
+                install_pack(lab, bad_shell_pack)
+            self.assertEqual(dvpl.read(shells_path), orig_shells)
+            self.assertEqual(list_packs(lab), [])
+
+            bad_gun_pack = build_pack(
+                Path(tmp) / 'bad-gun.sbpack',
+                pack_id='bad-gun-pack',
+                name='Bad Gun Pack',
+                scope='shared',
+                xml_patches=[{
+                    'target': 'Data/XML/item_defs/vehicles/usa/components/guns.xml.dvpl',
+                    'op': 'upsert_child',
+                    'parent': 'ids',
+                    'tag': '_Custom_Gun',
+                    'xml': '<_Custom_Gun>901</_Custom_Gun>',
+                }],
+            )
+            with self.assertRaisesRegex(PackError, "XML ID collision.*'_Custom_Gun'.*id=901.*'_105mm_M68'"):
+                install_pack(lab, bad_gun_pack)
+            self.assertEqual(dvpl.read(guns_path), orig_guns)
+
+            good_pack = build_pack(
+                Path(tmp) / 'good-shell.sbpack',
+                pack_id='good-shell-pack',
+                name='Good Shell Pack',
+                scope='shared',
+                xml_patches=[{
+                    'target': 'Data/XML/item_defs/vehicles/usa/components/shells.xml.dvpl',
+                    'op': 'upsert_child',
+                    'parent': '.',
+                    'tag': '_Custom_Shell_A',
+                    'xml': '<_Custom_Shell_A><id>5001</id></_Custom_Shell_A>',
+                }],
+            )
+            install_pack(lab, good_pack)
+            clash_pack = build_pack(
+                Path(tmp) / 'clash-shell.sbpack',
+                pack_id='clash-shell-pack',
+                name='Clash Shell Pack',
+                scope='shared',
+                xml_patches=[{
+                    'target': 'Data/XML/item_defs/vehicles/usa/components/shells.xml.dvpl',
+                    'op': 'upsert_child',
+                    'parent': '.',
+                    'tag': '_Custom_Shell_B',
+                    'xml': '<_Custom_Shell_B><id>5001</id></_Custom_Shell_B>',
+                }],
+            )
+            with self.assertRaisesRegex(PackError, "XML ID collision.*'_Custom_Shell_B'.*id=5001.*'_Custom_Shell_A'"):
+                install_pack(lab, clash_pack)
+            self.assertEqual([p['id'] for p in list_packs(lab)], ['good-shell-pack'])
+
 
 if __name__ == '__main__':
     unittest.main()

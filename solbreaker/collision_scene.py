@@ -373,10 +373,11 @@ class CollisionScene:
             verts = np.concatenate(parts)
             if node['name']=='hull':
                 verts = verts + definition.hull_position
-            elif (len(verts) == 3 and np.linalg.norm(verts, axis=1).max() <= .051
+            elif (len(verts) < 4 and np.linalg.norm(verts, axis=1).max() <= .35
                   and -math.pi < definition.aiming.yaw_limits[0] <= definition.aiming.yaw_limits[1] < math.pi):
-                # Titan JPanther II has one 5 cm triangle at the casemate
-                # pivot. Keep it in ArmorModel for rays, but it encloses no
+                # Several casemate TDs (Titan JPanther II, Souleater, Argonaut,
+                # Object Kust, WZ-131G FT BP) store a 3-vertex pivot triangle as
+                # turret_01. Keep it in ArmorModel for rays, but it encloses no
                 # volume for a separate rigid body or its mass distribution.
                 self.turret_node = None
                 continue

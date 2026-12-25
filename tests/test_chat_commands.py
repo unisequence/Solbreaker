@@ -64,6 +64,9 @@ class ChatCommandsTests(unittest.TestCase):
             reply = chat_commands.execute(arena, 1, '/ai hard all')
             self.assertIn('hard', reply)
             set_ai.assert_called_once_with(vehicle, 3 | sandbox.AI_APPLY_ALL)
+            for command, selection in (('/ai unicum', 8), ('/ai unicum all', 9), ('/ai off all', 4)):
+                chat_commands.execute(arena, 1, command)
+                set_ai.assert_called_with(vehicle, selection)
 
     def test_pvp_room_silences_commands_and_never_broadcasts(self):
         arena = self._arena(editor=False)

@@ -46,24 +46,31 @@ def _offline_training(lab):
             yield None, fallback, path
 
 
-def local_bot_modes(lab):
+def local_bot_settings(lab):
     with _offline_training(lab) as (store, fallback, _):
         if store is None:
-            return ((None, '', fallback.battle_mode),)
+            return ((None, '', fallback),)
         rows = store.db.execute('SELECT id, nickname FROM accounts ORDER BY nickname COLLATE NOCASE')
-        return tuple((ident, nickname, store.training_config(ident, fallback).battle_mode)
-                     for ident, nickname in rows)
+        return tuple((ident, nickname, store.training_config(ident, fallback))
+                     for ident, nickname in rows) or ((None, '', fallback),)
 
 
-def save_local_bot_mode(lab, account_id, mode):
+def local_bot_modes(lab):
+    return tuple((ident, name, config.battle_mode) for ident, name, config in local_bot_settings(lab))
+
+
+def save_local_bot_mode(lab, account_id, mode, *, difficulty=None):
     from .training_config import save_training_config
     # Reacquire the lock after the dialog and merge into the latest settings.
+    changes = dict(mode='bots', battle_mode=mode)
+    if difficulty is not None:
+        changes['difficulty'] = difficulty
     with _offline_training(lab) as (store, fallback, path):
-        if account_id is None and store is None:
-            save_training_config(path, replace(fallback, mode='bots', battle_mode=mode))
+        if account_id is None and (store is None or not store.db.execute('SELECT 1 FROM accounts LIMIT 1').fetchone()):
+            save_training_config(path, replace(fallback, **changes))
         elif account_id is not None and store is not None:
             current = store.training_config(account_id, fallback)
-            store.save_training_config(account_id, replace(current, mode='bots', battle_mode=mode))
+            store.save_training_config(account_id, replace(current, **changes))
         else:
             raise ValueError('Local accounts changed while selecting the battle mode')
 

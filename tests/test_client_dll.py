@@ -1,7 +1,15 @@
 from pathlib import Path
+import errno
+import hashlib
+import os
+import platform
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 from solbreaker import client_dll
 
@@ -52,6 +60,81 @@ def _pe32_exports_and_imports(raw: bytes) -> tuple[list[str], list[str]]:
 
 
 class ClientDllTests(TestCase):
+    def test_source_edit_refreshes_lab_even_with_an_equal_stale_prebuilt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            native = root/'solbreaker/native/client_dll'
+            native.mkdir(parents=True)
+            (root/'.git').touch()  # A linked worktree has a file here.
+            lab = root/'lab'
+            (lab/'client').mkdir(parents=True)
+            prebuilt, installed = native/'d3d11.dll', lab/'client/d3d11.dll'
+            source = native/'fps_unlock.c'
+            prebuilt.write_bytes(b'old')
+            installed.write_bytes(b'old')
+            source.write_bytes(b'new')
+            os.utime(source, (900, 900))
+            with (patch.object(client_dll, 'NATIVE_DIR', native),
+                  patch.object(client_dll, 'PREBUILT_DLL', prebuilt),
+                  patch.object(client_dll, '_source_paths', return_value=(source,)),
+                  patch.object(client_dll, '_build_cached') as build):
+                build.return_value = b'new', hashlib.sha256(b'new').hexdigest()
+                client_dll.ensure_installed(lab)
+                self.assertEqual(installed.read_bytes(), b'new')
+                build.reset_mock()
+                client_dll.ensure_installed(lab)
+                build.assert_not_called()
+                # The source stamp must not mask a replaced DLL.
+                installed.write_bytes(b'old')
+                client_dll.ensure_installed(lab)
+                self.assertEqual(installed.read_bytes(), b'new')
+                source.write_bytes(b'changed')
+                os.utime(source, (900, 900))
+                build.return_value = b'changed', hashlib.sha256(b'changed').hexdigest()
+                client_dll.ensure_installed(lab)
+                self.assertEqual(installed.read_bytes(), b'changed')
+                source.write_bytes(b'next')
+                build.side_effect = client_dll._ToolUnavailable('clang')
+                client_dll.ensure_installed(lab)
+                self.assertEqual(installed.read_bytes(), b'old')
+                build.side_effect = None
+                client_dll.ensure_installed(lab)
+                self.assertEqual(installed.read_bytes(), b'changed')
+
+    def test_prebuilt_is_only_a_fallback_for_missing_toolchains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dll = Path(tmp)/'d3d11.dll'
+            dll.write_bytes(b'old')
+            with (patch.object(client_dll, 'PREBUILT_DLL', dll),
+                  patch.object(client_dll, 'source_digest', return_value='digest'),
+                  patch.object(client_dll, '_build_cached') as build):
+                build.side_effect = client_dll._ToolUnavailable('clang')
+                self.assertEqual(client_dll.build_dll()[0], b'old')
+                build.side_effect = RuntimeError('compilation failed')
+                with self.assertRaisesRegex(RuntimeError, 'compilation failed'):
+                    client_dll.build_dll()
+
+    def test_fps_unlock_i386_install_rollback_and_pacing(self):
+        if sys.platform != 'linux' or platform.machine() not in ('x86_64', 'i386', 'i686'):
+            self.skipTest('The freestanding i386 runner requires Linux x86')
+        clang = shutil.which('clang') or shutil.which('clang-19')
+        if not clang:
+            self.skipTest('Clang is required for the native FPS test')
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Path(tmp) / 'fps-test'
+            subprocess.run([clang, '-m32', '-O2', '-ffreestanding', '-fno-stack-protector',
+                            '-fno-pie', '-nostdlib', '-static', '-fdeclspec', '-Wno-ignored-attributes',
+                            '-ffunction-sections', '-Wl,--gc-sections',
+                            '-I', str(client_dll.NATIVE_DIR), str(Path(__file__).with_name('fps_unlock_harness.c')),
+                            '-o', str(runner)], check=True)
+            try:
+                result = subprocess.run([str(runner)], timeout=5)
+            except OSError as exc:
+                if exc.errno == errno.ENOEXEC:
+                    self.skipTest('The kernel does not execute i386 binaries')
+                raise
+            self.assertEqual(result.returncode, 0, f'FPS check failed at C line {result.returncode}')
+
     def test_build_is_reproducible_pe32_with_exact_d3d11_exports(self):
         raw1, sha1 = client_dll.build_dll()
         client_dll._build_cached.cache_clear()

@@ -128,6 +128,7 @@ class Navigation:
         self._component = np.zeros(self.nx*self.nz,dtype=np.int32)
         self._component_sizes = {}
         self._main_component = 0
+        self._objective_goals = {}
         self._offsets = tuple(dz*self.nx+dx for dx,dz,_ in self.NEIGHBOURS)
         self._search_directions = tuple((dx, dz * self.nx, length)
                                         for dx, dz, length in self.NEIGHBOURS)
@@ -137,7 +138,7 @@ class Navigation:
 
     @classmethod
     def build(cls, world, entities, goals=None, *, defer_landmarks=False):
-        """Incremental loading work. No mutation of Bullet or vehicle poses."""
+        """Build incrementally. An arena goal callback may settle the formation."""
         entities=tuple(entities)
         assets = [world.assets_for(e) for e in entities]
         # A disc enclosing the chassis permits turning at a waypoint without
@@ -227,6 +228,11 @@ class Navigation:
                         arrays = yield from cache.get(key, build_costs)
                         climb_costs[angle] = arrays['table'].tobytes()
                 nav.actor_climb_costs[entity]=climb_costs[angle]
+        # Resolve formation changes before collecting landmark seeds or
+        # warming routes. The arena only publishes nav once loading finishes.
+        if callable(goals):
+            goals = goals(nav)
+            yield
         landmark_started = time.monotonic()
         poses=getattr(world,'poses',{})
         spawns = tuple((entity, getattr(poses.get(entity), 'position', None)) for entity in entities)
@@ -236,7 +242,6 @@ class Navigation:
         else:
             yield from nav._prepare_landmarks(spawns, cache=cache, grid_key=grid_key)
         route_started = time.monotonic()
-        # Initial routes use the current entities, spawn positions and goals.
         for entity,goal in (goals or {}).items():
             nav.request(entity,world.poses[entity].position,goal)
             while not defer_landmarks and nav.queue:
@@ -480,6 +485,7 @@ class Navigation:
         Initial work belongs to loading. A destruction touches only affected
         cells and their neighbours, not a full-map rebuild in a battle tick.
         """
+        self._objective_goals.clear()
         full = nodes is None
         nodes=np.arange(self.nx*self.nz) if full else nodes
         z,x=np.divmod(nodes,self.nx)
@@ -571,24 +577,69 @@ class Navigation:
                 if not comp[other]:
                     comp[other] = target
 
-    def ground_components(self):
-        """Label connected walkable cells using the same edges as pathfinding."""
-        labels = array('i', [-1]) * len(self._edges)
-        offsets = self._offsets
-        edges = self._edges.tobytes()
-        for node in np.flatnonzero(self.walkable).tolist():
-            if labels[node] >= 0:
-                continue
-            labels[node] = node
-            pending = [node]
-            while pending:
-                current = pending.pop()
-                for bit in _DIRECTIONS_BY_MASK[edges[current]]:
-                    target = current + offsets[bit]
-                    if labels[target] == -1:
-                        labels[target] = node
-                        pending.append(target)
+    def route_components(self, area=...):
+        """Snapshot component IDs for goals that nearest() will not move."""
+        labels = self._component.reshape(self.walkable.shape)[area].copy()
+        if self._component_sizes.get(self._main_component, 0) >= 1000:
+            # Match nearest()'s preference for cells with at least two exits.
+            edges = self._edges.reshape(self.walkable.shape)[area]
+            labels[(edges & (edges - 1)) == 0] = 0
         return labels
+
+    def start_component(self, position):
+        node = self.nearest(position)
+        return int(self._component[node]) if node is not None else 0
+
+    def objective_goal(self, start, preferred, center, radius, *, support_distance=0.):
+        """Find a reachable spot inside a public circle, or a nearby defence position.
+
+        Static objectives have just a few preferred offsets per team. Cache
+        those per component until destruction opens new ground. Never use a
+        distant cell outside the circle as a successful capture destination.
+        """
+        component = self.start_component(start)
+        if not component:
+            return None
+        key = (component, tuple(preferred), tuple(center), radius, support_distance)
+        if key in self._objective_goals:
+            return self._objective_goals[key]
+        node = self.nearest(preferred)
+        if node is not None and self._component[node] == component:
+            x, _, z = self.point(node)
+            if math.hypot(x - center[0], z - center[2]) <= radius - 2.:
+                self._objective_goals[key] = preferred
+                return preferred
+
+        # A base can straddle two components or contain a blocked centre.
+        # Inspect only its neighbourhood, respecting nearest()'s exit rule.
+        reach = max(radius, support_distance)
+        col = math.floor((center[0] - self.bounds[0]) / self.cell)
+        row = math.floor((center[2] - self.bounds[1]) / self.cell)
+        extent = math.ceil(reach / self.cell)
+        x0, z0 = max(0, col - extent), max(0, row - extent)
+        x1, z1 = max(0, col + extent + 1), max(0, row + extent + 1)
+        labels = self.route_components(np.s_[z0:z1, x0:x1])
+        z, x = np.nonzero(labels == component)
+        x, z = x + x0, z + z0
+        xx = self.bounds[0] + (x + .5) * self.cell
+        zz = self.bounds[1] + (z + .5) * self.cell
+        dist = (xx - center[0])**2 + (zz - center[2])**2
+        inside = dist <= max(0., radius - 2.)**2
+        target = None
+        if inside.any():
+            score = (xx - preferred[0])**2 + (zz - preferred[2])**2
+            index = np.where(inside, score, np.inf).argmin()
+            target = self.point(int(z[index] * self.nx + x[index]))
+        elif dist.size and dist.min() <= reach**2:
+            index = dist.argmin()
+            target = self.point(int(z[index] * self.nx + x[index]))
+        self._objective_goals[key] = target
+        return target
+
+    def formation_component(self, label):
+        """Use the same small-island cutoff as route requests at spawn time."""
+        minimum = min(500, self._component_sizes.get(self._main_component, 0) // 4)
+        return bool(label) and self._component_sizes[int(label)] >= minimum
 
     def ground_components(self):
         """Label connected walkable cells using the same edges as pathfinding."""
@@ -740,12 +791,13 @@ class Navigation:
                     abs(self.heights[bz,bx]-self.heights[bz,ax])>limit):return False
         return abs(self.heights[bz,bx]-self.heights[az,ax]) <= math.tan(self.slope)*self.cell*math.hypot(dx,dz)
 
-    def clear(self, start, end, *, blocked=(), climb_edges=None):
+    def clear(self, start, end, *, blocked=(), climb_edges=None, launch_costs=None):
         """Supercover via adjacent grid transitions, including corner gates."""
-        return self._segment_effort(start,end,blocked=blocked,climb_edges=climb_edges) is not None
+        return self._segment_effort(start, end, blocked=blocked, climb_edges=climb_edges,
+                                    launch_costs=launch_costs) is not None
 
     def _segment_effort(self, start, end, *, blocked=(), climb_edges=None, climb_costs=None,
-                        allow_blocked_start=False):
+                        allow_blocked_start=False, launch_costs=None):
         """Validate one short corridor and optionally count its tabled effort."""
         distance=math.hypot(end[0]-start[0],end[2]-start[2])
         count=max(1,math.ceil(distance/(self.cell*.25)))
@@ -772,6 +824,15 @@ class Navigation:
                 # contiguous exit; static cells, slopes and hard masks remain.
                 if not self.traversable(previous,node,blocked=() if escaping else blocked,
                                         climb_edges=climb_edges):return None
+                if launch_costs is not None:
+                    # A stop/start manoeuvre cannot count on momentum uphill.
+                    # Only veto saturated traction costs on the actual edges.
+                    # Through routes keep the finite weighted A* policy.
+                    az, ax = divmod(previous, self.nx)
+                    bz, bx = divmod(node, self.nx)
+                    edge = self._DIRECTION_INDEX[bx - ax, bz - az]
+                    if launch_costs[previous * 8 + edge] == 255:
+                        return None
                 if escaping and node not in blocked:escaping=False
             if climb_costs is not None:
                 effort+=sample*climb_costs[previous*8+bit]
@@ -1109,8 +1170,8 @@ class Navigation:
             if reachable is None:return None
             nearest,join=reachable
         index=nearest
-        lookahead=max(5.,abs(speed)*.45)
-        for i in range(nearest+1,min(len(points),nearest+12)):
+        lookahead=max(14.,abs(speed)*1.35)
+        for i in range(nearest+1,min(len(points),nearest+28)):
             effort=self._segment_effort(position,points[i],blocked=blocked,
                                         climb_edges=climb_edges,climb_costs=climb_costs,
                                         allow_blocked_start=True)

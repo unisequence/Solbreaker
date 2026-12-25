@@ -19,7 +19,7 @@ from solbreaker.bot_ai import BotDirector, TrainingBot
 from solbreaker.bot_navigation import Navigation
 from solbreaker.bot_roster import select_room_bot_roster
 from solbreaker.client_battle_setup import _lineup, settings_rows
-from solbreaker.client_battle_settings import (ACTIONS, FORM, _counter_row, _difficulty_row,
+from solbreaker.client_battle_settings import (ACTIONS, BATTLE_MENU, BOSS_ACTIONS, FORM, _counter_row, _difficulty_row,
                                                _order_settings_rows, extra_resources, upgrade_form)
 from solbreaker.client_ui import STRINGS_EN, STRINGS_RU
 from solbreaker.mercury import packed_blob
@@ -253,6 +253,29 @@ class TrainingRoomBotsTests(unittest.TestCase):
         self.assertEqual(navigation.searches[200].goal, navigation.node(reachable_goal))
         self.assertIsNotNone(navigation.searches[200].route)
 
+    def test_large_formation_prefers_turning_room_but_keeps_a_tight_city_fallback(self):
+        @dataclass(frozen=True)
+        class Spec:
+            team_spawns: tuple
+
+        for width, expected in ((11, 17.), (8, 13.)):
+            with self.subTest(width=width):
+                nav = Navigation((0., 0., 2.*width, 2.), [[0.]*width],
+                                 [[True, True] + [False]*(width-2)])
+                arena = Arena.__new__(Arena)
+                arena.map_spec = Spec((((3., 1.),), ()))
+                arena.training_bots = {200: TrainingBot(200)}
+                arena.spawn_slots = {200: (1, 0)}
+                pose = SimpleNamespace(position=(3., 0., 1.), yaw=0.)
+                arena.vehicles = {200: SimpleNamespace(entity_id=200, team=1, pose=pose)}
+                arena.world = SimpleNamespace(
+                    poses={200:pose, 201:SimpleNamespace(position=(1., 0., 1.))},
+                    relocate_training_body=Mock(),
+                    training_placement=lambda entity, x, z, yaw, stationary:
+                        SimpleNamespace(position=(x, 0., z), yaw=yaw))
+                arena._settle_large_team_spawns(nav)
+                self.assertEqual(arena.map_spec.team_spawns[0], ((expected, 1.),))
+
     def test_editing_large_room_back_to_standard_clamps_its_bot_counts(self):
         room = self.create(b'[teams 15] [bots 14:14] Large room')
         self.edit(b'[room-form] [bots 7:7] [notes] Standard room', map_selector=6)
@@ -356,10 +379,39 @@ class TrainingRoomBotsTests(unittest.TestCase):
             room_settings=RoomBattleSettings(bot_difficulty='easy'))
 
     def test_room_bot_difficulty_validation_and_http_description(self):
-        with self.assertRaisesRegex(ValueError, 'easy, normal or hard'):
+        with self.assertRaisesRegex(ValueError, 'easy, normal, hard, unicum'):
             room_options('[difficulty impossible] [bots 0:1] Practice')
         room = self.endpoint.rooms.create(1, battle_settings=RoomBattleSettings(bot_difficulty='hard'))
         self.assertEqual(self.endpoint.rooms.describe(room)['bot_difficulty'], 'hard')
+
+    def test_unicum_solo_recipe_and_room_round_trip(self):
+        from solbreaker.battle_settings import TITLE, decode, packed_recipe
+        from solbreaker.battle_settings_wire import DIFFICULTY_KEYS, RULES_SHIFT
+        from solbreaker.bot_ai import DIFFICULTIES
+        from solbreaker.client_battle_settings import STRINGS
+
+        self.assertEqual(set(DIFFICULTY_KEYS), set(DIFFICULTIES))
+        for index, key in enumerate(('easy', 'normal', 'hard', 'unicum')):
+            recipe = decode(TITLE, f'SolbreakerBots/2/14/15/{index}/7/0/10/1/1', 6,
+                            self.endpoint.map_catalog)
+            self.assertEqual(recipe.difficulty, key)
+            packed = packed_recipe(recipe, self.endpoint.map_catalog)
+            self.assertEqual(packed % (1 << RULES_SHIFT), 67014 + 100 * index)
+        for invalid in ('SolbreakerBots/2/0/1/4/0/0/0/0', 'SolbreakerBots/1/0/1/3/0'):
+            with self.assertRaises(ValueError):
+                decode(TITLE, invalid, 0, {})
+        self.assertEqual(STRINGS['ru']['Unicum'], 'УНИКУМ')
+        self.assertEqual(STRINGS['en']['Unicum'], 'UNICUM')
+        actions = dvpl.decode(extra_resources()[ACTIONS]).decode()
+        self.assertIn('localDifficulty >= 3', actions)
+        self.assertIn('roomInitialDifficulty) >= 3', actions)
+        room = self.create(b'[difficulty unicum] [bots 0:1] Practice')
+        self.assertNotIn('[difficulty ', self.native.settings(room)['comment'])
+        self.edit(b'[room-options] [time 12]')
+        self.assertEqual(self.endpoint.rooms.describe(room)['bot_difficulty'], 'unicum')
+        self.endpoint.rooms.ready(1, True)
+        self.endpoint.rooms.start(1)
+        self.assertEqual(self.endpoint.start_shared.call_args.kwargs['room_settings'].bot_difficulty, 'unicum')
 
     def test_full_room_form_can_clear_notes_without_resetting_rules(self):
         room = self.create(b'[mode gravity] [lives unlimited] [time 12] [bots 0:1] Practice')
@@ -441,6 +493,21 @@ class TrainingRoomBotsTests(unittest.TestCase):
                 self.assertIn(bot_roster.TOP, grades[1])
                 self.assertGreater(len(grades[0] | grades[1]), 1)
                 self.assertTrue(all(abs(grades[0][i]-grades[1][i]) <= 1 for i in range(3)))
+                for side in (1, 2):
+                    cls_counts = Counter(row.vehicle_class for row in one if row.team == side)
+                    self.assertLessEqual(cls_counts['AT-SPG'], 2)
+                    self.assertLessEqual(cls_counts['lightTank'], 2)
+
+            # 15v15 caps TDs and LTs at 3 per team instead of 5 TDs per side.
+            large_candidates = [bot_roster._Candidate('test', 'player', 8, classes[0])]
+            large_candidates += [bot_roster._Candidate('test', f'{kind}{i}', 8, kind)
+                                 for kind in classes for i in range(15)]
+            with patch.object(bot_roster, '_catalog', return_value=large_candidates):
+                large = bot_roster.select_bot_roster('/unused', player, enemies=15, allies=14, seed=7, capacity=15)
+                for side in (1, 2):
+                    cls_counts = Counter(row.vehicle_class for row in large if row.team == side)
+                    self.assertLessEqual(cls_counts['AT-SPG'], 3)
+                    self.assertLessEqual(cls_counts['lightTank'], 3)
 
     def test_custom_lineup_and_preset_round_trip_together(self):
         from solbreaker.storage import AccountStore
@@ -532,6 +599,8 @@ class TrainingRoomBotsTests(unittest.TestCase):
             rules = {'name':'LocalRules', 'children':[
                 {'path':'Caption', 'bindings':[['UITextComponent.text', 'old rules']]}]}
             documents = {FORM:{'Prototypes':[{'name':'Content','children':[description, rules]}]},
+                         BATTLE_MENU:{'Prototypes':[{'children':[
+                             {'name':'SolTargetAI'}, {'name':'UnrelatedButton'}]}]},
                          STRINGS_EN:{'Solbreaker':'custom name'}, STRINGS_RU:{'Custom':'Рудники'}}
             overrides = {}
             for relative, document in documents.items():
@@ -543,9 +612,9 @@ class TrainingRoomBotsTests(unittest.TestCase):
             actions = data/ACTIONS
             actions.write_bytes(dvpl.encode(b'old actions'))
             overrides[ACTIONS] = hashlib.sha256(actions.read_bytes()).hexdigest()
-            manifest = {'ui_overrides':overrides}
+            manifest = {'ui_overrides':overrides, 'battle_settings_ui_version':84}
             (lab/'manifest.json').write_text(json.dumps(manifest))
-            updated = upgrade_form(lab, manifest)
+            updated = upgrade_form(lab, manifest, use_external_source=False)
             self.assertIs(upgrade_form(lab, updated), updated)
             self.assertEqual(updated['room_bot_hint_version'], 1)
             self.assertEqual(yaml.safe_load(dvpl.read(data/STRINGS_EN))['Solbreaker'], 'custom name')
@@ -553,3 +622,14 @@ class TrainingRoomBotsTests(unittest.TestCase):
             self.assertIn(b'Local/BattleSettings/RoomBotsHint', dvpl.read(data/FORM))
             self.assertIn(b'Local/BattleSettings/Gravity', dvpl.read(data/FORM))
             self.assertIn(b'ChangeData(localRules, modePreview)', dvpl.read(actions))
+            self.assertIn(b'localDifficulty >= 3', dvpl.read(actions))
+            self.assertEqual(yaml.safe_load(dvpl.read(data/STRINGS_RU))['Local/SbAiUnicum'], 'УНИКУМ')
+            menu = dvpl.read(data/BATTLE_MENU)
+            self.assertEqual([x['name'] for x in yaml.safe_load(menu)['Prototypes'][0]['children']],
+                             ['SolTargetAI', 'UnrelatedButton'])
+            for action in (b'SolTarget59', b'SolTarget60'):
+                self.assertEqual(menu.count(action), 1)
+                self.assertIn(action, dvpl.read(data/BOSS_ACTIONS))
+            for relative in (BATTLE_MENU, BOSS_ACTIONS):
+                self.assertEqual(updated['ui_overrides'][relative],
+                                 hashlib.sha256((data/relative).read_bytes()).hexdigest())

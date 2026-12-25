@@ -300,7 +300,8 @@ class DesktopTests(unittest.TestCase):
         from dataclasses import replace
         from unittest.mock import patch
         from solbreaker.battle_setup import BattleSetup
-        from solbreaker.desktop_i18n import bot_mode_names
+        from solbreaker.desktop import BotBattleDialog
+        from solbreaker.desktop_i18n import bot_difficulty_names, bot_mode_names
         from solbreaker.storage import AccountStore, account_access
         from solbreaker.training_config import TrainingConfig
 
@@ -321,12 +322,19 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(button.isHidden())
         self.assertTrue(button.isEnabled())
         self.assertEqual(bot_mode_names()['gravitizing'], 'Гравитайзинг')
-        with patch('solbreaker.desktop.QInputDialog.getItem',
-                   side_effect=[('Pilot', True), ('Гравитайзинг', True)]) as pick:
+        def choose(dialog):
+            self.assertEqual(dialog.mode.currentText(), 'Гравитация')
+            self.assertEqual(dialog.difficulty.currentText(), 'Сложная')
+            dialog.mode.setCurrentText('Гравитайзинг')
+            dialog.difficulty.setCurrentText('Уникум')
+            return BotBattleDialog.DialogCode.Accepted
+
+        with patch('solbreaker.desktop.QInputDialog.getItem', return_value=('Pilot', True)), \
+                patch.object(BotBattleDialog, 'exec', choose):
             button.click()
-            self.assertEqual(pick.call_args.args[3][pick.call_args.args[4]], 'Гравитация')
         with closing(AccountStore(private)) as store:
-            self.assertEqual(store.training_config(user.id), replace(existing, battle_mode='gravitizing'))
+            self.assertEqual(store.training_config(user.id), replace(existing, battle_mode='gravitizing',
+                                                                     difficulty='unicum'))
             self.assertEqual(store.battle_setup(user.id), setup)
             self.assertIsNone(store.training_config(1))
         with account_access(private):
@@ -335,6 +343,7 @@ class DesktopTests(unittest.TestCase):
         self.window.language_picker.setCurrentIndex(1)
         self.app.processEvents()
         self.assertEqual(bot_mode_names()['gravitizing'], 'Gravitizing')
+        self.assertEqual(bot_difficulty_names()['unicum'], 'Unicum')
         self.assertEqual(self.window.bot_mode_button.text(), 'Bot battle…')
         self.window.remote.setChecked(True)
         self.window.refresh_status()

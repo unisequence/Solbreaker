@@ -18,6 +18,7 @@ STRINGS = {
     'Tank': ('Choose a tank', 'Выбор танка'),
     'Modules': ('Tank modules', 'Модули танка'),
     'UseTank': ('Use this tank', 'Выбрать танк'),
+    'UseTeam': ('Assign to whole team', 'Всей команде'),
     'Specific': ('Specific tank and modules', 'Конкретный танк и модули'),
     'Empty': ('Empty', 'Пусто'),
     'AllRandom': ('Fill with random tanks', 'Заполнить случайными'),
@@ -195,6 +196,8 @@ def patch_form(document, root):
         heading['components']['UITextComponent']['text'] = _key(title)
         action = next(control for control in body['children'] if control.get('name') == button)
         action['children'][0]['components']['UITextComponent']['text'] = _key(caption)
+    panels[1]['children'][1]['children'].append(
+        _button('UseTeam', _key('UseTeam'), 280., 356., 260., 155, height=46.))
     target_panel = panels[0]['children'][1]['children']
     # The catalogue reuses the current row/filter controls. Search is explicit
     # so non-modal text edits never poll the native renderer.

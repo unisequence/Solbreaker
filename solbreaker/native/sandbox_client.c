@@ -4055,7 +4055,8 @@ static const char *room_parse_options(const NativeString *value, RoomOptions *se
             large_teams = room_prefix(text + 7, "15]");
         } else if (room_prefix(text, "[difficulty ")) {
             difficulty = room_prefix(text + 12, "easy]") ? 0 :
-                         room_prefix(text + 12, "hard]") ? 2 : 1;
+                         room_prefix(text + 12, "hard]") ? 2 :
+                         room_prefix(text + 12, "unicum]") ? 3 : 1;
         } else {
             const char *digits = text + 6;
             minutes = room_prefix(digits, "default]") ? -1 : 0;
@@ -4988,6 +4989,9 @@ BOSS_UI static void update_target_picker(uint32_t delta, Sandbox *s) {
         boss_visible(action == 41 ? p->ai : p->stats, 1, delta);
     } else if (action >= 42 && action < 50) {
         if (!target_confirm(delta, s, TARGET_AI, action - 42)) return;
+    } else if (action == 59 || action == 60) {
+        /* Preserve 0..7 (including 4 = disable all). Unicum uses 8/9. */
+        if (!target_confirm(delta, s, TARGET_AI, 8 + action - 59)) return;
     } else if (action == 50) {
         if (!target_confirm(delta, s, TOGGLE_MAP_BORDER, 0)) return;
     } else if (action == 52) {
@@ -5787,16 +5791,25 @@ static void setup_catalog_event(uint32_t delta, void *form, SetupEditor *e, unsi
         setup_panel(delta, form, 2);
         return;
     }
-    if (p->module_entry && action >= 16 && action < 38) {
+    if (p->module_entry && ((action >= 16 && action < 38) || action == 155)) {
         if (action == 16) {
             p->module_entry = 0;
             setup_panel(delta, form, 4);
-        } else if (action == 17) {
+        } else if (action == 17 || action == 155) {
             uint32_t value = p->module_entry->id;
             for (unsigned slot = 0; slot < PICKER_SLOTS; ++slot)
                 value |= p->module_selected[slot] << (16+4*slot);
             p->module_entry = 0;
-            setup_assign(delta, form, e, value);
+            if (action == 155) {
+                for (unsigned i = 0; i < e->limits[e->team]; ++i)
+                    setup_set_slot(e, setup_slot_index(e, e->team, i), value);
+                if (e->room) e->lineup.custom = 1;
+                else e->profile.custom = 1;
+                setup_roster_labels(delta, form, e);
+                setup_panel(delta, form, 1);
+            } else {
+                setup_assign(delta, form, e, value);
+            }
         } else {
             unsigned slot = (action-18)/MODULE_COLUMNS, column = (action-18)%MODULE_COLUMNS;
             if (column < target_modules(p, slot, 0)) {
@@ -5812,7 +5825,8 @@ static void setup_catalog_event(uint32_t delta, void *form, SetupEditor *e, unsi
     if (action >= 5 && action <= 7) {
         static const unsigned sizes[] BOSS_DATA = {10, 11, 5};
         unsigned i = action-5;
-        p->selected[i] = (p->selected[i]+1) % sizes[i];
+        if (i == 1) p->selected[1] = p->selected[1] ? p->selected[1]-1 : 10;
+        else p->selected[i] = (p->selected[i]+1) % sizes[i];
         changed = 1;
     }
     if (changed) target_collect(p);
@@ -5823,6 +5837,10 @@ static void setup_catalog_event(uint32_t delta, void *form, SetupEditor *e, unsi
         if (index < p->count) {
             p->module_entry = &p->catalog->entry[p->matches[index]];
             __builtin_memset(p->module_selected, 0, sizeof(p->module_selected));
+            for (unsigned slot = 0; slot < PICKER_SLOTS; ++slot) {
+                unsigned n = target_modules(p, slot, 0);
+                if (n > 1) p->module_selected[slot] = n - 1;
+            }
             target_text(delta, p->module_vehicle, p->module_entry->key, 1);
             target_render_modules(delta, p);
             setup_panel(delta, form, 5);
@@ -5941,7 +5959,7 @@ static int setup_slider(uint32_t delta, void *slider, unsigned phase) {
             setup_panel(delta, form, 4);
         }
     } else if (action == 110 || action == 111) {
-        if (action == 110) e->tier = (e->tier+1) % 11;
+        if (action == 110) e->tier = e->tier ? e->tier-1 : 10;
         else e->kind = (e->kind+1) % 5;
         setup_slot_labels(delta, form, e);
     } else if (action == 108 || action == 112 || action == 113) {

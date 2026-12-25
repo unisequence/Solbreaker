@@ -56,6 +56,7 @@ C_SOURCES = (
     'wheel_steer.c',
     'double_recoil.c',
     'flight_hud.c',
+    'fps_unlock.c',
 )
 C_HEADERS = (
     'win32_min.h',
@@ -70,6 +71,7 @@ C_HEADERS = (
     'wheel_steer.h',
     'double_recoil.h',
     'flight_hud.h',
+    'fps_unlock.h',
     'symbols.h',
 )
 SANDBOX_SOURCE = NATIVE_DIR.parent / 'sandbox_client.c'
@@ -112,26 +114,32 @@ EXPECTED_EXPORTS = (
 )
 
 
+class _ToolUnavailable(RuntimeError):
+    pass
+
+
 def _find_tool(*candidates: str) -> str:
     for name in candidates:
         found = shutil.which(name)
         if found:
             return found
-    raise RuntimeError(f'Required LLVM/Win32 cross-build tool not found (tried {", ".join(candidates)})')
+    raise _ToolUnavailable(f'Required LLVM/Win32 cross-build tool not found (tried {", ".join(candidates)})')
 
 
-def source_digest() -> str:
-    h = hashlib.sha256()
+def _source_paths():
     for name in (*C_SOURCES, *C_HEADERS, EXPORT_DEF, *(d for _, d in IMPORT_DEFS)):
-        path = NATIVE_DIR / name
-        h.update(name.encode('ascii') + b'\0')
-        h.update(path.read_bytes())
-    for path in (
+        yield NATIVE_DIR / name
+    yield from (
         SANDBOX_SOURCE,
         *RECON_SOURCES,
         *(NATIVE_DIR.parent / hdr for hdr in RECON_HEADERS),
         *(NATIVE_DIR.parent / inc for inc in SANDBOX_INCLUDES),
-    ):
+    )
+
+
+def source_digest() -> str:
+    h = hashlib.sha256()
+    for path in _source_paths():
         h.update(path.name.encode('ascii') + b'\0')
         h.update(path.read_bytes())
     return h.hexdigest()
@@ -225,7 +233,7 @@ def build_dll(output: Path | None = None) -> tuple[bytes, str]:
     """Compile the Win32 x86 d3d11.dll proxy, or use a bundled prebuilt DLL."""
     try:
         raw, digest = _build_cached(source_digest())
-    except RuntimeError:
+    except _ToolUnavailable:
         if not PREBUILT_DLL.is_file():
             raise
         raw = PREBUILT_DLL.read_bytes()
@@ -274,12 +282,27 @@ def ensure_installed(lab: Path) -> bool:
     """Install or refresh d3d11.dll in a client lab."""
     lab = Path(lab)
     installed = lab / 'client' / 'd3d11.dll'
-    if PREBUILT_DLL.is_file():
-        prebuilt_bytes = PREBUILT_DLL.read_bytes()
-        if not installed.is_file() or installed.read_bytes() != prebuilt_bytes:
-            install(lab)
-        return True
-    if not installed.is_file():
+    if (NATIVE_DIR.parents[2] / '.git').exists() or not PREBUILT_DLL.is_file():
+        # A checkout can include yesterday's prebuilt DLL. Copied trees can
+        # also preserve old mtimes. Match both source and installed bytes
+        # across launcher processes, without recompiling on every launch.
+        source = source_digest()
+        stamp = lab / 'runtime' / 'client-dll.sha256'
+        current = hashlib.sha256(installed.read_bytes()).hexdigest() if installed.is_file() else None
+        if current and stamp.is_file() and stamp.read_bytes() == f'{source} {current}\n'.encode():
+            return True
+        try:
+            _, expected = _build_cached(source)
+        except _ToolUnavailable:
+            if not PREBUILT_DLL.is_file():
+                raise
+            # Never stamp a fallback as built from the current sources.
+        else:
+            if current != expected:
+                install(lab)
+            _atomic_write(stamp, f'{source} {expected}\n'.encode())
+            return True
+    if not installed.is_file() or installed.read_bytes() != PREBUILT_DLL.read_bytes():
         install(lab)
     return True
 

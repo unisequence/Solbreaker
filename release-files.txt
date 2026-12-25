@@ -373,6 +373,7 @@ solbreaker/benchmark_submission.py
 solbreaker/big_boss.py
 solbreaker/bootstrap.py
 solbreaker/bot_ai.py
+solbreaker/bot_heatmap.py
 solbreaker/bot_navigation.py
 solbreaker/bot_orders.py
 solbreaker/bot_roster.py
@@ -495,6 +496,8 @@ solbreaker/native/client_dll/dx11_hook.c
 solbreaker/native/client_dll/dx11_hook.h
 solbreaker/native/client_dll/flight_hud.c
 solbreaker/native/client_dll/flight_hud.h
+solbreaker/native/client_dll/fps_unlock.c
+solbreaker/native/client_dll/fps_unlock.h
 solbreaker/native/client_dll/imports_kernel32.def
 solbreaker/native/client_dll/imports_user32.def
 solbreaker/native/client_dll/log.c
@@ -677,6 +680,7 @@ solbreaker/wot_pc_import.py
 start-server.ps1
 start-server.sh
 tests/__init__.py
+tests/fps_unlock_harness.c
 tests/test_a10.py
 tests/test_account_sync.py
 tests/test_autocannon.py
@@ -690,6 +694,7 @@ tests/test_battle_chat.py
 tests/test_battle_protocol.py
 tests/test_battle_provisions.py
 tests/test_bot_combat.py
+tests/test_bot_heatmap.py
 tests/test_camouflage.py
 tests/test_captures.py
 tests/test_chat_commands.py

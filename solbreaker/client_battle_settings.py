@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 
 from . import big_boss, client_battle_setup, client_practice_picker, dvpl
-from .battle_settings_wire import PREFIX, RULES_SHIFT
+from .battle_settings_wire import DIFFICULTY_KEYS, PREFIX, RULES_SHIFT
 from .roster import LARGE_TEAM_SIZE, TEAM_SIZE
 from .training_config import MAX_ROOM_MINUTES
 
@@ -101,11 +101,16 @@ def _counter_row(name, caption, value, less_event, more_event, *, conditional=Tr
     ], conditional=conditional)
 
 
+def _difficulty_caption(value):
+    return (f'when {value} == 0 -> localize("Local/BattleSettings/Easy"), '
+            f'{value} == 2 -> localize("Local/BattleSettings/Hard"), '
+            f'{value} == 3 -> localize("Local/BattleSettings/Unicum"), '
+            'localize("Local/BattleSettings/Normal")')
+
+
 def _difficulty_row(name, value, event, *, conditional=True):
     return _row(name, 'Local/BattleSettings/Difficulty', [
-        _button('Choice', f'when {value} == 0 -> localize("Local/BattleSettings/Easy"), '
-            f'{value} == 1 -> localize("Local/BattleSettings/Normal"), '
-            'localize("Local/BattleSettings/Hard")', event, 360)
+        _button('Choice', _difficulty_caption(value), event, 360)
     ], conditional=conditional)
 
 
@@ -179,7 +184,7 @@ def _room_duration_settings(root):
                    # A newly created training room starts from the same bot
                    # roster shown by the regular bot-battle form.
                    ('roomInitialBots1', 6), ('roomInitialBots2', 7), ('roomInitialAmmo', 0),
-                   ('roomInitialLargeTeams', 0), ('roomInitialDifficulty', 1))
+                   ('roomInitialLargeTeams', 0), ('roomInitialDifficulty', 3))
     params = components['UIDataParamsComponent']['params']
     params[:] = [row for row in params if row[1] not in {name for name, _ in room_params}]
     params.extend([['int', name, str(value), str(value)] for name, value in room_params])
@@ -280,6 +285,7 @@ def _room_duration_settings(root):
     teams_tag = f'(when {ROOM_TEAM_VALUE} == 1 -> "[teams 15] ", "")'
     difficulty_tag = (f'(when {ROOM_DIFFICULTY_VALUE} == 0 -> "[difficulty easy] ", '
                       f'{ROOM_DIFFICULTY_VALUE} == 2 -> "[difficulty hard] ", '
+                      f'{ROOM_DIFFICULTY_VALUE} == 3 -> "[difficulty unicum] ", '
                       '"[difficulty normal] ")')
     tags = (' + '.join((mode_tag, lives_tag, ammo_tag, time_tag, teams_tag,
                         difficulty_tag, bots_tag)).replace('localRoomRules', ROOM_MODE_VALUE)
@@ -288,7 +294,10 @@ def _room_duration_settings(root):
     options['class'] = 'UITextField'
     bot_names = ('LocalAllies', 'LocalEnemies', 'LocalDifficulty', 'LocalRules')
     bot_controls = [row for row in rows if row.get('name') in bot_names]
-    for row in bot_controls:
+    for i, row in enumerate(bot_controls):
+        if row['name'] == 'LocalDifficulty':
+            # Existing installs keep the old solo caption unless it is rebuilt too.
+            bot_controls[i] = _difficulty_row('LocalDifficulty', 'localDifficulty', 'LocalDifficultyNext')
         if row['name'] in ('LocalAllies', 'LocalEnemies'):
             for button in row['children'][1]['children'][0]['children']:
                 if button['name'] in ('Less', 'More'):
@@ -374,7 +383,7 @@ def patch_form(document):
     components['UIActionComponent'] = {'actionsPath': '~res:/'+ACTIONS.removesuffix('.dvpl')}
     components['UIDataLocalVarsComponent'] = {'data': [
         ['bool', 'localBotSetup', 'false'], ['int', 'localAllies', '6'],
-        ['int', 'localEnemies', '7'], ['int', 'localDifficulty', '1'],
+        ['int', 'localEnemies', '7'], ['int', 'localDifficulty', '3'],
         ['int', 'localRules', '1'], ['int', 'localLargeTeams', '0']]}
     footer, = [n for n in _walk(root) if n.get('name') == 'CreateRoomButton']
     footer['bindings'] = [['input', 'not localBotSetup or (localRecipe >= 0 and not localSaved)']]
@@ -651,7 +660,7 @@ action LocalSync()
 }
 action LocalDifficultyNext()
 {
-    if (localDifficulty == 2) { ChangeData(localDifficulty, 0); }
+    if (localDifficulty >= @MAX_DIFFICULTY@) { ChangeData(localDifficulty, 0); }
     else { ChangeData(localDifficulty, localDifficulty + 1); }
     DirectEvent("LocalSync", ".");
 }
@@ -680,7 +689,7 @@ action LocalRoomUnlimitedLives() { ChangeData(roomLivesOverride, 1); DirectEvent
 action LocalRoomToggleAmmo() { ChangeData(roomAmmoOverride, 1 - @ROOM_AMMO@); DirectEvent("LocalSync", "."); }
 action LocalRoomDifficultyNext()
 {
-    ChangeData(roomDifficultyOverride, when @ROOM_DIFFICULTY@ == 2 -> 0, @ROOM_DIFFICULTY@ + 1);
+    ChangeData(roomDifficultyOverride, when @ROOM_DIFFICULTY@ >= @MAX_DIFFICULTY@ -> 0, @ROOM_DIFFICULTY@ + 1);
 }
 action LocalRoomTimeLess()
 {
@@ -719,6 +728,7 @@ action LocalRoomToggleTeams()
     actions = actions.replace('@ROOM_MODE@', ROOM_MODE_VALUE).replace('@ROOM_MINUTES@', ROOM_MINUTES_VALUE)
     actions = actions.replace('@ROOM_AMMO@', ROOM_AMMO_VALUE).replace('@ROOM_LIVES@', ROOM_LIVES_VALUE)
     actions = actions.replace('@ROOM_DIFFICULTY@', ROOM_DIFFICULTY_VALUE)
+    actions = actions.replace('@MAX_DIFFICULTY@', str(len(DIFFICULTY_KEYS) - 1))
     actions = actions.replace('@ROOM_TEAM@', ROOM_TEAM_VALUE)
     actions = actions.replace('@MODE_COUNT@', f'(when localBotSetup -> {len(BOT_MODE_KEYS)}, {len(MODE_KEYS)})')
     actions = actions.replace('@RULES_BASE@', str(1 << RULES_SHIFT))
@@ -762,7 +772,7 @@ action LocalRoomBots{team}More() {{ ChangeData(roomBots{team}Override, min({ROOM
 STRINGS = {
     'en': {'Settings': 'Battle settings', 'Kind': 'Battle type', 'Room': 'Training room', 'Allies': 'Allied bots',
            'Enemies': 'Enemy bots', 'Difficulty': 'Bot difficulty', 'Rules': 'Battle rules',
-           'Easy': 'Easy', 'Normal': 'Normal', 'Hard': 'Hard', 'Capture': 'Base capture',
+           'Easy': 'Easy', 'Normal': 'Normal', 'Hard': 'Hard', 'Unicum': 'Unicum', 'Capture': 'Base capture',
            'Elimination': 'Elimination', 'Encounter': 'Encounter',
            'Supremacy': 'Supremacy', 'Gravity': 'Gravity Force', 'BigBoss': 'Big Boss', 'MadGames': 'Mad Games',
            'Uprising': 'Uprising', 'Gravitizing': 'Gravitizing',
@@ -776,7 +786,7 @@ STRINGS = {
            'RoomHeaderBots': 'Bots', 'RoomHeaderTime': 'Time', 'RoomHeaderDifficulty': 'Difficulty'},
     'ru': {'Settings': 'Настройки боя', 'Kind': 'Тип боя', 'Room': 'Тренировочная комната', 'Allies': 'Союзные боты',
            'Enemies': 'Боты противника', 'Difficulty': 'Сложность ботов', 'Rules': 'Правила боя',
-           'Easy': 'Лёгкая', 'Normal': 'Обычная', 'Hard': 'Сложная', 'Capture': 'Захват базы',
+           'Easy': 'Лёгкая', 'Normal': 'Обычная', 'Hard': 'Сложная', 'Unicum': 'Уникум', 'Capture': 'Захват базы',
            'Elimination': 'Перестрелка', 'Encounter': 'Встречный бой',
            'Supremacy': 'Превосходство', 'Gravity': 'Гравитация', 'BigBoss': 'Большой босс', 'MadGames': 'Безумные игры',
            'Uprising': 'Возрождение', 'Gravitizing': 'Гравитайзинг',
@@ -837,6 +847,8 @@ for locale, respawn, title in (('en', 'RESPAWN', 'Choose a role'), ('ru', 'РЕ�
 # Keep mixed-case titles for the desktop launcher before the DAVA
 # controls below convert headings to uppercase.
 BOT_MODE_NAMES = {locale: tuple(labels[key] for key in BOT_MODE_KEYS) for locale, labels in STRINGS.items()}
+BOT_DIFFICULTY_NAMES = {locale: {key: labels[key.capitalize()] for key in DIFFICULTY_KEYS}
+                        for locale, labels in STRINGS.items()}
 
 for translations in STRINGS.values():
     for key, value in translations.items():
@@ -1082,9 +1094,7 @@ def patch_room(document):
                       '"  •  " + localize("Local/BattleSettings/RoomHeaderBots") + " " + '
                       'str(roomHeaderBots1) + ":" + str(roomHeaderBots2) + "  •  " + '
                       'localize("Local/BattleSettings/RoomHeaderDifficulty") + " " + '
-                      '(when roomHeaderDifficulty == 0 -> localize("Local/BattleSettings/Easy"), '
-                      'roomHeaderDifficulty == 2 -> localize("Local/BattleSettings/Hard"), '
-                      'localize("Local/BattleSettings/Normal"))']]
+                      '(' + _difficulty_caption('roomHeaderDifficulty') + ')']]
     }
     row = {
         'class': 'UIControl', 'name': 'RoomOptionsSummaryRow', 'input': False,
@@ -1100,7 +1110,7 @@ def patch_room(document):
                       if c.get('name') == 'HorizContainer2'), 1)
     panel['children'].insert(insert_at, row)
 
-BATTLE_SETTINGS_UI_VERSION = 84
+BATTLE_SETTINGS_UI_VERSION = 86
 
 
 def upgrade_form(lab, manifest, *, use_external_source=True):
@@ -1169,7 +1179,7 @@ def upgrade_form(lab, manifest, *, use_external_source=True):
             locale_index = 0 if locale == 'en' else 1
             strings.update({f'Local/Sb{key}': values[locale_index]
                             for key, values in client_practice_picker.STRINGS.items()
-                            if key.startswith(('Stats', 'Target', 'Tm'))})
+                            if key.startswith(('Stats', 'Target', 'Tm', 'Ai'))})
             strings.update({f'Local/SbSetup{key}': values[locale_index]
                             for key, values in client_battle_setup.STRINGS.items()})
             changed = any(document.get(key) != value for key, value in strings.items())
@@ -1235,9 +1245,24 @@ def upgrade_form(lab, manifest, *, use_external_source=True):
                     local_directory(parent, game)
             staged[menu] = dvpl.encode(yaml.safe_dump(
                 document, sort_keys=False, allow_unicode=True).encode())
-            staged[data/BOSS_ACTIONS] = extra_resources()[BOSS_ACTIONS]
-            for relative in (BATTLE_MENU, BOSS_ACTIONS):
-                overrides[relative] = sha256(staged[data/relative]).hexdigest()
+    elif BATTLE_MENU in overrides:
+        # A standalone copy may have no pristine game tree. Update just
+        # the panel, without duplicating menu buttons or action variables.
+        menu = data/BATTLE_MENU
+        if menu.resolve(strict=True) != menu or not menu.is_file():
+            raise ValueError('Battle menu requires a private UI overlay')
+        document = yaml.safe_load(dvpl.read(menu))
+        root, = document['Prototypes']
+        for index, control in enumerate(root['children']):
+            if control.get('name') == 'SolTargetAI':
+                root['children'][index] = client_practice_picker.ai_panel()
+                staged[menu] = dvpl.encode(yaml.safe_dump(
+                    document, sort_keys=False, allow_unicode=True).encode())
+                break
+    if data/BATTLE_MENU in staged:
+        staged[data/BOSS_ACTIONS] = extra_resources()[BOSS_ACTIONS]
+        for relative in (BATTLE_MENU, BOSS_ACTIONS):
+            overrides[relative] = sha256(staged[data/relative]).hexdigest()
     for target, content in staged.items():
         atomic_write(target, content, replace_symlink=target in (data/ROOM, data/BATTLE_MENU))
     updated = dict(manifest, ui_overrides=overrides, room_bot_hint_version=1,

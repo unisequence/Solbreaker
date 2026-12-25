@@ -226,15 +226,28 @@ def _balanced_roster(game, humans, bot_counts, seed, *, fallback_definition=None
     attempts = 0
     roles = {team: Counter(_role(classes.get((tank.nation, tank.name))) for tank in humans[team])
              for team in TEAMS}
+    class_counts = {team: Counter(classes.get((tank.nation, tank.name)) for tank in humans[team])
+                    for team in TEAMS}
+    roster = {team: [] for team in TEAMS}
+    sizes = {team: len(humans[team])+bot_counts[team-1] for team in TEAMS}
+    max_team = max(sizes.values()) if sizes else TEAM_SIZE
+    # Mirror Blitz matchmaker soft caps: avoid 5-TD campfests in 7v7 and 15v15.
+    td_cap = 3 if max_team > TEAM_SIZE else 2
+    lt_cap = 3 if max_team > TEAM_SIZE else 2
 
-    def pick(tier, kind, grade, opponent=None):
+    def pick(tier, kind, grade, opponent=None, team=None):
         nonlocal attempts
+        if team is not None and kind == 'lightTank' and class_counts[team]['lightTank'] >= lt_cap:
+            kind = 'mediumTank'
         desired_role = _role(kind)
         # Identity comes first so even a rare human vehicle does not force a
         # mirror. The search stays within the human tier band.
         def priority(item):
+            cap_hit = (team is not None and (
+                (item.vehicle_class == 'AT-SPG' and class_counts[team]['AT-SPG'] >= td_cap)
+                or (item.vehicle_class == 'lightTank' and class_counts[team]['lightTank'] >= lt_cap)))
             return (used[item.key], abs(item.tier-tier),
-                    _role(item.vehicle_class) != desired_role, item.vehicle_class != kind)
+                    _role(item.vehicle_class) != desired_role, cap_hit, item.vehicle_class != kind)
 
         candidates = sorted(pool, key=priority)
         best = None
@@ -280,8 +293,6 @@ def _balanced_roster(game, humans, bot_counts, seed, *, fallback_definition=None
         used[tank.nation, tank.name] += 1
         return tank, kind
 
-    roster = {team: [] for team in TEAMS}
-    sizes = {team: len(humans[team])+bot_counts[team-1] for team in TEAMS}
     kinds = list(_CLASSES)
     rng.shuffle(kinds)
     groups = [(slot, vacancies) for slot in range(max(sizes.values()))
@@ -294,6 +305,13 @@ def _balanced_roster(game, humans, bot_counts, seed, *, fallback_definition=None
         role = _role(kind)
         return roles[team][role] - roles[3-team][role]
 
+    def over_cap(team, kind):
+        if kind == 'AT-SPG':
+            return int(class_counts[team]['AT-SPG'] >= td_cap)
+        if kind == 'lightTank':
+            return int(class_counts[team]['lightTank'] >= lt_cap)
+        return 0
+
     for (slot, vacancies), grade in zip(groups, grades):
         if len(vacancies) == 2 and rng.getrandbits(1):
             vacancies.reverse()
@@ -305,14 +323,17 @@ def _balanced_roster(game, humans, bot_counts, seed, *, fallback_definition=None
                 kind = classes.get((reference.nation, reference.name))
             elif reference is None:
                 kind = min(kinds, key=lambda candidate: (
-                    role_gap(team, candidate), roles[team][_role(candidate)]+roles[other][_role(candidate)]))
+                    over_cap(team, candidate),
+                    role_gap(team, candidate),
+                    roles[team][_role(candidate)]+roles[other][_role(candidate)]))
             else:
-                need = min(kinds, key=lambda candidate: role_gap(team, candidate))
+                need = min(kinds, key=lambda candidate: (over_cap(team, candidate), role_gap(team, candidate)))
                 if role_gap(team, need) < min(0, role_gap(team, kind)-1):
                     kind = need
             tier = reference.tier if reference is not None else fallback.tier
-            tank, selected_class = pick(tier, kind, grade, reference)
+            tank, selected_class = pick(tier, kind, grade, reference, team=team)
             roles[team][_role(selected_class)] += 1
+            class_counts[team][selected_class] += 1
             roster[team].append(BotVehicle(team, slot, tank, selected_class))
             reference, kind = tank, selected_class
     return tuple(roster[2]+roster[1])
@@ -376,7 +397,7 @@ def _custom_roster(game, humans, room_slots, seed):
     automatic = {(row.team, row.slot): row for row in _balanced_roster(
         game, humans, tuple(len(room_slots[team]) for team in TEAMS), seed
     )} if any(value == battle_setup.AUTOMATIC for _, _, value in slots) else {}
-    player = next(tank for team in TEAMS for tank in humans[team])
+    player = next((tank for team in TEAMS for tank in humans[team]), None)
     used = Counter((tank.nation, tank.name) for team in TEAMS for tank in humans[team])
     definitions = {}
     for team, slot, value in slots:
@@ -401,12 +422,15 @@ def _custom_roster(game, humans, room_slots, seed):
             continue
         tier, class_id = battle_setup.random_filter(value)
         anchor = humans[team][0] if humans[team] else player
+        if anchor is None and definitions:
+            anchor = next(iter(definitions.values())).definition
+        anchor_tier = anchor.tier if anchor is not None else 10
         kind = battle_setup.CLASSES[class_id-1] if class_id else None
         candidates = [item for item in regular if item.available and
-                      (item.tier == tier if tier else abs(item.tier-anchor.tier) <= 1)
+                      (item.tier == tier if tier else abs(item.tier - anchor_tier) <= 1)
                       and (kind is None or item.vehicle_class == kind)]
         rng.shuffle(candidates)
-        candidates.sort(key=lambda item: (used[item.key], abs(item.tier-anchor.tier)))
+        candidates.sort(key=lambda item: (used[item.key], abs(item.tier - anchor_tier)))
         for item in candidates:
             if attempts >= MAX_LOAD_ATTEMPTS:
                 break

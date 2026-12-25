@@ -8,13 +8,21 @@ import re
 from PySide6.QtWidgets import QApplication
 
 
+def _bot_locale():
+    app = QApplication.instance()
+    return 'en' if app is not None and app.property('solbreaker_language') == 'en' else 'ru'
+
+
 def bot_mode_names():
     # Keep Gravitizing and the other rule names identical to the native picker.
     from .client_battle_settings import BOT_MODE_NAMES
     from .training_config import BATTLE_MODES
-    app = QApplication.instance()
-    locale = 'en' if app is not None and app.property('solbreaker_language') == 'en' else 'ru'
-    return dict(zip(BATTLE_MODES, BOT_MODE_NAMES[locale], strict=True))
+    return dict(zip(BATTLE_MODES, BOT_MODE_NAMES[_bot_locale()], strict=True))
+
+
+def bot_difficulty_names():
+    from .client_battle_settings import BOT_DIFFICULTY_NAMES
+    return BOT_DIFFICULTY_NAMES[_bot_locale()]
 
 
 ENGLISH = {
@@ -57,6 +65,8 @@ ENGLISH = {
     'Правила боя с ботами': 'Bot battle rules',
     'Выбери локального игрока': 'Choose a local player',
     'Режим следующего боя с ботами': 'Next bot battle mode',
+    'Сложность ботов': 'Bot difficulty',
+    'Режим и сложность ботов': 'Battle mode and bot difficulty',
     'Когда сервер запущен, режим можно изменить в ангаре.':
         'While the server is running, choose the mode in the Garage.',
     'Для игры нужно обновить клиент до 11.22': 'Update the client to 11.22 to play',

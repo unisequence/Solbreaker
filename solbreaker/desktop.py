@@ -25,7 +25,7 @@ from .build_info import COMPATIBILITY
 from .connection import atomic_write
 from .replay_inspector import ReplayError, load_replay
 from .replay_viewer import ViewerError, build_viewer_html, resolve_map
-from .desktop_i18n import bot_mode_names, tr
+from .desktop_i18n import bot_difficulty_names, bot_mode_names, tr
 from .roster import LARGE_BATTLE_SIZE, TEAM_SIZE
 
 ASSETS = Path(__file__).with_name('assets')
@@ -990,6 +990,28 @@ def write_replay_preview(path, roots, target):
     return target
 
 
+class BotBattleDialog(QDialog):
+    """Edit the two launcher choices together, leaving the hangar roster intact."""
+    def __init__(self, parent, current):
+        super().__init__(parent)
+        self.setWindowTitle(tr('Правила боя с ботами'))
+        form = QFormLayout(self)
+        self.mode = QComboBox()
+        self.difficulty = QComboBox()
+        for field, names, key in ((self.mode, bot_mode_names(), current.battle_mode),
+                                  (self.difficulty, bot_difficulty_names(), current.difficulty)):
+            for value, label in names.items():
+                field.addItem(label, value)
+            field.setCurrentIndex(field.findData(key))
+        form.addRow(tr('Режим следующего боя с ботами'), self.mode)
+        form.addRow(tr('Сложность ботов'), self.difficulty)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(button(tr('Отмена'), self.reject))
+        actions.addWidget(button(tr('Сохранить параметры'), self.accept, True))
+        form.addRow(actions)
+
+
 class BenchmarkDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
@@ -1701,13 +1723,13 @@ class Window(QMainWindow):
 
     def choose_bot_mode(self):
         import sqlite3
-        from .storage import local_bot_modes, save_local_bot_mode
+        from .storage import local_bot_settings, save_local_bot_mode
         if not self.own.isChecked() or self.manager.busy:
             return
         lab = Path(self.manager.settings.state).expanduser()
         title = tr('Правила боя с ботами')
         try:
-            accounts = local_bot_modes(lab)
+            accounts = local_bot_settings(lab)
             index = 0
             if len(accounts) > 1:
                 nicknames = [name for _, name, _ in accounts]
@@ -1717,12 +1739,11 @@ class Window(QMainWindow):
                     return
                 index = nicknames.index(selected)
             ident, _, current = accounts[index]
-            names = bot_mode_names()
-            options = list(names.values())
-            choice, ok = QInputDialog.getItem(self, title, tr('Режим следующего боя с ботами'),
-                                              options, options.index(names[current]), False)
-            if ok:
-                save_local_bot_mode(lab, ident, list(names)[options.index(choice)])
+            dialog = BotBattleDialog(self, current)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                save_local_bot_mode(lab, ident, dialog.mode.currentData(),
+                                    difficulty=dialog.difficulty.currentData())
+            dialog.deleteLater()
         except (OSError, ValueError, sqlite3.Error) as error:
             self.error(error)
 
@@ -3290,7 +3311,7 @@ class Window(QMainWindow):
         self.bot_mode_button.setVisible(local and states[2])
         self.bot_mode_button.setEnabled(offline and not self.manager.busy)
         self.bot_mode_button.setToolTip(
-            tr('Режим следующего боя с ботами')
+            tr('Режим и сложность ботов')
             if offline else tr('Когда сервер запущен, режим можно изменить в ангаре.'))
         can_prepare = local and self.manager.can_prepare_maps
         self.prepare_maps_button.setVisible(can_prepare)

@@ -437,7 +437,7 @@ class RoomManager:
                     minutes=data.get('battle_minutes'),
                     unlimited_ammo=data.get('unlimited_ammo',False),
                     large_teams=data.get('large_teams',False),
-                    bot_difficulty=data.get('bot_difficulty','normal')))
+                    bot_difficulty=data.get('bot_difficulty','unicum')))
             elif path=='/rooms/join':room=self.join(account,data.get('id'),data.get('team'))
             elif path=='/rooms/map':room=self.set_map(account,data.get('map_id'))
             elif path=='/rooms/bots':room=self.set_bots(account,data.get('bot_counts'))

@@ -8,6 +8,7 @@
 #include "shader_pack.h"
 #include "wheel_steer.h"
 #include "double_recoil.h"
+#include "fps_unlock.h"
 #include "win32_min.h"
 
 /* Freestanding MSVC i386 runtime support symbols (zero CRT dependency). */
@@ -67,12 +68,11 @@ static int env_flag_set(const char *name) {
     return n > 0 && buf[0] != '0';
 }
 
-/* DX11 shader pack is opt-in (SOLBREAKER_DX11_SHADERS=1) so the critical
- * TLS/recon/battle-settings/sandbox proxy never touches DXGI/D3D11 vtables
- * unless explicitly requested. */
+/* HUD and pacing share Present. The fallback switch disables all DX11
+ * hooks, while the shader pack still needs explicit opt-in. */
+static int g_dx11_hooks;
 static int dx11_shaders_enabled(void) {
-    if (env_flag_set("SOLBREAKER_NO_DX11_HOOK")) return 0;
-    return env_flag_set("SOLBREAKER_DX11_SHADERS");
+    return g_dx11_hooks && env_flag_set("SOLBREAKER_DX11_SHADERS");
 }
 
 BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
@@ -81,6 +81,7 @@ BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
         DisableThreadLibraryCalls(inst);
         if (sb_is_wotblitz_process(g_client_dir, sizeof(g_client_dir))) {
             g_is_game = 1;
+            g_dx11_hooks = !env_flag_set("SOLBREAKER_NO_DX11_HOOK");
             sb_log_init(g_client_dir);
             sb_log_str("[solbreaker] d3d11.dll proxy loaded into wotblitz.exe");
             sb_log_kv_hex("[solbreaker] image_base=", (uint32_t)sb_image_base());
@@ -91,6 +92,7 @@ BOOL STDCALL DllMain(HMODULE inst, DWORD reason, void *reserved) {
                 sb_battle_settings_install();
                 sb_wheel_steer_install();
                 sb_double_recoil_install();
+                if (g_dx11_hooks) sb_fps_unlock_install();
             }
             if (dx11_shaders_enabled()) {
                 sb_shader_pack_init(g_client_dir);
@@ -111,7 +113,7 @@ HRESULT STDCALL sb_D3D11CreateDevice(
     Fn fn = (Fn)real_proc("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev) {
+    if (SUCCEEDED(hr) && g_is_game && g_dx11_hooks && out_dev && *out_dev) {
         sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, NULL, dx11_shaders_enabled());
     }
     return hr;
@@ -128,7 +130,7 @@ HRESULT STDCALL sb_D3D11CreateDeviceAndSwapChain(
     if (!fn) return E_FAIL;
     HRESULT hr = fn(adapter, driver_type, sw, flags, levels, num_levels, sdk_ver,
                     sc_desc, out_sc, out_dev, out_level, out_ctx);
-    if (SUCCEEDED(hr) && g_is_game && out_dev && *out_dev) {
+    if (SUCCEEDED(hr) && g_is_game && g_dx11_hooks && out_dev && *out_dev) {
         sb_dx11_on_device_created(*out_dev, out_ctx ? *out_ctx : NULL, out_sc ? *out_sc : NULL, dx11_shaders_enabled());
     }
     return hr;

@@ -169,7 +169,7 @@ class SandboxTests(TestCase):
     def test_solo_battle_recipe_carries_the_room_rules(self):
         catalog = {101: 'rudniki_evening'}
         config = decode(TITLE, 'SolbreakerBots/2/1/2/1/0/1/0/1', 101, catalog)
-        self.assertEqual(config.battle_settings, RoomBattleSettings(True, 0, True))
+        self.assertEqual(config.battle_settings, RoomBattleSettings(True, 0, True, bot_difficulty='normal'))
         self.assertEqual(packed_recipe(config, catalog) >> RULES_SHIFT, 7)
         self.assertEqual(packed_recipe(config, catalog, include_rules=False), 1010121)
         self.assertEqual(TrainingConfig.from_dict(config.to_dict()), config)
@@ -557,6 +557,13 @@ class SandboxTests(TestCase):
         with patch.object(arena, 'aim_hit', return_value=(first, player.pose.position)):
             select(3)
             self.assertEqual({eid: ai.difficulty for eid, ai in arena.practice_gunners.items()}, {first: 'hard'})
+            select(8)
+            self.assertEqual({eid: ai.difficulty for eid, ai in arena.practice_gunners.items()}, {first: 'unicum'})
+            select(9)
+            self.assertEqual({eid: ai.difficulty for eid, ai in arena.practice_gunners.items()},
+                             {first: 'unicum', second: 'unicum'})
+            with self.assertRaisesRegex(ValueError, 'Invalid target AI'):
+                select(10)
             select(5)
             self.assertEqual({eid: ai.difficulty for eid, ai in arena.practice_gunners.items()},
                              {first: 'easy', second: 'easy'})

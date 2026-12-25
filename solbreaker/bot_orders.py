@@ -213,6 +213,20 @@ class BotOrders:
                 if best is not None:
                     state.investigating = best[1]
         if state.investigating is not None:
+            # Cap concurrent investigators per target at 2 so the whole team
+            # doesn't funnel into one spot and pile up on a single sighting.
+            arena = self.director.arena
+            peers = sum(
+                1 for other_id, other_state in self.states.items()
+                if (other_id != bot.entity_id
+                    and other_state.last_kind == 'investigate'
+                    and other_state.investigating == state.investigating
+                    and (v := arena.vehicles.get(other_id)) is not None
+                    and v.alive and v.team == bot.team)
+            )
+            if peers >= 2:
+                state.investigating = None
+        if state.investigating is not None:
             self._end_regroup(state, now)
             state.last_kind = 'investigate'
             return Order('investigate', state.sightings[state.investigating].goal, self.INVESTIGATE_STOP)
@@ -220,6 +234,25 @@ class BotOrders:
             self._end_regroup(state, now)
             state.last_kind = objective.kind
             return objective
+        flank = getattr(self.director, 'flank_balance', None)
+        if (flank is not None and getattr(ai, 'difficulty', 'normal') != 'easy'
+                and not (getattr(ai, 'vehicle_class', None) == 'AT-SPG'
+                         and getattr(getattr(ai, 'personality', None), 'name', None) == 'cautious')):
+            arena = self.director.arena
+            reinforcers = sum(
+                1 for other_id, other_state in self.states.items()
+                if (other_id != bot.entity_id
+                    and other_state.last_kind == 'reinforce'
+                    and (v := arena.vehicles.get(other_id)) is not None
+                    and v.alive and v.team == bot.team)
+            )
+            goal = flank.reinforce_goal(arena, bot, ai, now) if reinforcers < 2 else None
+            if goal is not None and self._distance2(bot.pose.position, goal) > 45. ** 2:
+                self._end_regroup(state, now)
+                if state.last_kind != 'reinforce' and 'flank_rebalances' in self.director.stats:
+                    self.director.stats['flank_rebalances'] += 1
+                state.last_kind = 'reinforce'
+                return Order('reinforce', goal, 32.)
         if (state.regrouping and self._ally_position(bot,
                 self.director.arena.vehicles.get(state.regroup_ally), state) is None):
             self._end_regroup(state, now)
@@ -235,6 +268,31 @@ class BotOrders:
         state.last_kind = regroup.kind if regroup is not None else None
         return regroup
 
+    def _base_order(self, actor, point, kind, preferred, stop=2.):
+        """Use a reachable capture cell. Defenders may also cover the near bank."""
+        nav = self.director.navigation
+        if nav is None:
+            return Order(kind, preferred, stop)
+        goal = nav.objective_goal(actor.pose.position, preferred, point.position, point.radius,
+                                  support_distance=120. if kind == 'defend' else 0.)
+        if goal is None:
+            # A ram can put a physically valid chassis inside a conservative
+            # navigation margin. Keep scoring until a route opens.
+            if point.contains(actor.pose.position):
+                return Order(kind, actor.pose.position, stop)
+            return None
+        if goal != preferred:
+            margin = point.radius - math.sqrt(self._distance2(goal, point.position))
+            stop = min(2., max(.25, margin * .5)) if margin >= 0. else 2.
+        return Order(kind, goal, stop)
+
+    @staticmethod
+    def _capture_goal(home, point):
+        facing = math.atan2(home[0] - point.position[0], home[2] - point.position[2])
+        offset = point.radius * .4
+        return (point.position[0] + math.sin(facing) * offset, point.position[1],
+                point.position[2] + math.cos(facing) * offset)
+
     def objective(self, bot, ai, now, selected=None):
         """Assign capturers and responders from public progress and allies."""
         arena = self.director.arena
@@ -249,38 +307,34 @@ class BotOrders:
             self._objective_teams = {}
         if bot.team not in self._objective_teams:
             allies = [v for v in arena.vehicles.values() if v.team == bot.team and v.alive
+                      and v.entity_id in arena.training_bots
                       and (v.account_id is None or arena.players[v.account_id].attached)]
-            bots = sorted((v for v in allies if v.entity_id in arena.training_bots),
-                key=lambda v: (not point.contains(v.pose.position),
-                               self._distance2(v.pose.position, point.position), v.entity_id))
-            self._objective_teams[bot.team] = bots
-        bots = self._objective_teams[bot.team]
-        progress, blocked = capture.view()
-        threatened = progress[2 - bot.team] > 0 or blocked and progress[bot.team - 1] > 0
-        if threatened:
-            defenders = bots[:2] if progress[2 - bot.team] >= 70 else bots[:1]
-            if any(v.entity_id == bot.entity_id for v in defenders):
-                # Once inside, ordinary combat can hull-aim at a visible
-                # capturer. Hidden enemies supply only the public base alert.
-                known = ai.known.get(selected)
-                if (selected in ai.visible and known is not None
-                        and point.contains(known[0]) and point.contains(bot.pose.position)):
-                    return None
-                return Order('defend', point.position, point.radius * .35)
-        capturers = bots[:1]
-        for index, candidate in enumerate(capturers):
-            if candidate.entity_id == bot.entity_id:
-                # Spread hulls within the circle rather than parking them
-                # on top of one another at its exact centre.
-                angle = (index - (len(capturers) - 1) / 2.) * math.pi * .5
-                home = self.home_centers.get(bot.team, point.position)
-                facing = math.atan2(home[0] - point.position[0], home[2] - point.position[2])
-                offset = point.radius * .4
-                goal = (point.position[0] + math.sin(facing + angle) * offset,
-                        point.position[1],
-                        point.position[2] + math.cos(facing + angle) * offset)
-                return Order('capture', goal, 2.)
-        return None
+            allies.sort(key=lambda v: (not point.contains(v.pose.position),
+                         self._distance2(v.pose.position, point.position), v.entity_id))
+            progress, blocked = capture.view()
+            enemy = progress[2 - bot.team]
+            threatened = enemy > 0 or blocked and progress[bot.team - 1] > 0
+            kind = 'defend' if threatened else 'capture'
+            home = self.home_centers.get(bot.team, point.position)
+            goal = point.position if threatened else self._capture_goal(home, point)
+            stop = point.radius * .35 if threatened else 2.
+            assignments = {}
+            for actor in allies:
+                order = self._base_order(actor, point, kind, goal, stop)
+                if order is not None:
+                    assignments[actor.entity_id] = order
+                    if len(assignments) == (2 if enemy >= 70 else 1):
+                        break
+            self._objective_teams[bot.team] = assignments
+        order = self._objective_teams[bot.team].get(bot.entity_id)
+        if order is not None and order.kind == 'defend':
+            # Once inside, ordinary combat can hull-aim at a visible
+            # capturer. Hidden enemies supply only the public base alert.
+            known = ai.known.get(selected)
+            if (selected in ai.visible and known is not None
+                    and point.contains(known[0]) and point.contains(bot.pose.position)):
+                return None
+        return order
 
     def strategic_objective(self, bot, ai, now, selected):
         arena = self.director.arena
@@ -313,15 +367,14 @@ class BotOrders:
                     continue
                 available.sort(key=lambda v: (not point.contains(v.pose.position),
                     self._distance2(v.pose.position, point.position), v.entity_id))
-                chosen, available = available[:1], available[1:]
-                remaining[kind] -= len(chosen)
-                for index, actor in enumerate(chosen):
-                    angle = math.atan2(home[0]-point.position[0], home[2]-point.position[2])
-                    angle += (index - (len(chosen)-1)/2) * math.pi * .5
-                    goal = (point.position[0] + math.sin(angle)*point.radius*.4,
-                            point.position[1],
-                            point.position[2] + math.cos(angle)*point.radius*.4)
-                    assignments[actor.entity_id] = (Order(kind, goal, 2.), point)
+                goal = self._capture_goal(home, point)
+                for index, actor in enumerate(available):
+                    order = self._base_order(actor, point, kind, goal)
+                    if order is not None:
+                        assignments[actor.entity_id] = (order, point)
+                        available.pop(index)
+                        remaining[kind] -= 1
+                        break
             self._strategic_teams[bot.team] = assignments
         assignment = self._strategic_teams[bot.team].get(bot.entity_id)
         if assignment is None:

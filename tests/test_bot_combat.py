@@ -7,6 +7,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from solbreaker.bot_ai import BotDirector, TrainingBot
+from solbreaker.bot_heatmap import DangerHeatmap
+from solbreaker import uprising
+from solbreaker.base_capture import BaseCapture, CapturePoint
 from solbreaker.bot_navigation import Navigation
 from solbreaker.collision import Pose
 
@@ -235,7 +238,7 @@ class CombatManeuverTests(unittest.TestCase):
         self.assertEqual(ai.target_id, flanker.entity_id)
 
     def scene(self, entity=200, distance=24.):
-        ai=TrainingBot(entity)
+        ai=TrainingBot(entity, 'normal')
         bot=vehicle(entity,1,(.5,0.,.5))
         enemy=vehicle(300,2,(.5,0.,.5+distance))
         world=SimpleNamespace(motion={},destroyed=set(),
@@ -440,6 +443,398 @@ class CombatManeuverTests(unittest.TestCase):
             self.assertIsNone(ai.cover_goal)
             self.assertEqual(bot.flags,0)
             self.assertEqual(bot.reload_at,4.)
+
+    def test_drum_stays_in_cover_without_sight_then_returns_for_the_shot(self):
+        director, bot, ai, enemy = self.scene(distance=20.)
+        ai.next_cover_check = 0.
+        bot.clip, bot.reload_kind, bot.reload_at = 0, 'reload', 17.
+        director.arena.world._static_rays.side_effect = lambda starts, ends: [(1, 0, .5)] * len(starts)
+        origin = bot.pose.position
+        with patch.object(director.navigation, 'request', side_effect=AssertionError('Cover requested A*')):
+            director._drive(bot, ai, 0.)
+            self.assertEqual(bot.flags, ai.REVERSE)
+            self.assertEqual(ai.peek_origin, origin)
+            bot.pose = Pose(ai.cover_goal, 0.)
+            ai.visible.clear()
+            director._drive(bot, ai, 2.)
+            self.assertIsNone(ai.cover_goal)
+            self.assertEqual(bot.flags, 0)
+            director._drive(bot, ai, 9.)
+            self.assertEqual(bot.flags, 0)
+            # The last contact already expired. Only our own firing position remains.
+            ai.known.clear()
+            director._drive(bot, ai, 15.8)
+            self.assertEqual(bot.flags, 0)
+            self.assertEqual(ai.peek_origin, origin)
+            director._drive(bot, ai, 16.)
+            self.assertEqual(bot.flags, ai.FORWARD)
+            self.assertEqual(director.stats['peek_ticks'], 1)
+            # Reload can finish a few metres before the tank reaches its
+            # firing position. A fresh drum must still finish the peek.
+            bot.clip, bot.reload_kind, bot.reload_at = 3, 'interval', 0.
+            director._drive(bot, ai, 17.)
+            self.assertEqual(bot.flags, ai.FORWARD)
+            bot.pose = Pose(origin, 0.)
+            director._drive(bot, ai, 17.2)
+            self.assertEqual(bot.flags, 0)
+            self.assertIsNone(ai.peek_origin)
+            self.assertEqual(bot.clip, 3)
+
+    def test_empty_autoreloader_waits_for_the_first_round_in_cover(self):
+        director, bot, ai, enemy = self.scene()
+        bot.clip, bot.pump_times, bot.pump_at, bot.reload_at = 0, (6., 5.), 9., 0.
+        ai.next_cover_check = 0.
+        director.arena.world._static_rays.side_effect = lambda starts, ends: [(1, 0, .5)] * len(starts)
+        director._drive(bot, ai, 1.)
+        self.assertEqual(bot.flags, ai.REVERSE)
+        bot.pose = Pose(ai.cover_goal, 0.)
+        director._drive(bot, ai, 2.)
+        director._drive(bot, ai, 7.)
+        self.assertEqual(bot.flags, 0)
+        director._drive(bot, ai, 8.)
+        self.assertEqual(bot.flags, ai.FORWARD)
+
+    def test_saturated_uphill_launch_does_not_trap_a_tank_below_its_peek(self):
+        director, bot, ai, enemy = self.scene()
+        nav = director.navigation
+        # A legal through route, too steep to pull back out from rest.
+        nav.heights[:] = np.arange(nav.nz)[:, None] * .24
+        nav._update_edges()
+        nav.actor_climb_costs[bot.entity_id] = nav._uphill_costs(.1)
+        rear = (.5, 0., -5.5)
+        self.assertTrue(nav.clear(rear, bot.pose.position))
+        self.assertTrue(director._maneuver_clear(bot, ai, rear, 1.))
+        self.assertFalse(director._maneuver_clear(bot, ai, bot.pose.position, 1., start=rear))
+        ai.next_cover_check = 0.
+        director._cover(bot, ai, enemy.pose.position, 1.)
+        self.assertIsNone(ai.cover_goal)
+        director.arena.world._static_rays.assert_not_called()
+        route = nav.request(bot.entity_id, rear, bot.pose.position)
+        while not route.done:
+            nav.step()
+        self.assertTrue(route.path)
+
+    def test_unreachable_shared_contact_yields_to_a_real_patrol(self):
+        director, bot, ai, enemy = self.scene(distance=90.)
+        ai.visible.clear()
+        nav = director.navigation
+        nav.walkable[70, :] = False
+        nav._update_edges()
+        director.patrols[bot.entity_id] = ((8., 0., 25.),)
+        director._drive(bot, ai, .1)
+        self.assertEqual(ai.order_kind, 'investigate')
+        self.assertNotIn(bot.entity_id, nav.searches)
+        director._drive(bot, ai, 1.)
+        self.assertEqual(ai.order_kind, 'patrol')
+        self.assertIn(bot.entity_id, nav.searches)
+
+    def test_convoy_brakes_for_an_ally_without_starting_a_pass(self):
+        director, bot, ai, enemy = self.scene(distance=40.)
+        ally = vehicle(201, 1, (.5, 0., 10.))
+        director.arena.vehicles[201] = ally
+        director.navigation.footprints[201] = (.8, 1.6)
+        bot.speed, ally.speed = 3., 2.
+        goal = enemy.pose.position
+        self.assertEqual(director._avoid(bot, goal, ai.FORWARD, 1.), ai.FORWARD)
+        ally.pose = Pose((.5, 0., 6.), 0.)
+        ai.check_at = 1.
+        self.assertEqual(director._avoid(bot, goal, ai.FORWARD, 2.), 0)
+        self.assertIsNone(ai.check_at)
+        self.assertIsNone(ai.passing)
+        self.assertFalse(director.traffic.by_entity)
+        self.assertEqual(director.stats['avoidance'], 0)
+        self.assertEqual(ai.route_watch_entity, 201)
+        ally.speed, ally.flags = -.02, ai.FORWARD
+        self.assertEqual(director._avoid(bot, goal, ai.FORWARD, 2.1), 0)
+        self.assertFalse(director.traffic.by_entity)
+        ally.flags = 0
+        ally.speed = 0.
+        director._avoid(bot, goal, ai.FORWARD, 3.)
+        self.assertEqual(director.stats['avoidance'], 1)
+
+    def test_cancel_peek_for_ally_changed_target_terrain_and_death(self):
+        for reason in ('ally', 'target', 'slope', 'death'):
+            with self.subTest(reason=reason):
+                director, bot, ai, enemy = self.scene(distance=20.)
+                ai.next_cover_check = 0.
+                bot.reload_at = 8.
+                director.arena.world._static_rays.side_effect = lambda starts, ends: [(1, 0, .5)] * len(starts)
+                director._drive(bot, ai, 0.)
+                bot.pose = Pose(ai.cover_goal, 0.)
+                director._drive(bot, ai, 2.)
+                self.assertIsNotNone(ai.peek_origin)
+                if reason == 'death':
+                    director.observe_death(enemy, 3.)
+                else:
+                    if reason == 'ally':
+                        director.arena.vehicles[400] = vehicle(400, 1, (.5, 0., -2.))
+                    elif reason == 'target':
+                        other = vehicle(400, 2, (2., 0., 3.))
+                        director.arena.vehicles[400] = other
+                        ai.known = {400: (other.pose.position, 6.)}
+                        ai.visible = {400}
+                    else:
+                        director.navigation.actor_climb_edges[bot.entity_id] = np.zeros(8000, dtype=np.uint8)
+                    director._drive(bot, ai, 7.)
+                self.assertEqual(director.stats['peek_ticks'], 0)
+                self.assertIsNone(ai.peek_origin)
+
+    def test_no_reverse_or_jink_during_long_intershot(self):
+        director, bot, ai, enemy = self.scene(distance=15.)
+        ai.vehicle_class = 'AT-SPG'
+        ai.next_cover_check = 0.
+        bot.clip, bot.reload_kind, bot.reload_at = 1, 'interval', 6.
+        for now in (0., 1.8, 3., 4.):
+            director._drive(bot, ai, now)
+            self.assertFalse(bot.flags & (ai.FORWARD | ai.REVERSE))
+        director.arena.world._static_rays.assert_not_called()
+        self.assertEqual(ai.next_cover_check, 0.)
+        # The last shot is mechanically ready after its intershot delay.
+        bot.clip_size, bot.reload_kind, bot.reload_at = 3, 'reload', 0.
+        self.assertIsNone(director._drive_kite(bot, ai, enemy.pose.position, 6., 4., 12.))
+        bot.ammo = bot.clip
+        self.assertEqual(director._drive_kite(bot, ai, enemy.pose.position, 6., 4., 12.), ai.REVERSE)
+
+    def test_circle_uses_confirmed_slow_heavies_and_fixed_tds_only(self):
+        director, bot, ai, enemy = self.scene(distance=15.)
+        ai.vehicle_class = 'lightTank'
+        director.arena.player_vehicle_classes = {300: 'heavyTank'}
+        def circle():
+            return director._drive_circle_strafe(bot, ai, 300, 1., 12.)
+        self.assertTrue(circle() & (ai.LEFT | ai.RIGHT))
+        enemy.speed = 6.
+        self.assertIsNone(circle())
+        enemy.speed = 0.
+        director.arena.player_vehicle_classes[300] = 'AT-SPG'
+        self.assertIsNone(circle())
+        enemy.gun.yaw_limits = (-.2, .2)
+        self.assertIsNotNone(circle())
+        ai.known[300] = ((.5, 7., 15.5), 1.)
+        self.assertIsNone(circle())
+        ai.visible.clear()
+        self.assertIsNone(circle())
+
+    def test_circle_commits_to_cooler_side_but_rechecks_both_arc_segments(self):
+        director, bot, ai, enemy = self.scene(distance=15.)
+        ai.vehicle_class = 'mediumTank'
+        director.arena.player_vehicle_classes = {300: 'heavyTank'}
+        nav = director.navigation
+        heat = director.danger_heatmap = DangerHeatmap(nav.bounds)
+        heat.record_death(1, (-8.5, 0., .5), 1.)
+        def circle(now):
+            return director._drive_circle_strafe(bot, ai, 300, now, 12.)
+        self.assertEqual(circle(1.), ai.RIGHT)
+        heat.record_shot(1, (9.5, 0., .5), 1.1, weight=8.)
+        self.assertEqual(circle(1.1), ai.RIGHT)
+        # A new hull at the exit of the arc overrides the direction lock.
+        director.arena.vehicles[400] = vehicle(400, 1, (13.5, 0., 2.5))
+        self.assertEqual(circle(1.2), ai.LEFT)
+        ai.route_bad_cells[nav.node((-5., 0., .5))] = 4.
+        self.assertIsNone(circle(1.3))
+        self.assertEqual(nav.stats['requests'], 0)
+
+    def test_kite_needs_closure_gun_traverse_and_safe_stopping_corridor(self):
+        director, bot, ai, enemy = self.scene(distance=25.)
+        ai.vehicle_class = 'AT-SPG'
+        def kite(closing=3., now=1., threat=enemy.pose.position):
+            return director._drive_kite(bot, ai, threat, now, closing, 12.)
+        self.assertIsNone(kite(0.))
+        self.assertEqual(kite(), ai.REVERSE)
+        self.assertEqual(kite(0., 1.3), ai.REVERSE)
+        self.assertIsNone(kite(0., 2.))
+        self.assertEqual(kite(threat=(6., 0., 25.)), ai.REVERSE | ai.LEFT)
+        bot.gun.yaw_limits = (-.1, .1)
+        self.assertIsNone(kite(threat=(6., 0., 25.)))
+        ai.route_bad_cells[director.navigation.node((.5, 0., -3.))] = 5.
+        self.assertIsNone(kite())
+        ai.route_bad_cells.clear()
+        bot.speed = -14.
+        director.arena.vehicles[400] = vehicle(400, 1, (.5, 0., -12.))
+        self.assertIsNone(kite())
+        bot.speed = 0.
+        self.assertEqual(kite(), ai.REVERSE)
+
+    def test_bounce_raises_close_aim_only_while_hull_remains_visible(self):
+        director, bot, ai, enemy = self.scene(distance=17.)
+        ai.set_difficulty('unicum')
+        dimensions = director.arena.world._component_bounds = Mock(
+            return_value=[('hull', (-1., .5, -2.), (1., 2.5, 2.))])
+        def origin(now):
+            return director._aim_origin(bot, ai, enemy.entity_id, now)
+        self.assertEqual(origin(1.), enemy.pose.position)
+        director.observe_bounce(bot, enemy, 1.)
+        self.assertAlmostEqual(origin(1.1)[1] + ai.AIM_HEIGHT, 1.9)
+        dimensions.assert_called_once_with(enemy.entity_id)
+        ai.visible_points[enemy.entity_id] = (1., 2.4, 17.)
+        self.assertEqual(origin(1.2), (1., 2.4 - ai.AIM_HEIGHT, 17.))
+        ai.visible.clear()
+        self.assertEqual(origin(1.3), enemy.pose.position)
+        ai.visible_points.clear()
+        ai.visible.add(enemy.entity_id)
+        self.assertEqual(origin(32.), enemy.pose.position)
+        ai.set_difficulty('normal')
+        self.assertEqual(origin(1.4), enemy.pose.position)
+        ai.set_difficulty('hard')
+        bot.pose = Pose((.5, 0., -30.), 0.)
+        self.assertEqual(origin(1.5), enemy.pose.position)
+        self.assertEqual(dimensions.call_count, 1)
+
+    def test_blocked_center_uses_reachable_ground_inside_circle(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        # Wall splits the circle. Its centre and the default 40% offset
+        # are both on the wrong side, but the near rim can still be taken.
+        nav.walkable[65, :] = False
+        nav._update_edges()
+        point = CapturePoint((.5, 0., 52.5), 14.)
+        director.arena.base_capture = BaseCapture(point)
+        order = director.orders.objective(bot, ai, 1.)
+        self.assertEqual(order.kind, 'capture')
+        self.assertLess(order.goal[2], 45.)
+        self.assertTrue(point.contains(order.goal))
+        self.assertEqual(nav.start_component(order.goal), nav.start_component(bot.pose.position))
+        self.assertEqual(nav.stats['requests'], 0)
+        self.assertEqual(director.orders.objective(bot, ai, 2.), order)
+        self.assertEqual(len(nav._objective_goals), 1)
+
+    def test_separated_base_reassigns_capture_and_opens_after_destruction(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        barrier = np.arange(nav.nx * 50, nav.nx * 51)
+        nav.breakables[7] = barrier
+        nav.counts.ravel()[barrier] = 1
+        nav.walkable[50, :] = False
+        nav._update_edges()
+        point = CapturePoint((.5, 0., 45.5), 10.)
+        capture = director.arena.base_capture = BaseCapture(point)
+        self.assertIsNone(director.orders.objective(bot, ai, 1.))
+        ally = director.arena.vehicles[201] = vehicle(201, 1, (.5, 0., 124.5))
+        teammate = director.arena.training_bots[201] = TrainingBot(201)
+        self.assertIsNone(director.orders.objective(bot, ai, 2.))
+        order = director.orders.objective(ally, teammate, 2.)
+        self.assertTrue(point.contains(order.goal))
+        capture.totals = (0., 76.)
+        defend = director.orders.objective(bot, ai, 3.)
+        self.assertEqual(defend.kind, 'defend')
+        self.assertLess(defend.goal[2], 30.)
+        self.assertEqual(nav.start_component(defend.goal), nav.start_component(bot.pose.position))
+        capture.totals = (0., 0.)
+        nav.refresh({7})
+        self.assertFalse(nav._objective_goals)
+        after = director.orders.objective(bot, ai, 4.)
+        self.assertEqual(after.kind, 'capture')
+        self.assertTrue(point.contains(after.goal))
+
+    def test_supremacy_does_not_spend_a_slot_on_an_unreachable_base(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        nav.walkable[30, :] = False
+        nav._update_edges()
+        far_bank = CapturePoint((.5, 0., 13.5), 2., base_id=1)
+        home_bank = CapturePoint((17.5, 0., .5), 4., base_id=2)
+        points = (far_bank, home_bank)
+        director.arena.supremacy = SimpleNamespace(
+            points=points, owners=[0, 0], captures=[BaseCapture(p) for p in points])
+        order = director.orders.objective(bot, ai, 1.)
+        self.assertEqual(order.kind, 'capture')
+        self.assertTrue(home_bank.contains(order.goal))
+        self.assertEqual(nav.stats['requests'], 0)
+
+    def test_capturing_tank_holds_the_circle_during_a_close_fight(self):
+        director, bot, ai, enemy = self.scene(distance=15.)
+        ai.vehicle_class = 'lightTank'
+        director.arena.player_vehicle_classes = {300: 'heavyTank'}
+        point = SimpleNamespace(contains=lambda p: p[2] <= 1.)
+        director.arena.supremacy = SimpleNamespace(
+            points=[point], owners=[0], captures=[SimpleNamespace(totals=(0, 0), blocked=False)])
+        director._drive(bot, ai, 1.)
+        self.assertEqual(bot.flags, 0)
+        self.assertEqual(director.stats['circle_ticks'], 0)
+        bot.pose = Pose(bot.pose.position, math.pi / 2)
+        for now in (2., 2. + ai.STUCK_CHECK_SECONDS + .1):
+            director._drive(bot, ai, now)
+            self.assertEqual(bot.flags, ai.LEFT)
+            self.assertEqual(ai.recoveries, 0)
+
+    def test_danger_deduplicates_friendly_observers_and_ignores_hidden_shots(self):
+        director, bot, ai, enemy = self.scene(distance=20.)
+        a = director.arena
+        a.vehicles[201] = vehicle(201, 1, (5., 0., 1.))
+        a.training_bots[201] = TrainingBot(201)
+        a.world._static_rays.side_effect = lambda starts, ends: [(-1, 0, 1.)] * len(starts)
+        heat = director.danger_heatmap = DangerHeatmap(director.navigation.bounds)
+        director._perceive([200, 201], 1.)
+        director._perceive([201, 200], 1.1)
+        point = enemy.pose.position
+        self.assertAlmostEqual(heat.heat(1, point, 1.1), .18, places=5)
+        director.observe_shot(enemy, 1.1)
+        self.assertAlmostEqual(heat.heat(1, point, 1.1), 1.38, places=5)
+        self.assertEqual(heat.heat(2, point, 1.1), 0.)
+        enemy.mad_cloaked = True
+        enemy.pose = Pose((15., 0., 25.), 0.)
+        director.observe_shot(enemy, 2.)
+        director._perceive([200, 201], 2.)
+        self.assertNotIn(300, ai.known)
+        self.assertEqual(heat.heat(1, enemy.pose.position, 2.), 0.)
+        enemy.mad_cloaked = False
+        enemy.consumables = [SimpleNamespace(spec=uprising.PLAY_DEAD, uses=1, activated_at=2., active_until=4.)]
+        a.uprising = object()
+        director._perceive([200], 3.)
+        self.assertNotIn(300, ai.visible)
+        self.assertIn(300, ai.seen_obstacles)
+        director._perceive([200], 4.)
+        self.assertIn(300, ai.visible)
+
+    def test_new_life_drops_old_passes_and_routes_without_reseeding_or_losing_difficulty(self):
+        director, bot, ai, enemy = self.scene()
+        ai.set_difficulty('unicum')
+        ai.recoveries = 5
+        ai.patrol_index = 2
+        ai.route_exit = object()
+        ai.route_bad_cells[15] = 60.
+        ai.reverse_until = ai.circle_until = 12.
+        ai.passing = ai.peek_origin = enemy.pose.position
+        ai.blind_threat = (enemy.pose.position, 6.)
+        director.observed_shots[2] = (bot.entity_id, 3.)
+        director.finishers[2] = (enemy.entity_id, bot.entity_id, 10.)
+        ai.random.random()
+        stream = ai.random.getstate()
+        director.observe_death(bot, 4.)
+        self.assertEqual((ai.difficulty, ai.recoveries, ai.random.getstate()), ('unicum', 5, stream))
+        self.assertEqual((ai.patrol_index, ai.reverse_until, ai.circle_until), (0, 0., 0.))
+        self.assertFalse(any((ai.route_exit, ai.passing, ai.peek_origin, ai.route_bad_cells,
+                              ai.known, ai.visible, ai.blind_threat, director.observed_shots,
+                              director.finishers)))
+
+    def test_blind_reaction_holds_front_without_creating_a_target(self):
+        director, bot, ai, enemy = self.scene()
+        ai.known.clear()
+        ai.visible.clear()
+        director.observe_incoming_hit(bot, enemy, 1., (-1., 0., 0.))
+        director._decide(bot, ai, 1.1)
+        self.assertEqual(bot.flags, ai.RIGHT)
+        self.assertIsNone(ai.target_id)
+        bot.pose = Pose(bot.pose.position, math.pi / 2)
+        director._decide(bot, ai, 1.3)
+        self.assertEqual(bot.flags, 0)
+        self.assertFalse(ai.known)
+        director._decide(bot, ai, 6.)
+        self.assertIsNone(ai.blind_threat)
+
+    def test_danger_biases_safe_local_legs_but_never_public_defence_or_astar(self):
+        director, bot, ai, enemy = self.scene(distance=70.)
+        nav = director.navigation
+        heat = director.danger_heatmap = DangerHeatmap(nav.bounds)
+        straight = (.5, 0., 18.5)
+        heat.record_death(1, straight, 1.)
+        def approach():
+            ai.approach_ground = None
+            ai.next_approach_check = 0.
+            return director._local_approach(bot, ai, enemy.pose.position, 1., 1., frozenset())
+        self.assertNotEqual(approach(), straight)
+        ai.order_kind = 'defend'
+        self.assertEqual(approach(), straight)
+        self.assertEqual(nav.stats['requests'], 0)
 
     def test_lateral_cover_does_not_request_a_broadside_turn(self):
         director,bot,ai,enemy=self.scene(distance=20.)

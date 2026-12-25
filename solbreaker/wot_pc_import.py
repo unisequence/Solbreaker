@@ -68,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
             require_executable_idle(args.client/'wotblitz.exe')
         for installer in selected.values():
             results.extend(installer(args.packages, args.client, tanks=args.tank))
+        if args.client.name == 'client' and (args.client.parent/'documents').is_dir():
+            from . import client_practice_picker
+            try:
+                client_practice_picker.install(args.client.parent, force=True)
+            except (OSError, ValueError):
+                pass
     print(json.dumps(results, indent=2))
     return 0
 

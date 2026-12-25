@@ -21,7 +21,7 @@ _SAFE_TOKEN = re.compile(r'^[A-Za-z0-9_.\-]+$')
 
 HELP_TEXT = (
     'Команды: /help, /god [on|off], /heal, /tank <name>, '
-    '/ai <off|easy|normal|hard> [all], /border, /timestop, '
+    '/ai <off|easy|normal|hard|unicum> [all], /border, /timestop, '
     '/stats <name> <0..100> | /stats reset'
 )
 
@@ -140,11 +140,11 @@ def _cmd_tank(arena, account_id: int, args: list[str]) -> str:
 
 def _cmd_ai(arena, account_id: int, args: list[str]) -> str:
     if not (1 <= len(args) <= 2):
-        return 'Использование: /ai <off|easy|normal|hard> [all]'
-    levels = {'off': 0, 'easy': 1, 'normal': 2, 'hard': 3}
+        return 'Использование: /ai <off|easy|normal|hard|unicum> [all]'
     level_key = args[0].lower()
-    if level_key not in levels:
-        return 'Уровень AI: off, easy, normal или hard.'
+    difficulty = None if level_key == 'off' else level_key
+    if (False, difficulty) not in sandbox.AI_SELECTIONS:
+        return 'Уровень AI: off, easy, normal, hard или unicum.'
     apply_all = False
     if len(args) == 2:
         if args[1].lower() != 'all':
@@ -152,7 +152,7 @@ def _cmd_ai(arena, account_id: int, args: list[str]) -> str:
         apply_all = True
     if not sandbox.target_ai_available(arena, account_id) or arena.world is None:
         return 'Управление AI недоступно.'
-    encoded = levels[level_key] | (sandbox.AI_APPLY_ALL if apply_all else 0)
+    encoded = sandbox.AI_SELECTIONS.index((apply_all, difficulty))
     arena._set_enemy_ai(arena.vehicle_for(account_id), encoded)
     scope = 'для всех целей' if apply_all else 'для цели'
     return f'AI {scope}: {level_key}.'
