@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.0
+
+Stable release for WoT Blitz **11.22.0.1379_7407169** (includes all `0.8.0-alpha.1` through `0.8.0-beta.2` work: 11.22 port, Gravitizing, classic 7.8 maps, Hangar switcher, Voidbreaker, fixed-wing jets, Unicum Bot AI, autonomous aircraft bots, TR bot picker overhaul, FPS unlock and `.sbpack` ID collision checks), plus the following fixes and tools:
+
+- Fixed 30–70 second battle loading stalls introduced in `0.8.0-beta.2` (`solbreaker/native/client_dll/fps_unlock.c`, `d3d11.dll`): moved QPC frame pacing out of `IDXGISwapChain::Present` onto the main loop (`Win32Platform::Run`) so the DX11 render thread stays free for map texture/mesh uploads, and kept non-battle screens paced at 60 FPS while full unlocked FPS (`120..360`, `MAX`) runs in battle (load times dropped from ~66 s / ~29 s back to ~6 s).
+- Fixed raw `Local/BattleSettings/Unicum` and `Local/SbSetupUseTeam` localization keys showing up after installing or replaying `.sbpack` mods over an older localization backup (`solbreaker/packs.py`, `solbreaker/client_battle_settings.py`, bumped `BATTLE_SETTINGS_UI_VERSION` to `87`).
+- Fixed `TypeError` in `solbreaker/bot_ai.py` when bots targeted airborne aircraft `aim_point` coordinates (#37), and added bot reaction to flanking and unspotted incoming fire.
+- Fixed `T49_Rocket` Error 4 when using Enhanced Charge (`solbreaker/loadout_effects.py`, #38) by scaling `missile.max_speed` cleanly.
+- Added an **Env vars** dialog in the desktop launcher sidebar (`solbreaker/desktop.py`, `solbreaker/management.py`) with quick toggles (`SOLBREAKER_NO_DX11_HOOK`, `SOLBREAKER_DX11_SHADERS`, `SOLBREAKER_DEVELOPER_MODE`) and free-form `KEY=VALUE` lines passed to server and client launches.
+- Expanded the launcher bug-report `.zip` archive (`solbreaker/desktop.py`, `solbreaker/base.py`, `solbreaker/arena_owner_service.py`): added `logs/solbreaker-dx11.log`, installed `.sbpack` list (`mods.json`), CPU/RAM/disk/env diagnostics in `diagnostics.txt` (with secret redaction), and `battle_load_timing` measurements in `server.log`.
+- Improved Steam QR / hangar depot download feedback (`solbreaker/desktop_hangars.py`, `solbreaker/desktop_depot.py`, `solbreaker/hangar_depot.py`).
+
+### Русский
+
+Стабильный релиз для WoT Blitz **11.22.0.1379_7407169** (включает все изменения с `0.8.0-alpha.1` по `0.8.0-beta.2`: порт на 11.22, Гравитайзинг, классические карты 7.8, выбор ангаров, Voidbreaker, реактивную авиацию, ИИ ботов `Unicum`, автономных ботов-пилотов, новый пикер ботов в ТК, анлок FPS и проверку коллизий ID в `.sbpack`), плюс исправления и диагностика:
+
+- Исправили долгую загрузку боёв (30–70 секунд), появившуюся в `0.8.0-beta.2` (`solbreaker/native/client_dll/fps_unlock.c`, `d3d11.dll`): перенесли QPC-pacer из `IDXGISwapChain::Present` в главный поток `Win32Platform::Run`, чтобы не блокировать поток рендера DX11 во время заливки текстур и мешей карты, и оставили экраны вне боя на 60 FPS при полном анлоке (`120..360`, `MAX`) в бою (время загрузки упало с ~66 с / ~29 с до ~6 с).
+- Исправили отображение сырых ключей `Local/BattleSettings/Unicum` и `Local/SbSetupUseTeam` после установки или перенаката `.sbpack` модов поверх старого бэкапа локализации (`solbreaker/packs.py`, `solbreaker/client_battle_settings.py`, `BATTLE_SETTINGS_UI_VERSION = 87`).
+- Исправили `TypeError` в `solbreaker/bot_ai.py` при прицеливании ботов по воздушной технике (#37) и добавили реакцию ботов на огонь с фланга и из инвиза.
+- Исправили ошибку Error 4 на `T49_Rocket` с «Усиленным зарядом» (`solbreaker/loadout_effects.py`, #38).
+- Добавили кнопку **«Переменные»** в сайдбаре лаунчера (`solbreaker/desktop.py`, `solbreaker/management.py`) с быстрыми тумблерами (`SOLBREAKER_NO_DX11_HOOK`, `SOLBREAKER_DX11_SHADERS`, `SOLBREAKER_DEVELOPER_MODE`) и свободными строками `КЛЮЧ=ЗНАЧЕНИЕ` для запуска сервера и клиента.
+- Расширили архив баг-репорта (`.zip`) в лаунчере (`solbreaker/desktop.py`, `solbreaker/base.py`, `solbreaker/arena_owner_service.py`): добавили `logs/solbreaker-dx11.log`, список установленных `.sbpack` модов (`mods.json`), сводку по CPU/RAM/диску/переменным в `diagnostics.txt` (с очисткой секретов) и событие `battle_load_timing` с точным временем загрузки боя в `server.log`.
+- Доработали сообщения и UX при скачивании ангаров через Steam QR (`solbreaker/desktop_hangars.py`, `solbreaker/desktop_depot.py`, `solbreaker/hangar_depot.py`).
+
 ## 0.8.0-beta.2
 
 - Overhauled Bot AI (`solbreaker/bot_ai.py`, `solbreaker/bot_heatmap.py`, `solbreaker/bot_navigation.py`, `solbreaker/bot_orders.py`, `solbreaker/bot_roster.py`, `solbreaker/arena.py`) and added the `unicum` difficulty tier (now the default): deterministic archetypes (`brawler`, `cautious`, `flanker`, `support`), danger heatmaps, `ArmorModel` weakspot probing, enemy reload tracking and punishment, crossfire positioning, 180-degree 5-ray local lane scanning, team push roles (`vanguard`/`backline`), hull-down crest play, automatic partial drum reloads (`C`), mid/late-game tempo escalation for ~5-minute battles, Blitz-style class caps (max 2 TD / 2 LT in 7v7, 3/3 in 15v15), gun depression/elevation slope awareness with fast crest repositioning, and smoother tank body language (turret pre-aim/scanning, hull angling and under-fire wiggling, blind shots, steering hysteresis).

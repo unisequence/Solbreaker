@@ -85,6 +85,7 @@ class ClientSession:
     battle_hints_at: float = 0.
     result_sent: bool = False
     load_grace_until: float = 0.
+    avatar_sent_at: float = 0.
     account_revision: int | None = None
     account_sync_task: asyncio.Task | None = None
     account_sync_requests: dict[int, int] = field(default_factory=dict)
@@ -1158,9 +1159,21 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             try:
                 if command.action == 'ready' and not arena.players[client.account_id].loaded:
                     client.load_grace_until = time.monotonic() + self.ENTITY_LOAD_GRACE
+                    self.record_client_battle_ready(client, arena)
                 apply_at_tick(arena, command)
             except (ValueError, struct.error) as exc:
                 self.server.event('base_rejected', reason=str(exc))
+
+    def record_client_battle_ready(self, client, arena):
+        sent_at = getattr(client, 'avatar_sent_at', 0.)
+        if sent_at <= 0.:
+            return
+        client.avatar_sent_at = 0.
+        elapsed_ms = round(max(0., (time.monotonic() - sent_at) * 1000.), 1)
+        map_key = getattr(getattr(arena, 'map_spec', None), 'key', '') or ''
+        self.server.event('battle_load_timing', arena_id=arena.result_id,
+                          map_key=map_key, battle_mode=getattr(arena, 'battle_mode', ''),
+                          client_load_ms=elapsed_ms)
 
     def flush_arena(self, arena):
         events = arena.drain_events()
@@ -3153,6 +3166,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             +struct.pack('<I',game_tick(time.monotonic(),arena.epoch))
                             +initial_messages(arena,arena.players[client.account_id]))
                         client.arena_spawn_at = time.monotonic() + (.25 if client.training_reentry_at else 2.)
+                    client.avatar_sent_at = time.monotonic()
                     self.server.event("avatar_creation_sent")
                 elif kind == 9 and (not client.account_created or client.phase == "account_pending"):
                     client.account_created = True

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
 
 from . import __version__, benchmark_submission, discovery, updates
 from .management import (PROJECT, Manager, Settings, friendly_error, has_prepared_copy,
-                         log_tail, missing_windows_native_files, read_log)
+                         log_tail, missing_windows_native_files, parse_custom_env, read_log)
 from .build_info import COMPATIBILITY
 from .connection import atomic_write
 from .replay_inspector import ReplayError, load_replay
@@ -102,6 +102,11 @@ def rail_icon(kind, color='#9d94b8'):
         p.drawLine(QPointF(4.8, 7.6), QPointF(12.0, 11.4))
         p.drawLine(QPointF(19.2, 7.6), QPointF(12.0, 11.4))
         p.drawLine(QPointF(12.0, 11.4), QPointF(12.0, 20.2))
+    elif kind == 'env':
+        p.drawRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 2.4, 2.4)
+        p.drawLine(QPointF(7.2, 9.2), QPointF(10.4, 12.0))
+        p.drawLine(QPointF(10.4, 12.0), QPointF(7.2, 14.8))
+        p.drawLine(QPointF(12.4, 14.8), QPointF(16.8, 14.8))
     elif kind == 'logs':
         p.drawLine(QPointF(5.0, 6.5), QPointF(19.0, 6.5))
         p.drawLine(QPointF(5.0, 12.0), QPointF(15.0, 12.0))
@@ -1081,6 +1086,320 @@ class BenchmarkDialog(QDialog):
         super().accept()
 
 
+_SECRET_KEY_PARTS = ('token', 'secret', 'password', 'key', 'auth', 'cookie')
+
+
+def _is_secret_key(name):
+    low = str(name).lower()
+    return any(part in low for part in _SECRET_KEY_PARTS)
+
+
+def _system_hardware_lines():
+    lines = [
+        f'OS: {platform.platform()}',
+        f'Arch: {platform.machine() or "unknown"}',
+        f'Python: {sys.version.split()[0]}',
+        f'CPU cores: {os.cpu_count() or "unknown"}',
+    ]
+    cpu_model = platform.processor().strip()
+    if not cpu_model and sys.platform.startswith('linux'):
+        try:
+            for line in Path('/proc/cpuinfo').read_text(encoding='utf-8', errors='replace').splitlines():
+                if line.lower().startswith('model name') and ':' in line:
+                    cpu_model = line.split(':', 1)[1].strip()
+                    break
+        except OSError:
+            pass
+    if cpu_model:
+        lines.append(f'CPU: {cpu_model}')
+    ram_total = ram_avail = None
+    if sys.platform.startswith('linux'):
+        try:
+            mem = {}
+            for line in Path('/proc/meminfo').read_text(encoding='utf-8', errors='replace').splitlines():
+                if ':' in line:
+                    k, v = line.split(':', 1)
+                    parts = v.strip().split()
+                    if parts and parts[0].isdigit():
+                        mem[k] = int(parts[0]) * 1024
+            ram_total = mem.get('MemTotal')
+            ram_avail = mem.get('MemAvailable')
+        except OSError:
+            pass
+    elif sys.platform == 'win32':
+        try:
+            import ctypes
+
+            class _MemStatus(ctypes.Structure):
+                _fields_ = [
+                    ('dwLength', ctypes.c_ulong),
+                    ('dwMemoryLoad', ctypes.c_ulong),
+                    ('ullTotalPhys', ctypes.c_ulonglong),
+                    ('ullAvailPhys', ctypes.c_ulonglong),
+                    ('ullTotalPageFile', ctypes.c_ulonglong),
+                    ('ullAvailPageFile', ctypes.c_ulonglong),
+                    ('ullTotalVirtual', ctypes.c_ulonglong),
+                    ('ullAvailVirtual', ctypes.c_ulonglong),
+                    ('ullAvailExtendedVirtual', ctypes.c_ulonglong),
+                ]
+
+            st = _MemStatus(dwLength=ctypes.sizeof(_MemStatus))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                ram_total, ram_avail = st.ullTotalPhys, st.ullAvailPhys
+        except Exception:
+            pass
+    if ram_total:
+        gib = 1024 ** 3
+        avail_s = f' (free {ram_avail / gib:.1f} GiB)' if ram_avail is not None else ''
+        lines.append(f'RAM: {ram_total / gib:.1f} GiB{avail_s}')
+    return lines
+
+
+def _disk_usage_line(title, raw_path):
+    if not raw_path:
+        return f'{title}: (unset)'
+    target = Path(raw_path).expanduser()
+    probe = target
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        usage = shutil.disk_usage(probe)
+        gib = 1024 ** 3
+        return f'{title}: {target} (free {usage.free / gib:.1f} / {usage.total / gib:.1f} GiB)'
+    except OSError:
+        return f'{title}: {target}'
+
+
+def _recent_battle_loads(server_log_path, limit=10):
+    if not server_log_path.is_file():
+        return []
+    tail = log_tail(server_log_path, lines=2000)
+    results = []
+    last_av = None
+    last_map = ''
+    for line in tail.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        ev = item.get('event')
+        if ev in ('shared_requested', 'training_requested'):
+            last_map = str(item.get('map_key') or '')
+        elif ev == 'battle_load_timing':
+            ms = item.get('client_load_ms')
+            if isinstance(ms, (int, float)):
+                mkey = item.get('map_key') or last_map or '?'
+                mode = item.get('battle_mode') or '?'
+                results.append(f'{item.get("time", "")}  {ms / 1000.0:.2f}s  map={mkey} mode={mode}')
+                last_av = None
+        elif ev == 'avatar_creation_sent':
+            try:
+                last_av = datetime.fromisoformat(item['time'])
+            except (KeyError, ValueError, TypeError):
+                last_av = None
+        elif ev == 'arena_period' and item.get('step') == 0 and last_av is not None:
+            try:
+                dt = (datetime.fromisoformat(item['time']) - last_av).total_seconds()
+                results.append(f'{item.get("time", "")}  {dt:.2f}s  map={last_map or "?"}')
+            except (KeyError, ValueError, TypeError):
+                pass
+            last_av = None
+    return results[-limit:]
+
+
+def _bugreport_entries(settings, snap, log_entries):
+    state_dir = Path(settings.state).expanduser()
+    client_dir = Path(settings.client).expanduser()
+    server_log = state_dir/'server.log'
+
+    diag = [
+        '[Solbreaker]',
+        f'Solbreaker: {__version__}',
+        *(f'{k}: {v[0]}' for k, v in snap.items()),
+        '',
+        '[System]',
+        *_system_hardware_lines(),
+        '',
+        '[Storage]',
+        _disk_usage_line('Client path', settings.client),
+        _disk_usage_line('State path', settings.state),
+        '',
+        '[Launcher Settings]',
+        f'play_mode: {settings.play_mode}',
+        f'map_lighting: {settings.map_lighting}',
+        f'dx11_shaders: {settings.dx11_shaders}',
+        f'keyboard_preset: {settings.keyboard_preset}',
+        f'sandbox: {settings.sandbox}',
+        f'remember_login: {settings.remember_login}',
+        f'gui_theme: {settings.gui_theme}',
+        f'gui_language: {settings.gui_language}',
+        f'ports: http={settings.http_port} login={settings.login_port}',
+    ]
+
+    env_lines = []
+    for key in sorted(os.environ):
+        if key.startswith('SOLBREAKER_') and not _is_secret_key(key):
+            env_lines.append(f'os: {key}={os.environ[key]}')
+    try:
+        custom = parse_custom_env(settings.custom_env)
+    except ValueError:
+        custom = {}
+    for key in sorted(custom):
+        val = '<redacted>' if _is_secret_key(key) else custom[key]
+        env_lines.append(f'launcher: {key}={val}')
+    if env_lines:
+        diag.extend(['', '[Environment]', *env_lines])
+
+    loads = _recent_battle_loads(server_log)
+    if loads:
+        diag.extend(['', '[Recent Battle Loads]', *loads])
+
+    entries = {'diagnostics.txt': '\n'.join(diag) + '\n'}
+
+    try:
+        from . import packs as packs_mod
+        installed = packs_mod.list_packs(client_dir) if (client_dir/'manifest.json').is_file() else []
+    except Exception:
+        installed = []
+    safe_packs = [
+        {
+            'id': p.get('id'),
+            'name': p.get('name'),
+            'version': p.get('version'),
+            'files': len(p.get('files', ())) if isinstance(p.get('files'), (list, tuple)) else p.get('files'),
+            'sha256': p.get('sha256'),
+        }
+        for p in installed if isinstance(p, dict)
+    ]
+    entries['mods.json'] = json.dumps({'count': len(safe_packs), 'packs': safe_packs},
+                                      indent=2, ensure_ascii=False) + '\n'
+
+    if log_entries:
+        entries['logs/launcher-session.log'] = '\n'.join(log_entries[-1000:]) + '\n'
+
+    client_log = (client_dir/'private'/'launcher-client.log'
+                  if (client_dir/'private'/'launcher-client.log').is_file()
+                  else PROJECT/'private'/'launcher-client.log')
+    for rel, candidate, limit in (
+        ('logs/server.log', server_log, 1500),
+        ('logs/launcher-client.log', client_log, 800),
+        ('logs/launcher-update.log', PROJECT/'runtime'/'launcher-update.log', 400),
+        ('logs/solbreaker-dx11.log', client_dir/'client'/'solbreaker-dx11.log', 800),
+    ):
+        if candidate.is_file():
+            entries[rel] = log_tail(candidate, lines=limit)
+
+    for rel, manifest_path in (
+        ('manifests/client-manifest.json', client_dir/'manifest.json'),
+        ('manifests/server-manifest.json', state_dir/'manifest.json'),
+    ):
+        doc = document(manifest_path)
+        if doc:
+            safe = {k: v for k, v in doc.items() if not _is_secret_key(k)}
+            entries[rel] = json.dumps(safe, indent=2, ensure_ascii=False) + '\n'
+
+    return entries
+
+
+class EnvVarsDialog(QDialog):
+    PRESETS = (
+        ('SOLBREAKER_NO_DX11_HOOK', '1', 'Отключить DX11-хук и анлок FPS (диагностика)'),
+        ('SOLBREAKER_DX11_SHADERS', '1', 'Включить DX11-шейдеры'),
+        ('SOLBREAKER_DEVELOPER_MODE', '1', 'Режим разработчика (подробный лог сервера)'),
+    )
+
+    def __init__(self, parent, text):
+        super().__init__(parent)
+        self.setWindowTitle(tr('Переменные окружения'))
+        self.setMinimumSize(500, 380)
+        self.value = text or ''
+        self._syncing = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 16)
+        layout.setSpacing(10)
+
+        hint = label(tr(
+            'Переменные передаются при следующем запуске сервера и клиента. '
+            'Формат: КЛЮЧ=ЗНАЧЕНИЕ построчно, комментарии начинаются с #.'
+        ), 'muted')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.preset_boxes = {}
+        for key, val, caption in self.PRESETS:
+            box = QCheckBox(f'{key}={val}  —  {tr(caption)}')
+            box.toggled.connect(lambda checked, k=key, v=val: self._toggle_preset(k, v, checked))
+            self.preset_boxes[key] = (box, val)
+            layout.addWidget(box)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setFont(QFont('Consolas' if sys.platform == 'win32' else 'Monospace', 10))
+        self.editor.setPlaceholderText('DXVK_HUD=fps\nMANGOHUD=1')
+        self.editor.setPlainText(self.value)
+        self.editor.textChanged.connect(self._sync_boxes_from_text)
+        layout.addWidget(self.editor, 1)
+
+        self._sync_boxes_from_text()
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(button(tr('Очистить'), self._clear))
+        row.addStretch()
+        row.addWidget(button(tr('Отмена'), self.reject))
+        save_btn = button(tr('Сохранить'), self._save, True)
+        save_btn.setDefault(True)
+        row.addWidget(save_btn)
+        layout.addLayout(row)
+
+    def _sync_boxes_from_text(self):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            try:
+                parsed = parse_custom_env(self.editor.toPlainText())
+            except ValueError:
+                parsed = {}
+            for key, (box, val) in self.preset_boxes.items():
+                box.setChecked(parsed.get(key) == val)
+        finally:
+            self._syncing = False
+
+    def _toggle_preset(self, key, val, checked):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            lines = self.editor.toPlainText().splitlines()
+            kept = []
+            for raw in lines:
+                stripped = raw.strip()
+                if stripped and not stripped.startswith('#') and '=' in stripped:
+                    k = stripped.split('=', 1)[0].strip()
+                    if k == key:
+                        continue
+                kept.append(raw)
+            if checked:
+                kept.append(f'{key}={val}')
+            self.editor.setPlainText('\n'.join(kept).strip('\n'))
+        finally:
+            self._syncing = False
+
+    def _clear(self):
+        self.editor.clear()
+
+    def _save(self):
+        text = self.editor.toPlainText().strip()
+        try:
+            parse_custom_env(text)
+        except ValueError as error:
+            QMessageBox.warning(self, self.windowTitle(), tr(str(error)))
+            return
+        self.value = text
+        self.accept()
+
+
 class Window(QMainWindow):
     update_progress = Signal(str, object, object, object)
 
@@ -1204,6 +1523,7 @@ class Window(QMainWindow):
         btn_replays = self._make_rail_button(tr('Реплеи'), 'replays', 'replaysNav', lambda checked=False: self.select(4), checkable=True)
         btn_server = self._make_rail_button(tr('С друзьями'), 'server', 'nav', lambda checked=False: self.select(1), checkable=True)
         btn_settings = self._make_rail_button(tr('Настройки'), 'settings', 'nav', lambda checked=False: self.select(2), checkable=True)
+        self.env_button = self._make_rail_button(tr('Переменные'), 'env', 'benchmarkNav', self.manage_env)
         btn_logs = self._make_rail_button(tr('Журнал'), 'logs', 'nav', lambda checked=False: self.select(3), checkable=True)
 
         self.nav = [btn_play, btn_server, btn_settings, btn_logs]
@@ -1213,7 +1533,9 @@ class Window(QMainWindow):
             navigation.addWidget(item)
 
         navigation.addStretch()
+        navigation.addWidget(self.env_button)
         navigation.addWidget(btn_logs)
+        self._refresh_env_button()
         navigation.addSpacing(4)
         navigation.addWidget(self._version_badge())
         horizontal.addWidget(sidebar)
@@ -1513,6 +1835,7 @@ class Window(QMainWindow):
             for btn, kind in (
                 (self.nav[0], 'play'), (self.nav[1], 'server'), (self.nav[2], 'settings'),
                 (self.nav[3], 'logs'), (self.replays_nav, 'replays'), (self.packs_button, 'packs'),
+                (self.env_button, 'env'),
             ):
                 btn.setIcon(rail_icon(kind, ic))
         except (OSError, ValueError) as error:
@@ -2358,40 +2681,11 @@ class Window(QMainWindow):
             return
         if not path.lower().endswith('.zip'):
             path += '.zip'
-        snap = self._diagnostic_snapshot()
-        diag = [
-            f'Solbreaker: {__version__}',
-            f'OS: {platform.platform()}',
-            f'Python: {sys.version.split()[0]}',
-            *(f'{k}: {v[0]}' for k, v in snap.items()),
-            f'Client path: {self.manager.settings.client}',
-            f'State path: {self.manager.settings.state}',
-        ]
+        entries = _bugreport_entries(self.manager.settings, self._diagnostic_snapshot(), self.log_entries)
         try:
             with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr('diagnostics.txt', '\n'.join(diag) + '\n')
-                if self.log_entries:
-                    zf.writestr('launcher-session.log', '\n'.join(self.log_entries[-1000:]) + '\n')
-                state_dir = Path(self.manager.settings.state).expanduser()
-                client_dir = Path(self.manager.settings.client).expanduser()
-                client_log = (client_dir/'private'/'launcher-client.log'
-                              if (client_dir/'private'/'launcher-client.log').is_file()
-                              else PROJECT/'private'/'launcher-client.log')
-                for rel, candidate in (
-                    ('server.log', state_dir/'server.log'),
-                    ('launcher-client.log', client_log),
-                    ('launcher-update.log', PROJECT/'runtime'/'launcher-update.log'),
-                ):
-                    if candidate.is_file():
-                        zf.writestr(rel, log_tail(candidate, lines=800))
-                for rel, manifest_path in (
-                    ('client-manifest.json', Path(self.manager.settings.client).expanduser()/'manifest.json'),
-                    ('server-manifest.json', state_dir/'manifest.json'),
-                ):
-                    doc = document(manifest_path)
-                    if doc:
-                        safe = {k: v for k, v in doc.items() if not any(s in k.lower() for s in ('token', 'secret', 'password', 'key'))}
-                        zf.writestr(rel, json.dumps(safe, indent=2, ensure_ascii=False))
+                for rel, content in entries.items():
+                    zf.writestr(rel, content)
         except OSError as error:
             self.error(error)
             return
@@ -2596,6 +2890,37 @@ class Window(QMainWindow):
             self.manager.stop_server()
             self.manager.notice = tr('Сервер остановлен для подхвата изменений модов.')
             self.poll()
+
+    def _refresh_env_button(self):
+        try:
+            count = len(parse_custom_env(self.manager.settings.custom_env))
+        except ValueError:
+            count = 0
+        title = tr('Переменные')
+        self.env_button.setText(f'  {title} ({count})' if count else f'  {title}')
+        self.env_button.setToolTip(
+            tr('Активных переменных окружения: {count}').format(count=count)
+            if count else tr('Переменные окружения для запуска сервера и клиента')
+        )
+
+    def manage_env(self):
+        dialog = EnvVarsDialog(self, self.manager.settings.custom_env)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        try:
+            settings = replace(self.manager.settings, custom_env=dialog.value)
+            self.manager.update_settings(settings)
+            settings.save(self.config)
+        except (OSError, ValueError) as error:
+            self.error(error)
+            return
+        self._refresh_env_button()
+        count = len(parse_custom_env(settings.custom_env))
+        self.manager.notice = (
+            tr('Переменные окружения сохранены ({count}). Применятся при следующем запуске.').format(count=count)
+            if count else tr('Переменные окружения очищены.')
+        )
+        self.poll()
 
     def clear_wot_cache(self):
         from .wot_pc.required import clear_package_cache, package_cache_size

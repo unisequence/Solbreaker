@@ -783,6 +783,8 @@ class DepotWorker(QThread):
                         self.progress.emit(prompt, 0, 0)
                         continue
                     if rows is not None:
+                        if not line and not rows:
+                            continue
                         if b'\xdb' in raw:
                             line = raw.decode('cp437').rstrip('\r')
                         if QR_ROW.fullmatch(line) and (not rows or len(line) == len(rows[0])):
@@ -797,6 +799,10 @@ class DepotWorker(QThread):
                         if percent < value <= 1000:
                             percent = value
                             self.progress.emit(message, percent, 1000)
+                    elif line.startswith('Logging in with QR code'):
+                        self.progress.emit('Запрашиваем QR-код у Steam…', 0, 0)
+                    elif line.startswith(('Got session token', 'Pre-allocating ')):
+                        self.progress.emit('Вход в Steam выполнен, готовим загрузку…', 0, 0)
                     elif line.startswith(('Downloading depot ', 'Processing depot ')):
                         self.progress.emit('Получаем список файлов сборки…', 0, 0)
                     elif any(token in line.lower() for token in DEPOT_ERROR_TOKENS):

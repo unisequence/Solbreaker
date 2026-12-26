@@ -249,6 +249,8 @@ class TrainingBot:
         self.blind_shot_targets = {}
         self.attacker_id = None
         self.attacker_until = 0.
+        self.flank_hits = 0
+        self.flank_hit_at = -999.
         self.fan_cache = None
         self.steer_hold = 0
 
@@ -835,32 +837,42 @@ class BotDirector:
         ready = self._ready_at(bot)
         tempo = self._battle_tempo()
         min_reload = (ai.personality.cover_min_reload if hasattr(ai, 'personality') else 3.) + 2.2 * tempo
-        if (nav is None or now < ai.next_cover_check or ready - now < min_reload
-                or self._in_clip(bot) or ai.peek_origin is not None or ai.cover_goal is not None
+        under_flank_fire = (ai.difficulty in ('hard', 'unicum')
+                            and getattr(ai, 'flank_hits', 0) >= 2
+                            and 0. <= now - getattr(ai, 'flank_hit_at', -999.) <= 5.0)
+        if (nav is None or now < ai.next_cover_check
+                or (not under_flank_fire and (ready - now < min_reload or self._in_clip(bot)))
+                or ai.peek_origin is not None or ai.cover_goal is not None
                 or now < ai.maneuver_stable_until or now < ai.reverse_until
                 or ai.passing is not None or ai.recovery_replan):
             return
         # If the current target just fired a long-reload gun and we will be ready
         # first, stay aggressive and punish their reload instead of hiding.
-        if (ai.difficulty != 'easy' and ai.target_id is not None
+        if (not under_flank_fire and ai.difficulty != 'easy' and ai.target_id is not None
                 and self.enemy_reloading(bot.team, ai.target_id, now) > max(3.0, (ready - now) + .8)):
             self.stats['reload_punishes'] += 1
             return
         # On hard/unicum, if the only visible threat has its turret turned away (>35 deg),
         # stay out to punish instead of retreating into cover.
-        if (ai.difficulty in ('hard', 'unicum') and ai.target_id is not None
+        if (not under_flank_fire and ai.difficulty in ('hard', 'unicum') and ai.target_id is not None
                 and len(ai.visible) == 1 and self._enemy_looking_away(bot, ai.target_id)):
             self.stats['flank_punishes'] += 1
             return
         # Team voice-chat call: healthy tanks don't hide in cover during an endgame crush
         # or when every visible enemy is on reload.
-        if ai.difficulty != 'easy' and self._voice_push_role(bot, ai, now) == 'vanguard':
+        if not under_flank_fire and ai.difficulty != 'easy' and self._voice_push_role(bot, ai, now) == 'vanguard':
             self.stats['voice_pushes'] += 1
             return
         ai.next_cover_check=now+2.
+        if under_flank_fire:
+            if ai.attacker_id is not None and ai.attacker_id in ai.known and now < ai.attacker_until:
+                threat = ai.known[ai.attacker_id][0]
+            elif ai.blind_threat is not None and now < ai.blind_threat[1]:
+                threat = ai.blind_threat[0]
         x,y,z=bot.pose.position;tx,ty,tz=threat
         angle=math.atan2(tx-x,tz-z)
-        max_angle = math.radians(48.) if ready - now >= 4.5 else math.radians(28.)
+        max_angle = math.radians(95.) if under_flank_fire else (
+            math.radians(48.) if ready - now >= 4.5 else math.radians(28.))
         if abs(wrap(angle-bot.pose.yaw))>max_angle:return
         candidates=[]
         # Cover is a short reverse move, not a forward route to a point
@@ -1110,10 +1122,28 @@ class BotDirector:
         if ai is None:
             return
         ai.last_hit_at = now
-        if shooter.entity_id in ai.visible and not mad_games.concealed(shooter, victim.team):
-            # Prioritize a visible attacker who is actively shooting us from the flank.
+        is_visible_shooter = (shooter.entity_id in ai.visible
+                              and not mad_games.concealed(shooter, victim.team))
+        if not is_visible_shooter or shooter.entity_id != ai.target_id:
+            ai.flank_hits = (ai.flank_hits + 1) if (now - ai.flank_hit_at <= 8.0) else 1
+            ai.flank_hit_at = now
+            if ai.flank_hits >= 2 and ai.difficulty in ('hard', 'unicum'):
+                ai.next_cover_check = 0.
+        if is_visible_shooter:
+            # Prioritize a visible attacker who is actively shooting us from the flank/distance.
             ai.attacker_id = shooter.entity_id
-            ai.attacker_until = now + 4.5
+            ai.attacker_until = now + 6.5
+            if ai.difficulty in ('hard', 'unicum') and shooter.entity_id != ai.target_id:
+                cur = self.arena.vehicles.get(ai.target_id) if ai.target_id is not None else None
+                cur_hp = getattr(cur, 'health', None) if cur is not None else None
+                cur_max = getattr(cur, 'max_health', 0) or 0 if cur is not None else 0
+                cur_close_oneshot = (
+                    cur is not None and cur.alive
+                    and (math.dist(victim.pose.position, cur.pose.position) < 22.
+                         or (cur_hp is not None and cur_max > 0 and cur_hp <= cur_max * .25))
+                )
+                if not cur_close_oneshot:
+                    ai.target_id = shooter.entity_id
             return
         dx, _, dz = direction
         if not math.isfinite(math.hypot(dx, dz)) or math.hypot(dx, dz) < 1e-6:
@@ -2454,7 +2484,7 @@ class BotDirector:
                 if self.enemy_reloading(bot.team, eid, now) >= 3.0 and ai.difficulty != 'easy':
                     w *= .88
                 if eid == getattr(ai, 'attacker_id', None) and now < getattr(ai, 'attacker_until', 0.):
-                    w *= .62
+                    w *= .30
                 if w != 1.:
                     weights[eid] = w
         chosen=ai.choose_target(bot.pose.position,candidates,weights=weights)
@@ -2904,14 +2934,12 @@ class BotDirector:
                         tpos = ai.visible_points.get(chosen, ai.known[chosen][0])
                         if target_v is not None and target_v.alive:
                             tvel = getattr(a.world.motion.get(chosen), 'velocity', None)
-                            if tvel is not None:
-                                d3 = math.dist(bot.pose.position, tpos)
-                                lead_t = min(1.0, d3 / 700.0)
-                                tpos = (tpos[0] + tvel[0] * lead_t,
-                                        tpos[1] + tvel[1] * lead_t,
-                                        tpos[2] + tvel[2] * lead_t)
-                            bot.gun.set_point(ai.aim_point(chosen, tpos, now,
-                                                           aim_height=0., exact=True), False)
+                            bot.gun.set_point(ai.aim_point(
+                                chosen, tpos, now,
+                                target_velocity=tvel,
+                                shooter_position=bot.pose.position,
+                                shell_speed=700.0,
+                            ), False)
                 continue
             ai = a.training_bots[eid]
             self._decide(bot, ai, now)

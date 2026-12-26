@@ -106,24 +106,24 @@ static void check_dxgi(void) {
     g_orig_create_sc = create_failure;
     g_orig_create_sc_hwnd = hwnd_failure;
     hook_swapchain(&first);
-    CHECK(hook_present(&other, 2, 0) == S_OK && sync_interval == 2 && !hud_calls && !periods);
-    CHECK(hook_present(&first, 1, 0) == S_OK && sync_interval == 1 && hud_calls == 1 && periods);
+    CHECK(hook_present(&other, 2, 0) == S_OK && sync_interval == 2 && !hud_calls && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&first, 1, 0) == S_OK && sync_interval == 1 && hud_calls == 1 && !sb_fps_should_sleep() && periods);
     CHECK(hook_present(&first, 0, SB_PRESENT_TEST) == S_OK && present_flags == SB_PRESENT_TEST);
-    CHECK(hud_calls == 1 && !periods && sb_fps_should_sleep());
-    CHECK(hook_present(&first, 0, 0) == S_OK && periods);
-    CHECK(hook_resize(&first, 2, 10, 10, 0, 0) == E_FAIL && !periods);
-    CHECK(hook_present(&first, 0, 0) == S_OK && periods);
-    CHECK(hook_create_sc(NULL, NULL, NULL, NULL) == E_FAIL && !periods);
-    CHECK(hook_present(&other, 0, 0) == S_OK && !periods);
-    CHECK(hook_present(&first, 0, 0) == S_OK && periods);
-    CHECK(hook_create_sc_hwnd(NULL, NULL, NULL, NULL, NULL, NULL, NULL) == E_FAIL && !periods);
-    CHECK(hook_present(&first, 1, 0) == S_OK && periods);
+    CHECK(hud_calls == 1 && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&first, 0, 0) == S_OK && !sb_fps_should_sleep() && periods);
+    CHECK(hook_resize(&first, 2, 10, 10, 0, 0) == E_FAIL && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&first, 0, 0) == S_OK && !sb_fps_should_sleep() && periods);
+    CHECK(hook_create_sc(NULL, NULL, NULL, NULL) == E_FAIL && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&other, 0, 0) == S_OK && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&first, 0, 0) == S_OK && !sb_fps_should_sleep() && periods);
+    CHECK(hook_create_sc_hwnd(NULL, NULL, NULL, NULL, NULL, NULL, NULL) == E_FAIL && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&first, 1, 0) == S_OK && !sb_fps_should_sleep() && periods);
     prepare_swapchain_change(1);
     hook_swapchain(&other);
-    CHECK(hook_present(&first, 0, 0) == S_OK && !periods);
-    CHECK(hook_present(&other, 0, 0) == S_OK && periods);
+    CHECK(hook_present(&first, 0, 0) == S_OK && sb_fps_should_sleep() && !periods);
+    CHECK(hook_present(&other, 0, 0) == S_OK && !sb_fps_should_sleep() && periods);
     present_result = 0x087a0001;
-    CHECK(hook_present(&other, 0, 0) == present_result && !periods && sb_fps_should_sleep());
+    CHECK(hook_present(&other, 0, 0) == present_result && sb_fps_should_sleep() && !periods);
 }
 
 /* Enter the real jump stub with an enum in EAX, then run its relocated
@@ -175,8 +175,9 @@ void _start(void) {
     CHECK(sb_fps_should_sleep() && !periods);
 
     g_sb_game_delta = (uintptr_t)switch_join - SB_FPS_SWITCH_JOIN_VA;
-    CHECK(through_switch(3) == 144 && g_fps_cap == 144);
-    CHECK(through_switch(8) == 1000 && g_fps_cap == 0);
+    CHECK(through_switch(3) == 60 && g_fps_cap == 144);
+    CHECK(through_switch(8) == 60 && g_fps_cap == 0);
+    CHECK(through_switch(0) == 30 && g_fps_cap == 30);
     g_sb_game_delta = (uintptr_t)stock - SB_FPS_IS_LIMIT_VA;
     CHECK(udiv64_32(0x123456789abcdef0ULL, 360) == 0x123456789abcdef0ULL / 360);
 
@@ -187,28 +188,31 @@ void _start(void) {
     g_end_period = end_period;
     const int fps[] = {30, 60, 120, 144, 165, 180, 240, 360};
     for (int i = 0; i < 8; ++i) {
-        CHECK(sb_fps_map_enum(i) == fps[i] && sb_fps_should_sleep());
+        int expected_dava = fps[i] < 60 ? fps[i] : 60;
+        CHECK(sb_fps_map_enum(i) == expected_dava && g_fps_cap == fps[i] && sb_fps_should_sleep());
         sb_fps_unlock_on_present(0, S_OK);
         CHECK(!sb_fps_should_sleep() && periods == 1);
         uint64_t frame = (10000000u + fps[i] / 2) / fps[i];
         uint64_t due = g_next_deadline;
         CHECK(due == (uint64_t)ticks + frame);
         sb_fps_unlock_on_present(0, S_OK);
+        CHECK(!sb_fps_should_sleep());
         CHECK((uint64_t)ticks >= due && (uint64_t)ticks - due < 100);
         CHECK(g_next_deadline == due + frame);
     }
     CHECK(sleeps > 0);
     ticks += 10000000;
     sb_fps_unlock_on_present(0, S_OK);
+    CHECK(!sb_fps_should_sleep());
     CHECK(g_next_deadline == (uint64_t)ticks + 27778);
     int before = calls;
-    CHECK(sb_fps_map_enum(8) == 1000 && sb_fps_should_sleep());
+    CHECK(sb_fps_map_enum(8) == 60 && g_fps_cap == 0 && sb_fps_should_sleep());
     ms = 0xfffffff0u;
     sb_fps_unlock_on_present(0, S_OK);
     ms += 30;
-    CHECK(!periods && !sb_fps_should_sleep() && calls == before);
+    CHECK(!sb_fps_should_sleep() && !periods && calls == before);
     ms += 220;
-    CHECK(sb_fps_should_sleep());
+    CHECK(sb_fps_should_sleep() && !periods);
 
     sb_fps_map_enum(0);
     const UINT flags[] = {SB_PRESENT_TEST, SB_PRESENT_DO_NOT_WAIT, 0, 0};
@@ -218,21 +222,24 @@ void _start(void) {
         CHECK(!sb_fps_should_sleep());
         before = calls;
         sb_fps_unlock_on_present(flags[i], results[i]);
-        CHECK(!periods && sb_fps_should_sleep() && calls == before && !g_next_deadline);
+        CHECK(sb_fps_should_sleep() && !periods && calls == before && !g_next_deadline);
     }
     sb_fps_unlock_on_present(0, S_OK);
-    fail_qpc = calls + 2;
+    CHECK(!sb_fps_should_sleep());
+    fail_qpc = calls + 1;
     sb_fps_unlock_on_present(0, S_OK);
-    CHECK(!periods && sb_fps_should_sleep());
+    CHECK(sb_fps_should_sleep() && !periods);
     sb_fps_unlock_on_present(0, S_OK);
+    CHECK(!sb_fps_should_sleep());
     frozen = 1;
     sb_fps_unlock_on_present(0, S_OK);
-    CHECK(!periods && sb_fps_should_sleep());
+    CHECK(sb_fps_should_sleep() && !periods);
     frozen = 0;
     sb_fps_unlock_on_present(0, S_OK);
+    CHECK(!sb_fps_should_sleep());
     ticks -= 10000;
     sb_fps_unlock_on_present(0, S_OK);
-    CHECK(!periods && sb_fps_should_sleep());
+    CHECK(sb_fps_should_sleep() && !periods);
     check_dxgi();
     finish(0);
 }

@@ -412,6 +412,44 @@ class PackTests(unittest.TestCase):
                 install_pack(lab, clash_pack)
             self.assertEqual([p['id'] for p in list_packs(lab)], ['good-shell-pack'])
 
+    def test_pack_replay_refreshes_stale_solbreaker_strings_backup(self):
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp) / 'lab')
+            (lab / 'manifest.json').write_text('{"battle_settings_ui_version": 87}\n', encoding='utf-8')
+            (lab / 'client/Data/Strings/ru.yaml.dvpl').write_bytes(
+                dvpl.encode(b'"M103": "M103"\n"Local/BattleSettings/Easy": "Easy"\n'),
+            )
+            p1 = build_pack(
+                Path(tmp) / 'p1.sbpack',
+                pack_id='p1',
+                name='P1',
+                version='1.0.0',
+                scope='shared',
+                strings={'Data/Strings/ru.yaml.dvpl': {'#custom:Tank1': 'Tank 1'}},
+            )
+            install_pack(lab, p1)
+            # Simulate a backup snapshot captured before newer Solbreaker UI keys existed.
+            backup = lab / 'private/packs/backups/Data/Strings/ru.yaml.dvpl'
+            backup.write_bytes(dvpl.encode(b'"M103": "M103"\n"Local/BattleSettings/Easy": "Easy"\n'))
+            p2 = build_pack(
+                Path(tmp) / 'p1-v2.sbpack',
+                pack_id='p1',
+                name='P1',
+                version='1.0.1',
+                scope='shared',
+                strings={'Data/Strings/ru.yaml.dvpl': {'#custom:Tank1': 'Tank 1 v2'}},
+            )
+            install_pack(lab, p2)
+            text = dvpl.read(lab / 'client/Data/Strings/ru.yaml.dvpl').decode('utf-8')
+            self.assertIn('Local/BattleSettings/Unicum: УНИКУМ', text)
+            self.assertIn('Local/SbSetupUseTeam:', text)
+            self.assertIn('Tank 1 v2', text)
+
+            uninstall_pack(lab, 'p1')
+            text_after = dvpl.read(lab / 'client/Data/Strings/ru.yaml.dvpl').decode('utf-8')
+            self.assertIn('Local/BattleSettings/Unicum: УНИКУМ', text_after)
+            self.assertNotIn('Tank 1 v2', text_after)
+
 
 if __name__ == '__main__':
     unittest.main()

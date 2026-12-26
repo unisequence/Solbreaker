@@ -416,9 +416,10 @@ class ArenaOwnerService:
         arena = job.arena
         if command.op == 'ready' and arena.players[command.account_id].loaded:
             for client in self.endpoint.clients.values():
-                if (client.arena_id == arena.result_id and client.account_id == command.account_id
-                        and getattr(client, 'training_reentry_at', 0.)):
-                    self.endpoint.training_reentry_ready(client, arena)
+                if client.arena_id == arena.result_id and client.account_id == command.account_id:
+                    self.endpoint.record_client_battle_ready(client, arena)
+                    if getattr(client, 'training_reentry_at', 0.):
+                        self.endpoint.training_reentry_ready(client, arena)
         if command.op == 'leave':
             for addr, client in list(self.endpoint.clients.items()):
                 if (self.endpoint.clients.get(addr) is client

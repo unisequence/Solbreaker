@@ -163,6 +163,25 @@ def log_tail(path, *, start=0, lines=None):
         return ''
 
 
+def parse_custom_env(text):
+    """Parse multiline KEY=VALUE text (ignoring blank lines and # comments)."""
+    result = {}
+    if not text:
+        return result
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if '=' not in line:
+            raise ValueError(f'Переменные окружения: строка {lineno} должна быть в формате КЛЮЧ=ЗНАЧЕНИЕ')
+        key, value = line.split('=', 1)
+        key = key.strip()
+        if not key or not all(ch.isalnum() or ch == '_' for ch in key) or key[0].isdigit():
+            raise ValueError(f'Переменные окружения: некорректное имя «{key}» в строке {lineno}')
+        result[key] = value.strip()
+    return result
+
+
 @dataclass
 class Settings:
     game: str = ''
@@ -188,6 +207,7 @@ class Settings:
     map_lighting: str = 'original'
     dx11_shaders: bool = False
     keyboard_preset: str = 'numpad'
+    custom_env: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -216,6 +236,10 @@ class Settings:
             elif name in ('reuse_native', 'remember_login', 'sandbox', 'dx11_shaders'):
                 if type(value) is not bool:
                     raise ValueError('Неверное значение логической настройки')
+            elif name == 'custom_env':
+                if not isinstance(value, str) or '\0' in value:
+                    raise ValueError('Неверное значение настройки custom_env')
+                parse_custom_env(value)
             elif not isinstance(value, str) or '\0' in value:
                 raise ValueError('Неверное значение настройки '+name)
 
@@ -396,7 +420,7 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
 
 
 class Job:
-    def __init__(self, action, argv, output):
+    def __init__(self, action, argv, output, *, extra_env=None):
         self.action = action
         self.started = False
         self.returncode = None
@@ -408,6 +432,8 @@ class Job:
         if sys.platform == 'win32' and action == 'server':
             for key, value in _WINDOWS_SERVER_ENV.items():
                 env.setdefault(key, value)
+        if extra_env:
+            env.update(extra_env)
         self.process = subprocess.Popen(argv, cwd=PROJECT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
             env=env, bufsize=1,
@@ -545,7 +571,8 @@ class Manager:
         if action == 'server':
             if self.server is not None and self.server.running:
                 raise ValueError('Сервер уже запущен из этого окна')
-            self.server = Job(action, command(action, self.settings), self.output)
+            self.server = Job(action, command(action, self.settings), self.output,
+                              extra_env=parse_custom_env(self.settings.custom_env))
             self._server_exit_reported = False
             self._map_preparation = None
             self._last_prepared_map = None
@@ -572,8 +599,10 @@ class Manager:
             descriptor = open_private_file(private, 'launcher-client.log', create=True, writable=True)
             with os.fdopen(descriptor, 'a') as log:
                 self._client_log = (private/'launcher-client.log', start_log_session(log))
+                client_env = dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1')
+                client_env.update(parse_custom_env(self.settings.custom_env))
                 self.client = subprocess.Popen(command(action, self.settings, replay=replay), cwd=PROJECT,
-                    env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1'), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    env=client_env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
             self.notice = 'Клиент запускается. Журнал в private/launcher-client.log'
         else:

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLa
 from . import client_hangar, hangar_depot, hangars
 from .connection import ensure_lab
 from .desktop import button, label
-from .desktop_depot import DepotWorker
+from .desktop_depot import DepotLogPanel, DepotWorker
 from .desktop_i18n import tr
 
 
@@ -69,13 +69,16 @@ class HangarProgress(QDialog):
         self.qr.hide()
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
+        self.log = DepotLogPanel(self) if download else None
         self.stop = button(tr('Отмена'), self.reject)
         self.stop.setVisible(download)
-        for widget in (self.status, self.qr, self.bar, self.stop):
+        for widget in (self.status, self.qr, self.bar, *( (self.log,) if self.log else () ), self.stop):
             layout.addWidget(widget)
         self.worker = HangarWorker(self, lab, key, download, source)
         self.worker.progress.connect(self.progress)
         self.worker.qr_ready.connect(self.show_qr)
+        if self.log is not None:
+            self.worker.log_line.connect(self.log.append)
         self.worker.finished.connect(self.accept)
 
     def progress(self, text, done, total):
@@ -94,6 +97,7 @@ class HangarProgress(QDialog):
         else:
             self.qr.setPixmap(QPixmap.fromImage(image))
             self.qr.show()
+        self.adjustSize()
 
     def reject(self):
         if self.worker.isRunning():

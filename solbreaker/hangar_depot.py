@@ -86,11 +86,12 @@ def _fetch(root, row, run):
     filelist = root/'files.txt'
     filelist.write_text(''.join(f'{name}\n' for name, _, _ in row['files']), encoding='utf-8')
     args = steam_depot.qr_depot_command(exe, root/'files', manifest=row['manifest'], filelist_path=filelist)
-    # Give DepotDownloader its own settings, without persisting a Steam login.
+    # Give DepotDownloader its own settings on POSIX, without redirecting
+    # Windows profile/AppData paths (which breaks .NET/Steam on Windows).
     env = os.environ.copy()
-    for name in ('HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
-                 'APPDATA', 'LOCALAPPDATA', 'DOTNET_CLI_HOME'):
-        env[name] = str(root)
+    if os.name != 'nt':
+        for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'DOTNET_CLI_HOME'):
+            env[name] = str(root)
     run([*args, '-loginid', str(os.getpid())], root, env)
     return root/'files'
 

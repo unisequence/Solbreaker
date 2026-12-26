@@ -1110,7 +1110,7 @@ def patch_room(document):
                       if c.get('name') == 'HorizContainer2'), 1)
     panel['children'].insert(insert_at, row)
 
-BATTLE_SETTINGS_UI_VERSION = 86
+BATTLE_SETTINGS_UI_VERSION = 87
 
 
 def upgrade_form(lab, manifest, *, use_external_source=True):

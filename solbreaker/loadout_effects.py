@@ -750,8 +750,12 @@ def apply_definition(game, definition, loadout, *, crew_specs=None, crew_binding
         first, last = shell.penetration
         factor = factors[shell.kind]
         last = first - (first-last) * (1+e.piercing_penalty_500m_percent/100)
+        missile = shell.missile
+        if missile is not None and e.projectile_speed_factor != 1.:
+            missile = replace(missile, max_speed=missile.max_speed * e.projectile_speed_factor)
         shells.append(replace(shell, penetration=(first*factor, last*factor),
-                              speed=shell.speed*e.projectile_speed_factor))
+                              speed=shell.speed*e.projectile_speed_factor,
+                              missile=missile))
     aiming = definition.aiming
     if 'improvedPitchLimitsSystem' in e.covered:
         upper = math.radians(e.upper_pitch_limit_increase)

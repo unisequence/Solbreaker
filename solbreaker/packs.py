@@ -683,6 +683,28 @@ def _publish_changes(root, replacements, state):
     shutil.rmtree(previous)
 
 
+def _refresh_solbreaker_strings(target: Path, rel: str) -> None:
+    """Keep Solbreaker UI strings current even when replaying an older backup."""
+    if rel not in ('Data/Strings/en.yaml.dvpl', 'Data/Strings/ru.yaml.dvpl') or not target.is_file():
+        return
+    import yaml
+    from . import client_battle_settings
+    from .client_ui import STRINGS_RU, _StringsLoader, _local_labels
+
+    relative = rel.removeprefix('Data/')
+    document = yaml.load(dvpl.read(target), Loader=_StringsLoader)
+    if not isinstance(document, dict) or not any(
+            isinstance(key, str) and key.startswith('Local/BattleSettings/') for key in document):
+        return
+    labels = _local_labels(relative)
+    locale = 'ru' if relative == STRINGS_RU else 'en'
+    labels['#training_rooms:CreationScreen/Header'] = client_battle_settings.STRINGS[locale]['Settings']
+    if any(document.get(key) != value for key, value in labels.items()):
+        document.update(labels)
+        target.write_bytes(dvpl.encode(yaml.safe_dump(
+            document, sort_keys=False, allow_unicode=True, width=1 << 30).encode()))
+
+
 def _edit_packs(client, root, scratch, pack_id, incoming=None):
     """Replace in place in the load order, or remove, without disabling a working pack first."""
     state = _load_state(root)
@@ -723,6 +745,7 @@ def _edit_packs(client, root, scratch, pack_id, incoming=None):
 
     view = scratch/'client'
     (view/'Data').mkdir(parents=True)
+    is_lab = client.name == 'client' and (client.parent/'manifest.json').is_file()
     total = 0
     changes = []
     for rel in sorted(names):
@@ -743,6 +766,8 @@ def _edit_packs(client, root, scratch, pack_id, incoming=None):
         target = view/rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
+        if is_lab:
+            _refresh_solbreaker_strings(target, rel)
         if rel not in originals:
             if os.path.lexists(backup):
                 raise PackError(f'Unexpected existing backup: {rel}')

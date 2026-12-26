@@ -14,6 +14,7 @@ extern uint32_t g_sb_game_delta;
 #define SB_FPS_ANALYTICS_MAP_RVA 0x00F6C51Du /* unordered_map<eFPSLimit,int>::at in GraphicsChangedV2 */
 #define SB_FPS_VSYNC_HIDE_RVA    0x018226E4u /* test eax,eax; je +0x18 (hides VSync switch in UI) */
 #define SB_FPS_IS_LIMIT_VA       0x00B34710u /* Renderer::IsFPSLimitEnabled() */
+#define SB_FPS_CUR_WINDOW_VA     0x00AB4DB0u /* DAVA::GetPrimaryWindow() */
 #define SB_FPS_ENUM_NAME_VA      0x037A3130u /* HIGHLOW relocation in the first push */
 
 #define SB_FPS_UNCAP_SENTINEL    1000
@@ -36,6 +37,8 @@ static int g_installed;
 static int g_fps_cap = -1;
 static int g_active_cap = -1;
 static DWORD g_fps_last_present_ms;
+static uint32_t g_present_seq;
+static uint32_t g_seen_present_seq;
 
 /* Private to the game's active DX11 swapchain. */
 static int g_pacer_inited = 0;
@@ -47,6 +50,16 @@ static int g_period_active;
 static int64_t g_qpc_freq = 0;
 static uint64_t g_next_deadline = 0;
 static int g_last_cap = -1;
+static int (*g_in_battle_fn)(void) = NULL;
+
+static int sb_fps_in_battle(void) {
+    typedef void *(__cdecl *CurrentWindowFn)(void);
+    uint8_t *window = (uint8_t *)((CurrentWindowFn)(uintptr_t)(SB_FPS_CUR_WINDOW_VA + g_sb_game_delta))();
+    if (!window) return 0;
+    uint32_t capture_mode = *(const uint32_t *)(window + 0xB0u);
+    uint8_t focused = *(const uint8_t *)(window + 0xA7u);
+    return capture_mode == 2u && focused != 0u;
+}
 
 /* Exact unsigned 64-by-32 division without CRT __udivdi3. */
 static uint64_t udiv64_32(uint64_t n, uint32_t d) {
@@ -71,6 +84,7 @@ static void pacer_init_once(void) {
     g_pacer_inited = 1;
     HMODULE k32 = GetModuleHandleA("kernel32.dll");
     if (k32) {
+        g_in_battle_fn = sb_fps_in_battle;
         g_qpc = (QpcFn)GetProcAddress(k32, "QueryPerformanceCounter");
         QpcFn qpf = (QpcFn)GetProcAddress(k32, "QueryPerformanceFrequency");
         g_sleep = (SleepFn)GetProcAddress(k32, "Sleep");
@@ -100,13 +114,16 @@ static void __cdecl sb_fps_register_enum(void) {
 }
 
 /* Maps DAVA::eFPSLimit enum value -> desiredFPS for GraphicsOptionsApplier.
- * Never returns 0 because 0x00EDA8B8 divides a float by GetDesiredFPS(). */
+ * Never returns 0 (0x00EDA8B8 divides by GetDesiredFPS()), and caps the value
+ * handed to DAVA at 60 so 0x00EDA8B0 keeps its full 16.7 ms per-frame loading
+ * budget instead of shrinking to 1 ms at MAX/360. Actual frame rate is driven
+ * by g_fps_cap in sb_fps_should_sleep(). */
 __attribute__((used))
 static int __cdecl sb_fps_map_enum(int enum_val) {
     int cap = enum_val >= 0 && enum_val < SB_FPS_LIMIT_COUNT ? k_limits[enum_val].cap : 60;
     __atomic_store_n(&g_fps_cap, cap, __ATOMIC_RELEASE);
     sb_log_kv_int("[fps_unlock] selected target FPS=", cap);
-    return (cap > 0) ? cap : SB_FPS_UNCAP_SENTINEL;
+    return (cap > 0 && cap < 60) ? cap : 60;
 }
 
 extern void sb_fps_switch_stub(void);
@@ -132,27 +149,22 @@ __asm__(
     "ret\n"
 );
 
-/* Replaces call to Renderer::IsFPSLimitEnabled() at Win32Platform::Run (0x00ABE176).
- * Returns 0 when our DX11 Present pacer is actively ticking, bypassing DAVA's
- * coarse Sleep(max(1, 1000/fps - elapsed)). Falls back to stock when minimized. */
-static uint8_t __cdecl sb_fps_should_sleep(void) {
-    int active = __atomic_load_n(&g_active_cap, __ATOMIC_ACQUIRE);
-    if (active >= 0 && active == __atomic_load_n(&g_fps_cap, __ATOMIC_ACQUIRE)) {
-        DWORD last = __atomic_load_n(&g_fps_last_present_ms, __ATOMIC_RELAXED);
-        if (GetTickCount() - last < 250u) return 0u;
-    }
+static uint8_t stock_fps_limit_enabled(void) {
     typedef uint8_t (__cdecl *IsLimitFn)(void);
     return ((IsLimitFn)(uintptr_t)(SB_FPS_IS_LIMIT_VA + g_sb_game_delta))();
 }
 
-void sb_fps_unlock_reset(void) {
-    __atomic_store_n(&g_active_cap, -1, __ATOMIC_RELEASE);
+static void pacer_clear_main(void) {
     g_next_deadline = 0;
     g_last_cap = -1;
     if (g_period_active) {
         g_end_period(1u);
         g_period_active = 0;
     }
+}
+
+void sb_fps_unlock_reset(void) {
+    __atomic_store_n(&g_active_cap, -1, __ATOMIC_RELEASE);
 }
 
 static int pace_frame(int cap) {
@@ -199,24 +211,62 @@ static int pace_frame(int cap) {
     return 1;
 }
 
+/* Replaces call to Renderer::IsFPSLimitEnabled() at Win32Platform::Run (0x00ABE176).
+ * Runs QPC frame pacing on the main loop instead of inside IDXGISwapChain::Present
+ * so the DX11 render thread stays completely free for background texture/mesh
+ * uploads during map loading. Falls back to stock when minimized or occluded. */
+static uint8_t __cdecl sb_fps_should_sleep(void) {
+    int cap = __atomic_load_n(&g_fps_cap, __ATOMIC_ACQUIRE);
+    int active = __atomic_load_n(&g_active_cap, __ATOMIC_ACQUIRE);
+    if (active >= 0 && active == cap && stock_fps_limit_enabled()) {
+        DWORD last = __atomic_load_n(&g_fps_last_present_ms, __ATOMIC_RELAXED);
+        if (GetTickCount() - last < 250u) {
+            pacer_init_once();
+            int effective_cap = cap;
+            /* Keep non-battle screens (including the 2D battle loading screen)
+             * paced at 60 FPS so uncapped 500-1000 FPS UI frames do not starve
+             * DX11 texture/mesh uploads. Full unlocked FPS engages in battle. */
+            if ((effective_cap == 0 || effective_cap > 60) && g_in_battle_fn && !g_in_battle_fn()) {
+                effective_cap = 60;
+            }
+            if (effective_cap != g_last_cap) {
+                pacer_clear_main();
+                g_last_cap = effective_cap;
+            }
+            uint32_t seq = __atomic_load_n(&g_present_seq, __ATOMIC_ACQUIRE);
+            if (seq == g_seen_present_seq) {
+                if (g_sleep) g_sleep(8u);
+                return 0u;
+            }
+            g_seen_present_seq = seq;
+            if (effective_cap > 0) {
+                if (!pace_frame(effective_cap)) {
+                    pacer_clear_main();
+                    sb_fps_unlock_reset();
+                    return stock_fps_limit_enabled();
+                }
+            } else {
+                if (g_switch_thread) g_switch_thread();
+            }
+            return 0u;
+        }
+    }
+    pacer_clear_main();
+    return stock_fps_limit_enabled();
+}
+
 void sb_fps_unlock_on_present(UINT flags, HRESULT result) {
     if (!g_installed) return;
     int cap = __atomic_load_n(&g_fps_cap, __ATOMIC_ACQUIRE);
     /* DXGI_STATUS_OCCLUDED is positive, so SUCCEEDED is insufficient.
-     * No known option, no working counter, or no real frame: let DAVA wait. */
-    if (result != S_OK || (flags & (SB_PRESENT_TEST | SB_PRESENT_DO_NOT_WAIT)) || cap < 0) {
-        sb_fps_unlock_reset();
-        return;
-    }
-    if (cap != g_last_cap) {
-        sb_fps_unlock_reset();
-        g_last_cap = cap;
-    }
-    if (cap > 0 && !pace_frame(cap)) {
+     * Never sleep on the render thread: only publish liveness to the main loop. */
+    if (result != S_OK || (flags & (SB_PRESENT_TEST | SB_PRESENT_DO_NOT_WAIT)) || cap < 0
+            || !stock_fps_limit_enabled()) {
         sb_fps_unlock_reset();
         return;
     }
     __atomic_store_n(&g_fps_last_present_ms, GetTickCount(), __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_present_seq, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_active_cap, cap, __ATOMIC_RELEASE);
 }
 

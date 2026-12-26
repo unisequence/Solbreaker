@@ -911,6 +911,80 @@ class BotPersonalityAndReloadPunishTests(unittest.TestCase):
         ai.observe_pitch_limit(402, 0, 2.0)
         self.assertEqual(ai.pitch_limit_blocked(402, 2.0), 0)
 
+    def test_airborne_aircraft_bot_aims_at_visible_target_without_error(self):
+        from unittest.mock import Mock
+        jet = SimpleNamespace(
+            entity_id=201, team=1, alive=True, flags=0, last_input=0.,
+            pose=Pose((0., 60., 0.), 0.),
+            definition=SimpleNamespace(flight_kind='jet'),
+            gun=SimpleNamespace(set_point=Mock()),
+        )
+        enemy = SimpleNamespace(
+            entity_id=301, team=2, alive=True,
+            pose=Pose((0., 5., 180.), 0.),
+        )
+        ai = TrainingBot(201, difficulty='unicum', vehicle_class='lightTank')
+        ai.known = {301: (enemy.pose.position, 10.0)}
+        ai.visible = {301}
+        world = SimpleNamespace(
+            motion={
+                201: SimpleNamespace(grounded=False, velocity=(0., 0., 50.)),
+                301: SimpleNamespace(grounded=True, velocity=(8., 0., 0.)),
+            },
+            destroyed=set(),
+        )
+        arena = SimpleNamespace(
+            vehicles={201: jet, 301: enemy},
+            training_bots={201: ai},
+            players={},
+            world=world,
+            step_count=0,
+            sense_lobby=False,
+        )
+        director = BotDirector(arena)
+        director.navigation = None
+        director.phases = {201: 0}
+        director._perceive = Mock()
+        targets = director.step(10.0)
+        self.assertIs(targets[201], enemy)
+        jet.gun.set_point.assert_called_once()
+
+    def test_flank_attacker_switches_target_and_triggers_cover_check(self):
+        bot = SimpleNamespace(
+            entity_id=201, team=1, alive=True, health=1500, max_health=1800,
+            pose=Pose((0., 0., 0.), 0.),
+        )
+        near_bot = SimpleNamespace(
+            entity_id=301, team=2, alive=True, health=1600, max_health=1800,
+            pose=Pose((0., 0., 45.), 0.),
+        )
+        flanker = SimpleNamespace(
+            entity_id=302, team=2, alive=True, health=1400, max_health=1800,
+            pose=Pose((130., 0., 20.), 0.),
+        )
+        ai = TrainingBot(201, difficulty='unicum', vehicle_class='heavyTank')
+        ai.target_id = 301
+        ai.visible = {301, 302}
+        ai.known = {301: (near_bot.pose.position, 10.), 302: (flanker.pose.position, 10.)}
+        ai.next_cover_check = 99.0
+        arena = SimpleNamespace(
+            vehicles={201: bot, 301: near_bot, 302: flanker},
+            training_bots={201: ai},
+            players={},
+            world=None,
+        )
+        director = BotDirector(arena)
+        # First flank hit immediately switches target from near_bot (45m) to flanker (130m).
+        director.observe_incoming_hit(bot, flanker, 10.0, (-1., 0., 0.))
+        self.assertEqual(ai.target_id, 302)
+        self.assertEqual(ai.attacker_id, 302)
+        self.assertEqual(ai.flank_hits, 1)
+        # Second unspotted/flank hit resets next_cover_check to seek cover immediately.
+        ai.visible.discard(302)
+        director.observe_incoming_hit(bot, flanker, 13.0, (-1., 0., 0.))
+        self.assertEqual(ai.flank_hits, 2)
+        self.assertEqual(ai.next_cover_check, 0.0)
+
 
 if __name__ == '__main__':
     unittest.main()

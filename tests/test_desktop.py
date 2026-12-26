@@ -862,3 +862,69 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.window.language_picker.isEnabled())
         self.window.language_picker.setCurrentIndex(1)
         self.assertEqual(self.window.manager.settings.gui_language, 'en')
+
+    def test_custom_env_parsing_and_settings_validation(self):
+        from solbreaker.management import Settings, parse_custom_env
+        parsed = parse_custom_env('# comment\nSOLBREAKER_NO_DX11_HOOK = 1\n\nDXVK_HUD=fps\n')
+        self.assertEqual(parsed, {'SOLBREAKER_NO_DX11_HOOK': '1', 'DXVK_HUD': 'fps'})
+        s = Settings(custom_env='SOLBREAKER_NO_DX11_HOOK=1')
+        self.assertEqual(s.custom_env, 'SOLBREAKER_NO_DX11_HOOK=1')
+        with self.assertRaises(ValueError):
+            parse_custom_env('BROKEN_LINE_WITHOUT_EQUALS')
+        with self.assertRaises(ValueError):
+            Settings(custom_env='1BAD=1')
+
+    def test_bugreport_entries_include_dx11_log_mods_timings_and_redact_secrets(self):
+        import json
+        from solbreaker.desktop import _bugreport_entries
+        from solbreaker.management import Settings
+
+        client_dir = self.root/'client'
+        state_dir = self.root/'state'
+        (client_dir/'client').mkdir(parents=True)
+        state_dir.mkdir(parents=True)
+        (client_dir/'manifest.json').write_text(json.dumps({
+            'version': '11.22.0.1379',
+            'secret_token': 'should-not-leak',
+        }), encoding='utf-8')
+        (state_dir/'manifest.json').write_text(json.dumps({
+            'server_name': 'TestLab',
+            'api_key': 'hidden',
+        }), encoding='utf-8')
+        (client_dir/'client'/'solbreaker-dx11.log').write_text(
+            '[fps_unlock] installed=1\n[fps_unlock] selected target FPS=144\n', encoding='utf-8')
+        (state_dir/'server.log').write_text('\n'.join((
+            json.dumps({'time': '2026-12-26T14:50:48.000000+00:00', 'event': 'shared_requested', 'map_key': 'rudniki'}),
+            json.dumps({'time': '2026-12-26T14:50:51.250000+00:00', 'event': 'battle_load_timing',
+                        'map_key': 'rudniki', 'battle_mode': 'encounter', 'client_load_ms': 3250.0}),
+        )) + '\n', encoding='utf-8')
+
+        settings = Settings(
+            client=str(client_dir),
+            state=str(state_dir),
+            custom_env='SOLBREAKER_NO_DX11_HOOK=1\nMY_SECRET_TOKEN=topsecret',
+        )
+        entries = _bugreport_entries(settings, {'launcher': ('0.8.0b2', 'ok')}, ['session line 1'])
+        self.assertIn('diagnostics.txt', entries)
+        self.assertIn('mods.json', entries)
+        self.assertIn('logs/solbreaker-dx11.log', entries)
+        self.assertIn('logs/server.log', entries)
+        self.assertIn('logs/launcher-session.log', entries)
+        self.assertIn('manifests/client-manifest.json', entries)
+        self.assertIn('manifests/server-manifest.json', entries)
+
+        diag = entries['diagnostics.txt']
+        self.assertIn('[System]', diag)
+        self.assertIn('[Storage]', diag)
+        self.assertIn('[Environment]', diag)
+        self.assertIn('SOLBREAKER_NO_DX11_HOOK=1', diag)
+        self.assertIn('MY_SECRET_TOKEN=<redacted>', diag)
+        self.assertNotIn('topsecret', diag)
+        self.assertIn('[Recent Battle Loads]', diag)
+        self.assertIn('3.25s  map=rudniki mode=encounter', diag)
+
+        self.assertIn('selected target FPS=144', entries['logs/solbreaker-dx11.log'])
+        self.assertNotIn('should-not-leak', entries['manifests/client-manifest.json'])
+        self.assertNotIn('hidden', entries['manifests/server-manifest.json'])
+        mods = json.loads(entries['mods.json'])
+        self.assertEqual(mods['count'], 0)
