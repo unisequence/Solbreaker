@@ -1,0 +1,84 @@
+name: Anti-Spam Comment Filter
+
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  check-comment:
+    if: >-
+      github.event.comment.author_association != 'OWNER' &&
+      github.event.comment.author_association != 'MEMBER' &&
+      github.event.comment.author_association != 'COLLABORATOR'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check and remove malware dropper comments
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          import urllib.request
+
+          body = os.environ.get("COMMENT_BODY", "")
+          author = os.environ.get("COMMENT_AUTHOR", "")
+          repo = os.environ["REPO"]
+          comment_id = os.environ["COMMENT_ID"]
+          token = os.environ["GITHUB_TOKEN"]
+
+          # High-confidence malware dropper / stealer one-liner patterns.
+          # Intentionally narrow to avoid false positives on genuine bug reports.
+          rules = (
+              ("ps_iex_download", re.compile(
+                  r"(?is)\b(?:iex|invoke-expression)\b.{0,160}\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|downloadfile|net\.webclient|frombase64string)\b"
+              )),
+              ("ps_download_pipe_iex", re.compile(
+                  r"(?is)\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring)\b.{0,160}\|\s*(?:iex|invoke-expression)\b"
+              )),
+              ("ps_encoded_command", re.compile(
+                  r"(?is)\b(?:powershell|pwsh)(?:\.exe)?\b.{0,80}(?:-e|-ec|-enc|-encodedcommand)\s+[A-Za-z0-9+/=]{24,}"
+              )),
+              ("mshta_remote", re.compile(
+                  r"(?is)\bmshta(?:\.exe)?\b.{0,120}(?:https?://|vbscript:|javascript:)"
+              )),
+              ("certutil_urlcache", re.compile(
+                  r"(?is)\bcertutil(?:\.exe)?\b.{0,80}-urlcache\b"
+              )),
+              ("bitsadmin_transfer", re.compile(
+                  r"(?is)\bbitsadmin(?:\.exe)?\b.{0,80}/transfer\b.{0,120}https?://"
+              )),
+              ("curl_wget_pipe_shell", re.compile(
+                  r"(?is)\b(?:curl|wget)\b.{0,160}\|\s*(?:sudo\s+)?(?:bash|sh|zsh|pwsh|powershell)\b"
+              )),
+          )
+
+          matched = next((name for name, pat in rules if pat.search(body)), None)
+          if not matched:
+              print(f"Comment {comment_id} by @{author}: clean.")
+              sys.exit(0)
+
+          print(f"Matched rule '{matched}' on comment {comment_id} by @{author}; deleting...")
+          url = f"https://api.github.com/repos/{repo}/issues/comments/{comment_id}"
+          req = urllib.request.Request(
+              url,
+              method="DELETE",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "solbreaker-anti-spam",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print(f"Deleted comment {comment_id} (HTTP {resp.status}).")
+          PY

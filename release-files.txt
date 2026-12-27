@@ -3,6 +3,7 @@
 .github/ISSUE_TEMPLATE/config.yml
 .github/ISSUE_TEMPLATE/feature_request.yml
 .github/hooks/pre-push
+.github/workflows/anti-spam.yml
 .github/workflows/ci.yml
 .github/workflows/release.yml
 .gitignore
