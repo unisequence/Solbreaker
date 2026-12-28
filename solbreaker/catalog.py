@@ -25,7 +25,7 @@ SUPPLY_SELL_PRICE_FACTOR = 1.0
 # Advance whenever the local catalogue gains corrected client-visible entries.
 # Native cache invalidation is revision based: old kind-10 caches fall back to
 # INT_MAX in the ammunition editor when they lack a shell price.
-SHOP_REVISION = 13
+SHOP_REVISION = 34
 
 # Stock Blitz equipment unlock prices by vehicle tier and slot level.
 # https://wargaming.net/support/en/products/wotb/article/15975/
@@ -232,7 +232,7 @@ def _research_prices(game):
     mastery = [dict(mastery=level, creditsByLevel=[None]*10, goldByLevel=[])
                for level in (75,100)]
     items[15], supply_tables = _loadout_prices(load_catalog(game))
-    return {'rev': SHOP_REVISION, 'items': items, 'setMasteryCost': mastery,
+    return {'rev': SHOP_REVISION, 'items': items, 'stuffDiff': _market_chests(), 'setMasteryCost': mastery,
             'sellPriceModifs': {None: SELL_PRICE_FACTOR, 'shell': SELL_PRICE_FACTOR,
                                11: SUPPLY_SELL_PRICE_FACTOR, 13: SUPPLY_SELL_PRICE_FACTOR},
             'exchangeRate': AMMO_EXCHANGE_RATE,
@@ -244,11 +244,19 @@ def _research_prices(game):
                 for tier, levels in enumerate(_EQUIPMENT_SLOT_CREDITS, 1)}}}
 
 
+def _market_chests():
+    # The 11.22 ShopManager initializes three daily chest slots even for a
+    # catalog without a daily section. These descriptions do not grant items.
+    return {i + 1: ({"name": f"solbreaker_daily_{i}", "dailyBonusChestSlot": i,
+                     "visibleInStorage": False, "visibleInShop": False}, {})
+            for i in range(3)}
+
+
 def synchronized_catalog(command):
     if command == 312:  # ArtefactsData: ID -> (prototype dictionary, metadata).
-        return {}
+        return _market_chests()
     if command == 300:  # ServerConfigurationData.
-        return {"rev": 1}
+        return {"rev": 1, "stuffDiff": _market_chests()}
     if command == 600:  # Dossier: revision and sequence of records.
         return (1, [])
     if command == 601:  # Vehicle ranks and their counter configuration.

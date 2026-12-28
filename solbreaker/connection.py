@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from . import dvpl
 from .market import configure_market
+from .news import configure_news
 from .network import defaults,load_network,parse_config
 from .build_info import SERVER_NAME, LEGACY_SERVER_NAME
 from .social_chat import XMPP_EXTENSION_VERSION
@@ -69,6 +70,7 @@ def regions_config(regions,network):
         'https://github.com/unisequence/Solbreaker')
     regions['Common']['additionalLocalizationBaseUrl']=network.advertise_http+'/localizations'
     configure_market(regions,network.advertise_http)
+    configure_news(regions,network.advertise_http)
     return regions
 
 

@@ -279,6 +279,44 @@ __asm__(
     "ret\n"
 );
 
+/* MarketData::Subscribe waits for CountryFetched from the platform store.
+ * The stand-alone lab has no Steam storefront. Keep the client's own
+ * one-shot fallback, but start the first local GGM sync during hangar load.
+ * Only the timer argument changes. Authentication, purchase handling and
+ * the recurring 120 s catalog / 60 s notification timers stay native. */
+static int shorten_market_startup(void) {
+    static const uint32_t delay_rva = 0x0113F7A3u;
+    static const uint8_t setup[] = {
+        0x8d, 0x8b, 0x88, 0x06, 0x00, 0x00, /* first-sync timer */
+        0xc6, 0x43, 0x36, 0x01,             /* waiting for country */
+        0x6a, 0x00, 0x51, 0xc7, 0x04, 0x24
+    };
+    static const float original = 30.0f, local = 0.25f;
+    if (!sb_verify_bytes(delay_rva - sizeof(setup), setup, sizeof(setup))) return 0;
+    return patch_checked(delay_rva, &original, &local, sizeof(local));
+}
+
+/* SessionContextImpl skips UpdateNewsUrl() at startup when the platform
+ * storefront country flag is not yet set, waiting for a settings-changed
+ * signal that never arrives without Steam/storefront.  Allow it to populate
+ * newsRssReader from our local /news/<locale>/ endpoint immediately. */
+static int enable_news_feed_startup(void) {
+    static const uint32_t branch_rva = 0x00E98E01u;
+    static const uint8_t before[] = {
+        0x84, 0xc0,                         /* test al, al */
+        0x74, 0x07,                         /* je +7 (skip UpdateNewsUrl) */
+        0x8b, 0xcf,                         /* mov ecx, edi */
+        0xe8, 0xd6, 0x56, 0x01, 0x00        /* call SessionContextImpl::UpdateNewsUrl */
+    };
+    static const uint8_t after[] = {
+        0x84, 0xc0,
+        0x90, 0x90,                         /* nop; nop */
+        0x8b, 0xcf,
+        0xe8, 0xd6, 0x56, 0x01, 0x00
+    };
+    return patch_checked(branch_rva - 2u, before, after, sizeof(before));
+}
+
 /* --------------------------------------------------------------------------
  * Master installer
  * -------------------------------------------------------------------------- */
@@ -289,6 +327,12 @@ void sb_core_patches_install(void) {
     static const uint8_t picker_b[6] = {0x0f, 0x84, 0x7b, 0x01, 0x00, 0x00};
     static const uint8_t picker_a[6] = {0xe9, 0x7c, 0x01, 0x00, 0x00, 0x90};
     ok += patch_checked(0x10BC998u, picker_b, picker_a, 6);
+
+    if (shorten_market_startup()) ++ok;
+    else sb_log_str("[market] Keeping original storefront wait");
+
+    if (enable_news_feed_startup()) ++ok;
+    else sb_log_str("[news] Keeping original news feed startup gate");
 
     /* VehicleUIObjectDamageView timings */
     static const uint8_t t_zero_b[4] = {0xb8, 0x1e, 0x05, 0x3e};

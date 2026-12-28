@@ -705,6 +705,20 @@ def _refresh_solbreaker_strings(target: Path, rel: str) -> None:
             document, sort_keys=False, allow_unicode=True, width=1 << 30).encode()))
 
 
+def _shop_image_targets(old, incoming, plan):
+    """Return the independent shop overlays, or None for a full replay."""
+    edited = set(_first_use([old])) if old else set()
+    if incoming:
+        edited.update(_targets(incoming[1]))
+    if not edited or not all(re.fullmatch(r'Data/SolbreakerShop/[0-9]+[.](png|webp)', rel) for rel in edited):
+        return None
+    # Keep the normal path for a manifest with a declarative patch on one
+    # of these targets. Only plain files can be replayed independently.
+    if any(edited & _targets(dict(manifest, files={})) for _, manifest, _ in plan):
+        return None
+    return edited
+
+
 def _edit_packs(client, root, scratch, pack_id, incoming=None):
     """Replace in place in the load order, or remove, without disabling a working pack first."""
     state = _load_state(root)
@@ -743,6 +757,12 @@ def _edit_packs(client, root, scratch, pack_id, incoming=None):
     if len({n.casefold() for n in names}) != len(names):
         raise PackError('Conflicting pack targets')
 
+    # Replaying a vehicle mod from its old backups for an image edit would
+    # roll back newer translations and camouflages. Keep validation above.
+    shop_images = _shop_image_targets(old, incoming, plan)
+    if shop_images:
+        names = shop_images
+
     view = scratch/'client'
     (view/'Data').mkdir(parents=True)
     is_lab = client.name == 'client' and (client.parent/'manifest.json').is_file()
@@ -778,11 +798,21 @@ def _edit_packs(client, root, scratch, pack_id, incoming=None):
 
     next_records = [] if old else list(records)
     for archive, manifest, record in plan:
+        if shop_images:
+            files = {path: digest for path, digest in manifest.get('files', {}).items() if path in names}
+            if not files and 'created_files' in record:
+                next_records.append(record)
+                continue
+            manifest = {'files': files}
         targets = _targets(manifest)
         existed = {name for name in targets if (view/name).is_file()}
         _apply_pack_archive(view, archive, manifest)
         applied = {name for name in targets if (view/name).is_file()}
-        record.update(created_files=sorted(applied - existed), modified_files=sorted(applied & existed))
+        # A mixed pack can own other resources outside a partial replay.
+        created = set(record.get('created_files', ())) - names
+        modified = set(record.get('modified_files', ())) - names
+        record.update(created_files=sorted(created | (applied - existed)),
+                      modified_files=sorted(modified | (applied & existed)))
         next_records.append(record)
     used = _first_use(next_records)
     for rel in sorted(names):
@@ -795,7 +825,7 @@ def _edit_packs(client, root, scratch, pack_id, incoming=None):
     changes.append((stored, incoming[0] if incoming else None))
     state['packs'] = next_records
     _publish_changes(root, changes, state)
-    if client.name == 'client' and (client.parent/'documents').is_dir():
+    if not shop_images and client.name == 'client' and (client.parent/'documents').is_dir():
         from . import client_practice_picker
         try:
             client_practice_picker.install(client.parent, force=True)

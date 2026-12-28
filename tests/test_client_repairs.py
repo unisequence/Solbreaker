@@ -1,7 +1,9 @@
 """Regressions for migrating prepared clients without running the native game."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -159,6 +161,49 @@ class ClientRepairs(unittest.TestCase):
     def write_manifest(self, **fields):
         self.manifest.write_text(json.dumps(dict(game=str(self.game), client=str(self.client),
                                                   exe_sha256=BUILD_SHA256, **fields)))
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'Linux Proton wrapper')
+    def test_proton_migrates_generated_launcher_and_ignores_steam_prefix(self):
+        from solbreaker.client_setup import proton_script, upgrade_proton_script
+
+        proton = self.root/'Fake Proton'
+        proton.write_text("""#!/bin/bash
+set -eu
+test -z "${SteamAppId-}${SteamGameId-}${STEAM_COMPAT_APP_ID-}${WINEPREFIX-}"
+printf '%s\\n' "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$@" >> "$log"
+""")
+        proton.chmod(0o755)
+        script = self.lab/'start-client.sh'
+        original = """#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+export STEAM_COMPAT_DATA_PATH="$PWD/runtime/proton"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/Steam
+export SteamAppId=444200 SteamGameId=444200
+export WINEDLLOVERRIDES="d3d11=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+mkdir -p "$STEAM_COMPAT_DATA_PATH"
+cd client
+exec '""" + str(proton) + """' run "$PWD/wotblitz.exe"
+"""
+        custom = original.replace('cd client', 'cd custom')
+        script.write_text(custom)
+        upgrade_proton_script(script, proton)
+        self.assertEqual(script.read_text(), custom)
+        for suffix in ('', ' "$@"'):
+            script.write_text(original.rstrip() + suffix + '\n')
+            upgrade_proton_script(script, proton)
+            self.assertEqual(script.read_text(), proton_script(proton))
+        log = self.root/'log'
+        env = dict(os.environ, SteamAppId='444200', SteamGameId='444200', STEAM_COMPAT_APP_ID='444200',
+                   WINEPREFIX='/steam/pfx', STEAM_COMPAT_DATA_PATH='/steam/compatdata/444200',
+                   STEAM_COMPAT_CLIENT_INSTALL_PATH='/steam', log=str(log))
+        subprocess.run([script, 'my replay.wotbreplay'], check=True, env=env)
+        paths = [str(self.lab/'runtime/proton'), str(self.lab/'runtime/steam')]
+        self.assertEqual(log.read_text().splitlines(), [
+            *paths, 'getcompatpath', str(self.client),
+            *paths, 'runinprefix', str(self.client/'wotblitz.exe'), 'my replay.wotbreplay'])
+        (self.lab/'runtime/proton/pfx').symlink_to(self.game, target_is_directory=True)
+        self.assertNotEqual(subprocess.run([script], env=env, capture_output=True).returncode, 0)
 
     def test_copied_client_launches_without_the_original(self):
         from solbreaker.build_info import VERSION

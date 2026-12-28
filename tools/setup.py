@@ -22,7 +22,7 @@ def parser():
     result.add_argument('--client', type=Path, help='New independent client directory')
     result.add_argument('--windows-client', action='store_true', help='Copy resources for native Windows')
     result.add_argument('--proton', type=Path)
-    result.add_argument('--steam', type=Path)
+    result.add_argument('--steam', type=Path, help=argparse.SUPPRESS)
     result.add_argument('--host', default='127.0.0.1', help='Private IPv4 address of this server')
     result.add_argument('--http-port', type=int, default=18080)
     result.add_argument('--login-port', type=int, default=20016)
@@ -51,8 +51,8 @@ def install(args):
         args.client = args.client.expanduser().absolute()
         if args.client.exists() or args.client.is_symlink():
             raise ValueError('Client directory already exists. Choose a new directory')
-        if not args.windows_client and (args.proton is None or args.steam is None):
-            raise ValueError('Linux client requires --proton and --steam')
+        if not args.windows_client and args.proton is None:
+            raise ValueError('Linux client requires --proton')
     if args.windows_client and args.client is None:
         raise ValueError('--windows-client requires --client')
     if args.client is not None and (args.client == args.state or args.client in args.state.parents

@@ -51,11 +51,21 @@ class SetupTests(unittest.TestCase):
             install(self.options())
         self.assertEqual(account.read_text(), 'original')
 
-    def test_linux_client_requires_runtime_paths_before_creating_environment(self):
-        with self.assertRaisesRegex(ValueError, '--proton and --steam'):
+    def test_linux_client_requires_proton_before_creating_environment(self):
+        with self.assertRaisesRegex(ValueError, '--proton'):
             install(self.options('--client', str(self.root/'client')))
         self.assertFalse((self.root/'client').exists())
         self.assertFalse((self.root/'state').exists())
+
+    def test_linux_setup_accepts_proton_without_steam(self):
+        runtime = self.root/'.venv/bin/python'
+        runtime.parent.mkdir(parents=True)
+        runtime.touch()
+        with (patch('tools.setup.sys.platform', 'linux'), patch('tools.setup.ROOT', self.root),
+              patch('tools.setup.run') as run):
+            install(self.options('--client', str(self.root/'client'), '--proton', '/tmp/proton'))
+        run.assert_called_once()
+        self.assertIn(self.root/'tools/setup_state.py', run.call_args.args[0])
 
     def test_existing_client_is_preserved(self):
         client = self.root/'client'

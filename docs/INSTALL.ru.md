@@ -12,7 +12,7 @@
   `d3d11.dll`.
 - Собственные файлы совместимой сборки `11.22.0.1379_7407169`. Установщик
   проверяет версию и SHA-256 оригинального `wotblitz.exe`.
-- Для Linux-клиента нужны Steam и Proton.
+- Для Linux-клиента нужны Proton и файлы игры версии 11.22.
 - На Windows сервер и клиент работают нативно; WSL2 остаётся запасным вариантом.
 
 ## Переход с Blitz 11.21
@@ -75,18 +75,18 @@ Rust-библиотеки, проверит их загрузку и иници�
 логин лежит в `data/private/initial-login.txt`, а профиль подключения — в
 `data/connection.json`.
 
-Чтобы заодно подготовить отдельный Linux-клиент, передай путь к Proton и Steam:
+Чтобы заодно подготовить отдельный Linux-клиент, передай путь к Proton.
 
 ```sh
 ./setup.sh --game /path/to/owned/game \
   --client ./lab-client \
-  --proton /path/to/proton/proton \
-  --steam "$HOME/.local/share/Steam"
+  --proton /path/to/proton/proton
 ```
 
 После запуска сервера игра открывается через `./lab-client/start-client.sh`.
 Клиент получает чистый `wotblitz.exe`, прокси `d3d11.dll`, отдельный профиль
-`documents/DAVAProject` и Proton-prefix. Тяжёлые ресурсы подключаются через
+`documents/DAVAProject` и свой префикс `runtime/proton/pfx` внутри `lab-client`.
+Префикс Steam `compatdata/444200` не используется. Ресурсы подключаются через
 симлинки, поэтому не удаляй и не перемещай исходную папку игры. При первом
 входе подтверди соглашение и зарегистрируй аккаунт (или зайди под начальным
 логином сервера).

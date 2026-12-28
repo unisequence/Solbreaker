@@ -155,8 +155,8 @@ ENGLISH = {
         'The system could not open or write a file. Check the permissions for the Solbreaker folder and try again.',
     'Не удалось подключиться по сети. Проверь подключение и адрес сервера, затем повтори попытку.':
         'The network connection failed. Check your connection and the server address, then try again.',
-    'Не найдены Steam или Proton. Проверь пути к Steam и Proton в параметрах.':
-        'Could not find Steam or Proton. Check their paths in Settings.',
+    'Не найден Proton. Проверь путь к нему в параметрах.':
+        'Could not find Proton. Check the path in Settings.',
     'Папка клиента уже существует. Выбери новый путь для подготовки клиента.':
         'The client folder already exists. Choose a new path for client setup.',
     'Бой не запустился. Попробуй другую карту. Если ошибка повторится, открой журнал.':
@@ -318,7 +318,7 @@ ENGLISH = {
     'Клиент Solbreaker': 'Solbreaker client',
     'Данные сервера': 'Server data',
     'Файл Proton': 'Proton executable',
-    'Папка Steam': 'Steam folder',
+    'Папка Steam (необязательно)': 'Steam folder (optional)',
     'Резервные копии': 'Backups',
     'Сетевой TOML': 'Network TOML',
     'Локальный IPv4': 'Local IPv4',
@@ -408,7 +408,6 @@ ENGLISH = {
     'Выбери папку игры, в которой находятся wotblitz.exe и Data.': 'Choose the game folder containing wotblitz.exe and Data.',
     'Укажи папку для отдельного клиента Solbreaker.': 'Choose a folder for the separate Solbreaker client.',
     'Выбери файл proton из установленного Steam Proton.': 'Choose the proton executable from your installed Steam Proton.',
-    'Укажи папку установленного Steam.': 'Choose your installed Steam folder.',
     'Введи адрес сервера.': 'Enter the server address.',
     'Выбери файл подключения от владельца сервера.': 'Choose the connection profile provided by the server owner.',
     'Подготовим свой сервер и отдельный клиент.': 'We will set up your server and a separate client.',
@@ -710,6 +709,8 @@ ENGLISH = {
     'Докачиваем классические текстуры T49 П (~4 МБ)…': 'Downloading classic T49 P textures (~4 MB)…',
     'Докачиваем текстуры T49 П — {percent:.1f}%': 'Downloading T49 P textures — {percent:.1f}%',
     'Steam не завершил загрузку. Проверь соединение и повтори попытку. Подробности доступны в логе ниже.': 'Steam did not finish the download. Check your connection and try again. Details are available in the log below.',
+    'Steam не завершил загрузку: {detail}': 'Steam did not finish the download: {detail}',
+    'Steam не завершил загрузку (код выхода {code}). Проверь соединение и повтори попытку.': 'Steam did not finish the download (exit code {code}). Check your connection and try again.',
     'Выбрать папку со скачанной сборкой': 'Choose downloaded build folder',
     'Выбери папку и нажми «Скачать автоматически (Steam QR)» или «Проверить файлы».': 'Choose a folder and click “Download automatically (Steam QR)” or “Verify files”.',
     'Сначала скачай сборку или укажи папку со скачанными файлами в блоке ниже.': 'Download the build first or choose the folder with downloaded files below.',

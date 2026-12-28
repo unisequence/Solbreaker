@@ -29,6 +29,60 @@ and are cross-compiled for `i686-pc-windows-msvc` by
 | [`sandbox_bridge.c`](../solbreaker/native/client_dll/sandbox_bridge.c) & [`sandbox_client.c`](../solbreaker/native/sandbox_client.c) | Sandbox input and missile camera, aiming circle, FOV, controls/zoom persistence, in-battle graphics settings, Sense Leakage HUD/items |
 | [`dx11_hook.c`](../solbreaker/native/client_dll/dx11_hook.c) & [`shader_pack.c`](../solbreaker/native/client_dll/shader_pack.c) | Optional DX11 post-processing shader pack (ACES, Bloom, SSAO, presets, DXBC overrides) |
 
+In standalone mode the Steam store never reports a country. For the first
+local shop sync, `core_patches.c` shortens the 11.22 client's one-time
+wait for `CountryFetched` from 30 seconds to 250 ms. It checks the timer
+instructions and delay before changing them in memory. Catalog refreshes
+still run every 120 seconds and notification checks every 60 seconds.
+The local shop also drops the transparent CDN backdrop in `Shop.yaml`
+while preserving the hangar blur and particle effects.
+
+## Shop and Storage
+
+The shop uses the local GGM service and the player's Solbreaker balance.
+No WG account link or payment details are required. Open a card, select
+the quantity and review the total before confirming.
+
+| Container | Gold per item |
+| --- | ---: |
+| Black Box I | 500 |
+| Old School | 1,000 |
+| Collect 'Em All | 1,500 |
+| Mega Container | 3,000 |
+| Snow Globe | 25,000 |
+
+Choose ×1, ×2, ×5, ×10, ×20, ×25 or ×35. The entire pack arrives unopened
+in **Storage → Other**. The server charges the total once. Insufficient
+gold cancels the whole order.
+
+Mystery I keeps its own bundles and discounts, starting at ×2 for 500 gold.
+The first Mystery I in a bundle opens immediately. The rest and all nested
+boxes stay in Storage. Charms accrue in the background.
+At 15 charms for Mystery I or 10 for II and III, the next box appears as
+a separate reward. Black Boxes III–IX share a counter and grant one charm
+each. Collecting 33 charms or opening Box X grants a Tier VIII–X vehicle
+certificate.
+
+The server saves free openings per player. Small Containers have three
+free openings per day, seven minutes apart, resetting at 00:00 UTC. Big
+and Huge Containers refresh every 60 and 156 hours respectively. The
+sandbox uses the Tier X table and grants Free XP certificates in place
+of orders and the extra garage slot. Select ⓘ to see drop rates.
+
+The optional `solbreaker-shop-storage-11.22.sbpack` contains the offline
+images for both Shop and Storage. Close the game, choose **Mods → Install
+.sbpack…**, then restart the local server and client. For a separate server,
+install the pack in the lab specified by the server's `--resource-client`.
+No Steam image cache or private `market-art.json` is required. The pack
+only supplies images. Quantity selection requires the updated Solbreaker
+server and client UI.
+
+To supply custom icons, install a client `.sbpack` with
+`Data/SolbreakerShop/<id>.webp` or `.png` files. For Black Box I the
+shop SKU `3006` takes precedence over item `10292`. The charm uses `6643`
+and the certificate uses `6644`. The server serves icons at `/market/art/`.
+Built-in artwork works without a pack or a private local cache.
+
 ## Installation and migration from 0.4.x
 
 [`client_setup.prepare`](../solbreaker/client_setup.py) copies the stock

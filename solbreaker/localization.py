@@ -47,9 +47,14 @@ LABELS={
 }
 
 
-def additional_labels(locale, server_name='Solbreaker'):
+def additional_labels(locale, server_name='Solbreaker', *, origin='', game=None):
+    from .containers import storage_labels
     language=0 if locale.split('_')[0].split('-')[0].lower()=='ru' else 1
     labels = {k:v[language] for k,v in LABELS.items()}
+    labels.update(storage_labels('en' if language else 'ru'))
+    if origin:
+        from .market import daily_card_urls
+        labels.update(daily_card_urls(origin, game))
     labels.update(login_error_labels(language))
     labels.update({'Local PoC': server_name, 'Solbreaker': server_name})
     return yaml.safe_dump(labels,allow_unicode=True).encode()

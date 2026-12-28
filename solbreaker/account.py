@@ -91,6 +91,16 @@ def account_method(method, payload):
     return variable16(59 + method, payload)
 
 
+def system_message(kind, unique_id, created, data):
+    message = dict(active=True, importance=1, type=kind, id=unique_id,
+                   created_at=int(created), data=data)
+    # Account method 37, generated ChatCommand reader at 0x16a45c0.
+    # Opcode 21 is a pushed system message; both packed strings are mandatory.
+    body = (struct.pack('<QBBddIQ',0,21,0,created,created,0,0)
+            + packed_blob(b'') + b'\0' + packed_blob(pickle_document(message)) + b'\0')
+    return account_method(37, body)
+
+
 def command_response(request_id, result, data=None, message="", *, raw=None):
     """onCmdResponse: request u16, result i16, text, optional pickled value."""
     payload = (struct.pack("<Hh", request_id, result) + packed_blob(message.encode())

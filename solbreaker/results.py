@@ -9,7 +9,7 @@ import struct
 import zlib
 
 from . import uprising
-from .account import account_method, pickle_document, variable16
+from .account import system_message, pickle_document, variable16
 from .battle import (BATTLE_CLIENT_MODES, FINISH_REASONS, pb_int, pb_blob, participant_ids,
                      tied_ffa_side, viewer_team, viewer_winner)
 from .mercury import packed_blob
@@ -181,13 +181,7 @@ def account_notification(report, created):
     short = dict(arenaUniqueID=report['unique_id'],arenaTypeID=report['arena_type'],
         serializedVehType=own['vehicle_type'],arenaCreateTime=report['created'],
         isWinner=outcome,credits=report['credits'],xp=report.get('vehicle_xp',0))
-    message = dict(active=True,importance=1,type=2,id=report['unique_id'],
-                   created_at=int(created),data=short)
-    # Account method 37, generated ChatCommand reader at 0x16a45c0.
-    # Opcode 21 is a pushed system message; both packed strings are mandatory.
-    body = (struct.pack('<QBBddIQ',0,21,0,created,created,0,0)
-            + packed_blob(b'') + b'\0' + packed_blob(pickle_document(message)) + b'\0')
-    return account_method(37,body)
+    return system_message(2, report['unique_id'], created, short)
 
 
 def avatar_resource(report):

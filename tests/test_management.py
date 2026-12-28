@@ -55,11 +55,13 @@ class ManagementTests(unittest.TestCase):
 
     def test_paths_and_shell_metacharacters_remain_single_arguments(self):
         settings = Settings(game='/tmp/owned game; echo surprise', client='/tmp/client folder',
-                            connection='/tmp/server profile.json', proton='/tmp/Proton/proton')
+                            connection='/tmp/server profile.json', proton='/tmp/Proton/proton', steam='')
         args = command('prepare-client', settings, windows=False)
         self.assertEqual(args[args.index('--game')+1], str(Path(settings.game).absolute()))
         self.assertEqual(args[args.index('--connection')+1], str(Path(settings.connection).absolute()))
         self.assertNotIn('sh', args)
+        self.assertNotIn('--steam', args)
+        self.assertEqual(args[args.index('--proton')+1], str(Path(settings.proton).absolute()))
 
     def test_replay_file_is_forwarded_after_the_local_server_starts(self):
         with TemporaryDirectory() as temporary:

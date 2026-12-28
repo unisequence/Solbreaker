@@ -14,7 +14,7 @@ A matching receipt and installed versions make subsequent starts local checks. W
 
 ## Profiles and platforms
 
-- `server` installs the runtime and physics dependencies.
+- `server` installs the runtime and physics dependencies. The base runtime includes Pillow for PNG validation and WebP shop icons supplied by `.sbpack` files.
 - `gui` adds PySide6 Essentials and Shiboken6. On Windows, a present native wheel selects the native server dependencies too. A source-only remote-client GUI does not require PyBullet on Windows.
 - `tui` adds Textual and its formatting dependencies.
 - `support` adds the optional Cython build tool.

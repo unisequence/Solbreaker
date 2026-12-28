@@ -10,7 +10,7 @@
   the Windows `d3d11.dll` proxy also requires `clang` and `lld`.
 - Your own compatible WoT Blitz build `11.22.0.1379_7407169` (verified by
   SHA-256).
-- Linux game client requires Steam and Proton.
+- Linux game client requires Proton and the pinned game files.
 
 ## Upgrading from Blitz 11.21
 
@@ -86,13 +86,13 @@ terminal:
 ```sh
 ./setup.sh --game /path/to/owned/game \
   --client ./lab-client \
-  --proton /path/to/proton/proton \
-  --steam "$HOME/.local/share/Steam"
+  --proton /path/to/proton/proton
 ./start-server.sh --state data --log-file data/server.log
 ```
 
-On Linux, large game assets are symlinked — keep the original 11.22 folder in
-place.
+Solbreaker creates a separate Proton prefix in `lab-client/runtime/proton/pfx`.
+It does not use Steam's `compatdata/444200`. Keep the original 11.22 folder
+in place because the Linux client links to its large game assets.
 
 ## Hangars
 

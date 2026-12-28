@@ -223,7 +223,7 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             configure_automatic_login(manifest['documents'], auto_login)
         from .client_tls import configure_environment
         from .client_dll import configure_wine_environment
-        environment = dict(os.environ, SteamAppId='444200', SteamGameId='444200')
+        environment = dict(os.environ)
         if dx11_shaders:
             environment['SOLBREAKER_DX11_SHADERS'] = '1'
         if key_preset == 'laptop':
@@ -231,11 +231,14 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
         configure_environment(environment, lab, manifest)
         configure_wine_environment(environment, lab)
         if sys.platform == 'win32':
+            environment.update(SteamAppId='444200', SteamGameId='444200')
             args = [str(executable)]
             if replay is not None:
                 args.append(str(replay))
             return subprocess.call(args, cwd=executable.parent, env=environment)
+        from .client_setup import upgrade_proton_script
         script = lab/'start-client.sh'
+        upgrade_proton_script(script, manifest.get('proton'))
         args = ['bash', str(script)]
         if replay is not None:
             _forward_replay_arguments(script)

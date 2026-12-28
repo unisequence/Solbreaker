@@ -115,17 +115,23 @@ class ClientDllTests(TestCase):
                     client_dll.build_dll()
 
     def test_fps_unlock_i386_install_rollback_and_pacing(self):
+        self._run_i386_harness('fps_unlock')
+
+    def test_market_startup_wait_checks_context_and_delay(self):
+        self._run_i386_harness('market_startup')
+
+    def _run_i386_harness(self, name):
         if sys.platform != 'linux' or platform.machine() not in ('x86_64', 'i386', 'i686'):
             self.skipTest('The freestanding i386 runner requires Linux x86')
         clang = shutil.which('clang') or shutil.which('clang-19')
         if not clang:
-            self.skipTest('Clang is required for the native FPS test')
+            self.skipTest('Clang is required for the native i386 tests')
         with tempfile.TemporaryDirectory() as tmp:
-            runner = Path(tmp) / 'fps-test'
+            runner = Path(tmp) / name
             subprocess.run([clang, '-m32', '-O2', '-ffreestanding', '-fno-stack-protector',
                             '-fno-pie', '-nostdlib', '-static', '-fdeclspec', '-Wno-ignored-attributes',
                             '-ffunction-sections', '-Wl,--gc-sections',
-                            '-I', str(client_dll.NATIVE_DIR), str(Path(__file__).with_name('fps_unlock_harness.c')),
+                            '-I', str(client_dll.NATIVE_DIR), str(Path(__file__).with_name(f'{name}_harness.c')),
                             '-o', str(runner)], check=True)
             try:
                 result = subprocess.run([str(runner)], timeout=5)
@@ -133,7 +139,7 @@ class ClientDllTests(TestCase):
                 if exc.errno == errno.ENOEXEC:
                     self.skipTest('The kernel does not execute i386 binaries')
                 raise
-            self.assertEqual(result.returncode, 0, f'FPS check failed at C line {result.returncode}')
+            self.assertEqual(result.returncode, 0, f'{name} check failed at C line {result.returncode}')
 
     def test_build_is_reproducible_pe32_with_exact_d3d11_exports(self):
         raw1, sha1 = client_dll.build_dll()

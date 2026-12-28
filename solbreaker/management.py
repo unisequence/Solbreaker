@@ -49,8 +49,8 @@ DIAGNOSTIC_MESSAGES = (
     (('temporary failure in name resolution', 'getaddrinfo failed', 'network is unreachable',
       'connection timed out', 'connection reset by peer', 'connection refused', 'the read operation timed out'),
      'Не удалось подключиться по сети. Проверь подключение и адрес сервера, затем повтори попытку.'),
-    (('requires --proton and --steam', 'provide an installed proton executable and steam directory'),
-     'Не найдены Steam или Proton. Проверь пути к Steam и Proton в параметрах.'),
+    (('requires --proton', 'provide an installed proton executable'),
+     'Не найден Proton. Проверь путь к нему в параметрах.'),
     (('expected a separate prepared lab client directory', 'клиент отличается от подготовленной копии'),
      'Подготовленный клиент отсутствует или был изменён. Проверь путь к клиенту или подготовь новую копию через лаунчер.'),
     (('no subscription', 'does not own app', 'missing license', 'accessdenied'),
@@ -370,8 +370,7 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         if windows:
             args.append('--windows')
         else:
-            args += ['--proton', required(settings.proton, 'исполняемый файл Proton'),
-                     '--steam', required(settings.steam, 'папку Steam')]
+            args += ['--proton', required(settings.proton, 'исполняемый файл Proton')]
         return args
     if action == 'server':
         if windows:

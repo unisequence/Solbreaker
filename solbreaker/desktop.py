@@ -522,7 +522,7 @@ class SetupWizard(QDialog):
             first.addWidget(label(tr('Proton запускает Windows-клиент в Linux. Он устанавливается вместе со Steam.'), 'muted'))
             linux = QFormLayout()
             self.path_field(linux, 'proton', tr('Файл Proton'), settings.proton, 'file')
-            self.path_field(linux, 'steam', tr('Папка Steam'), settings.steam)
+            self.path_field(linux, 'steam', tr('Папка Steam (необязательно)'), settings.steam)
             first.addLayout(linux)
         first.addStretch()
         second = self.add_page()
@@ -764,8 +764,6 @@ class SetupWizard(QDialog):
                 if 'proton' in self.fields and not prepared_client(self.settings()):
                     if not Path(self.fields['proton'].text()).expanduser().is_file():
                         raise ValueError(tr('Выбери файл proton из установленного Steam Proton.'))
-                    if not Path(self.fields['steam'].text()).expanduser().is_dir():
-                        raise ValueError(tr('Укажи папку установленного Steam.'))
             elif index == 1 and not self.local:
                 if self.by_url.isChecked() and not self.url.text().strip():
                     raise ValueError(tr('Введи адрес сервера.'))
@@ -2269,7 +2267,7 @@ class Window(QMainWindow):
         self.hangar_picker.bind(self.fields['client'])
         if sys.platform != 'win32':
             self.path_field(form, 'proton', tr('Файл Proton'), 'file')
-            self.path_field(form, 'steam', tr('Папка Steam'))
+            self.path_field(form, 'steam', tr('Папка Steam (необязательно)'))
         self.path_field(form, 'backups', tr('Резервные копии'))
         paths_layout.addLayout(form)
 

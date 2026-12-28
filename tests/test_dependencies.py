@@ -21,6 +21,17 @@ class DependencyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dependencies.selected_groups('gui', 'linux', (3, 13), True)
 
+    def test_shop_icon_decoder_is_in_server_and_desktop_profiles(self):
+        import tomllib
+        from tools.windows_bundle import records
+        lock = json.loads((dependencies.ROOT/'requirements/lock.json').read_text(encoding='utf-8'))
+        groups = dependencies.selected_groups('server', 'linux', (3, 13), False)
+        server = [r for key in groups for r in lock['groups'][key]]
+        for packages in (server, records(lock, server_only=True), records(lock)):
+            self.assertEqual([r['name'].lower() for r in packages].count('pillow'), 1)
+        project = tomllib.loads((dependencies.ROOT/'pyproject.toml').read_text(encoding='utf-8'))['project']
+        self.assertTrue(any(dep.lower().startswith('pillow') for dep in project['dependencies']))
+
     def test_pip_uses_hashes_and_wheels_with_no_implicit_build_dependencies(self):
         record = dict(name='example', version='1.2.3', files=[dict(sha256='a'*64)])
         calls = []

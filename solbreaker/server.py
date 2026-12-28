@@ -27,6 +27,7 @@ from .cipher import crypt
 from .base import BaseEndpoint
 from .localization import additional_labels
 from .market import market_response
+from .news import NewsFeed
 from .network import load_network
 from .connection import regions_config, connection_profile, CONNECTION_PROFILE_MAX_BYTES
 from .datagram import open_datagram
@@ -98,6 +99,7 @@ class LocalServer:
         self.regions = yaml.safe_dump(regions, sort_keys=False, allow_unicode=True).encode()
         self.key = serialization.load_pem_private_key((lab / "private/login.pem").read_bytes(), None)
         self.counters = Counter()
+        self.news = NewsFeed(lab / 'private/news-cache.json')
         self.base = None
         self.logins = {}
         self.base_port = self.network.listen_base.port
@@ -174,7 +176,9 @@ class LocalServer:
             if len(header) > 16384:
                 raise ValueError("Header too large")
             method, target, _ = header.split(b"\r\n", 1)[0].decode("ascii").split(" ", 2)
-            path = urlsplit(target).path
+            parsed_target = urlsplit(target)
+            path = parsed_target.path
+            query = parse_qs(parsed_target.query)
             headers = {}
             for line in header.split(b"\r\n")[1:]:
                 if b":" in line:
@@ -196,7 +200,8 @@ class LocalServer:
                 fixtures_file = self.lab / "http-fixtures.json"
                 fixtures = json.loads(fixtures_file.read_text(encoding='utf-8')) if fixtures_file.exists() else {}
                 auth_response = await self.accounts.handle_async(method, path, fields, headers)
-                market = market_response(self.accounts, method, path, body, headers)
+                market = market_response(self.accounts, method, path, body, headers,
+                                         query=query, base=self.base)
             if connection_path:
                 if method in ('GET', 'HEAD') and path == '/tfs/connection/v1':
                     status, payload = 200, self.connection_profile_json
@@ -249,16 +254,36 @@ class LocalServer:
                 status,document = self.base.rooms.http(method,path,headers,body) if self.base else (
                     503,{'error':'Game endpoint is not ready'})
                 payload = json.dumps(document).encode()
+            elif method in ("GET", "HEAD") and path.startswith("/portal/"):
+                target_url = await asyncio.to_thread(self.news.resolve_portal_redirect, method, path)
+                if target_url is not None:
+                    status, payload, mime = 302, b"", "text/plain; charset=utf-8"
+                    extra_headers = f"Location: {target_url}\r\n"
+                else:
+                    status, payload = 404, b'{"error":"Not found"}'
+            elif method in ("GET", "HEAD") and (
+                path == "/api/news" or path.startswith("/news/") or path.startswith("/popup-news/")
+            ):
+                news_resp = await asyncio.to_thread(self.news.handle_http, method, path)
+                if news_resp is not None:
+                    status, payload, mime = news_resp
+                else:
+                    status, payload = 404, b'{"error":"Not found"}'
             elif method in ("GET", "HEAD") and re.fullmatch(r"/localizations/[A-Za-z_-]+\.yaml", path):
                 locale = path.rsplit('/',1)[1][:-5]
-                status, payload, mime = 200, additional_labels(locale, self.server_name), "application/yaml"
+                status, mime = 200, "application/yaml"
+                payload = additional_labels(locale, self.server_name, origin=self.accounts.origin,
+                                            game=self.manifest.get('game'))
             elif auth_response is not None:
                 status, document, response_headers = auth_response
                 payload = json.dumps(document).encode()
                 extra_headers = "".join(f"{key}: {value}\r\n" for key, value in response_headers.items())
             elif market is not None:
                 status, document = market
-                payload = json.dumps(document).encode()
+                if isinstance(document, bytes):
+                    payload, mime = document, "image/png"
+                else:
+                    payload = json.dumps(document).encode()
                 self.event("market_response", method=method, path=path, status=status)
             elif path in fixtures:
                 fixture = fixtures[path]
@@ -271,7 +296,7 @@ class LocalServer:
             else:
                 status = 501
                 payload = b'{"error":"This client endpoint is not implemented"}'
-            reason = {200: "OK", 404: "Not Found", 202: "Accepted", 401: "Unauthorized", 429: "Too Many Requests",
+            reason = {200: "OK", 302: "Found", 404: "Not Found", 202: "Accepted", 401: "Unauthorized", 429: "Too Many Requests",
                       501: "Not Implemented", 503: "Service Unavailable"}.get(status, "Response")
             response = f"HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {len(payload)}\r\nConnection: close\r\nCache-Control: no-store\r\n{extra_headers}\r\n".encode()
             writer.write(response + (b"" if method == "HEAD" else payload))

@@ -63,6 +63,52 @@ class PackTests(unittest.TestCase):
             self.assertFalse((lab / 'client/Data/3d/Tanks/USA/images_pbr/extra.dds.dvpl').exists())
             self.assertEqual(list_packs(lab), [])
 
+    def test_shop_image_edits_preserve_live_strings_and_overlapping_packs(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp:
+            lab = _make_fake_lab(Path(tmp)/'lab')
+            (lab/'documents').mkdir()
+            (lab/'manifest.json').write_text('{}')
+            client = lab/'client'
+            locale = 'Data/Strings/ru.yaml.dvpl'
+            old = client/locale
+            icon = 'Data/SolbreakerShop/3006.webp'
+            extra = 'Data/SolbreakerShop/6644.png'
+            (client/icon).parent.mkdir()
+            (client/icon).write_bytes(b'original')
+            mixed = build_pack(Path(tmp)/'mixed.sbpack', pack_id='mixed', name='Mixed',
+                               files={icon: b'first'}, strings={locale: {'local': 'first'}})
+            first = install_pack(lab, mixed)
+            # Later UI updates are absent from the older shared pack's backup.
+            current = dvpl.encode(b'local: first\nrecent: true\n')
+            old.write_bytes(current)
+            art = build_pack(Path(tmp)/'art.sbpack', pack_id='art', name='Art',
+                             files={icon: b'second', extra: b'certificate'})
+            update = build_pack(Path(tmp)/'update.sbpack', pack_id='art', name='Update',
+                                files={icon: b'new'})
+            top = build_pack(Path(tmp)/'top.sbpack', pack_id='top', name='Top', files={icon: b'last'})
+            with patch('solbreaker.client_practice_picker.install') as picker:
+                install_pack(lab, art)
+                install_pack(lab, top)
+                install_pack(lab, update)
+                self.assertEqual(old.read_bytes(), current)
+                self.assertFalse((client/extra).exists())
+                self.assertEqual((client/icon).read_bytes(), b'last')
+                uninstall_pack(lab, 'top')
+                self.assertEqual((client/icon).read_bytes(), b'new')
+                empty = build_pack(Path(tmp)/'empty.sbpack', pack_id='art', name='Empty')
+                install_pack(lab, empty)
+                self.assertEqual((client/icon).read_bytes(), b'first')
+                self.assertEqual(list_packs(lab)[1]['created_files'], [])
+                install_pack(lab, art)
+                uninstall_pack(lab, 'art')
+                self.assertEqual((client/icon).read_bytes(), b'first')
+                self.assertEqual(old.read_bytes(), current)
+                self.assertEqual(list_packs(lab), [first])
+                picker.assert_not_called()
+            uninstall_pack(lab, 'mixed')
+            self.assertEqual((client/icon).read_bytes(), b'original')
+
     def test_failed_install_keeps_shared_backup_and_releases_new_backups_after_restore(self):
         with TemporaryDirectory() as tmp:
             lab = _make_fake_lab(Path(tmp)/'lab')

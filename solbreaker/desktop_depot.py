@@ -443,7 +443,8 @@ class DepotDialog(QDialog):
         self.progress.show()
         self.status.setText(tr('Подключаемся к Steam…'))
         arguments = ['-app', str(STEAM_APP), '-depot', str(STEAM_DEPOT),
-                     '-manifest', str(STEAM_MANIFEST), '-qr', '-remember-password', '-dir', str(target)]
+                     '-manifest', str(STEAM_MANIFEST), '-qr', '-remember-password',
+                     '-max-downloads', '4', '-dir', str(target)]
         if resuming:
             arguments.append('-validate')
         self._start_downloader(arguments)
@@ -626,8 +627,15 @@ class DepotDialog(QDialog):
         elif stage == 'blitz' and failed:
             self.progress.hide()
             detail = self.download_error
+            if not detail and self.log_panel._lines:
+                detail = self.log_panel._lines[-1][:260]
             hint = friendly_depot_error(detail) or friendly_error(detail)
-            message = tr(hint or 'Steam не завершил загрузку. Проверь соединение и повтори попытку. Подробности доступны в логе ниже.')
+            if hint:
+                message = tr(hint)
+            elif detail:
+                message = tr('Steam не завершил загрузку: {detail}').format(detail=detail)
+            else:
+                message = tr('Steam не завершил загрузку (код выхода {code}). Проверь соединение и повтори попытку.').format(code=code)
             self.status.setText(message)
             self.status.setToolTip(detail)
             self.log_panel.expand()

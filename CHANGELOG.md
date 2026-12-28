@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0
+
+Final major release for classic WoT Blitz **11.22.0.1379_7407169**:
+
+- Added the local native 11.22 **In-Game Shop & Storage** backend (`solbreaker/market.py`, `solbreaker/containers.py`, `solbreaker/black_boxes.py`, `solbreaker/daily_chests.py`, `solbreaker/mystery.py`, `solbreaker/market_art.py`, `solbreaker/native/client_dll/core_patches.c`): full storefront sections, native 3D container opening animations in Storage, charms, official drop tables, local SQLite reward persistence, and procedurally rendered clean fallback icons (optional `.sbpack` icon overrides remain separate).
+- Added **Zero-Start** progression mode (`solbreaker/profile.py`, `solbreaker/progression.py`, `solbreaker/garage.py`, `solbreaker/desktop.py`): start a fresh profile with only the MS-1 in the garage and unlock vehicles, modules, and resources through battles and containers.
+- Added native in-game **Welcome Popups & News Feed** (`solbreaker/news.py`, `solbreaker/connection.py`, `solbreaker/server.py`, `solbreaker/native/client_dll/core_patches.c`): serves `/news/<locale>/`, `/popup-news/<locale>/`, `/portal/<locale>/<id>` 302 redirects for external links, and `/api/news` backed by `https://solbreaker.dev/feed/news.json` with a 15-minute TTL, local disk cache (`private/news-cache.json`), and `SOLBREAKER_NEWS_URL=off` opt-out.
+- Improved Steam depot downloads (`solbreaker/desktop_depot.py`, `solbreaker/desktop_i18n.py`): capped `DepotDownloader` concurrency with `-max-downloads 4` and surfaced raw error details directly in the download status label.
+
+### Русский
+
+Финальный крупный релиз для классического WoT Blitz **11.22.0.1379_7407169**:
+
+- Добавили локальный нативный **Магазин 11.22 и Хранилище** (`solbreaker/market.py`, `solbreaker/containers.py`, `solbreaker/black_boxes.py`, `solbreaker/daily_chests.py`, `solbreaker/mystery.py`, `solbreaker/market_art.py`, `solbreaker/native/client_dll/core_patches.c`): витрина с разделами, нативная 3D-анимация открытия контейнеров в Хранилище, талисманы, официальные таблицы дропа, сохранение наград в локальный SQLite и чистые процедурные иконки-заглушки (опциональные `.sbpack` иконки подключаются отдельно).
+- Добавили режим **«Нулёвка»** (`solbreaker/profile.py`, `solbreaker/progression.py`, `solbreaker/garage.py`, `solbreaker/desktop.py`): старт с нуля с одним МС-1 в ангаре и постепенной прокачкой техники, модулей и ресурсов в боях и из контейнеров.
+- Добавили нативные **баннеры при входе и вкладку «Новости → Лента»** (`solbreaker/news.py`, `solbreaker/connection.py`, `solbreaker/server.py`, `solbreaker/native/client_dll/core_patches.c`): эндпоинты `/news/<locale>/`, `/popup-news/<locale>/`, `/portal/<locale>/<id>` (редирект внешних ссылок в браузер) и `/api/news` с подтягиванием ленты с `https://solbreaker.dev/feed/news.json`, кэшем на диске (`private/news-cache.json`) и рубильником `SOLBREAKER_NEWS_URL=off`.
+- Улучшили загрузчик Steam-депо (`solbreaker/desktop_depot.py`, `solbreaker/desktop_i18n.py`): ограничили `DepotDownloader` до 4 потоков (`-max-downloads 4`) и вывели реальный текст ошибки прямо в строку статуса.
+
 ## 0.8.0
 
 Stable release for WoT Blitz **11.22.0.1379_7407169** (includes all `0.8.0-alpha.1` through `0.8.0-beta.2` work: 11.22 port, Gravitizing, classic 7.8 maps, Hangar switcher, Voidbreaker, fixed-wing jets, Unicum Bot AI, autonomous aircraft bots, TR bot picker overhaul, FPS unlock and `.sbpack` ID collision checks), plus the following fixes and tools:

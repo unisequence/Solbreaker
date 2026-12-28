@@ -332,6 +332,26 @@ solbreaker/assets/icon-source.json
 solbreaker/assets/launcher-cover-source.json
 solbreaker/assets/launcher-cover.png
 solbreaker/assets/launcher-hero.png
+solbreaker/assets/market-3001.png
+solbreaker/assets/market-3002.png
+solbreaker/assets/market-3003.png
+solbreaker/assets/market-3004.png
+solbreaker/assets/market-3005.png
+solbreaker/assets/market-3006.png
+solbreaker/assets/market-3007.png
+solbreaker/assets/market-3008.png
+solbreaker/assets/market-6663.png
+solbreaker/assets/market-6664.png
+solbreaker/assets/market-6665.png
+solbreaker/assets/market-6666.png
+solbreaker/assets/market-6667.png
+solbreaker/assets/market-6668.png
+solbreaker/assets/market-6669.png
+solbreaker/assets/market-6670.png
+solbreaker/assets/market-10403.png
+solbreaker/assets/market-80.png
+solbreaker/assets/market-81.png
+solbreaker/assets/market-82.png
 solbreaker/assets/megaphone-icon.packed.webp
 solbreaker/assets/plunger-icon.packed.webp
 solbreaker/assets/proving-ground-structures.webp
@@ -372,6 +392,7 @@ solbreaker/battle_setup.py
 solbreaker/benchmark_report.py
 solbreaker/benchmark_submission.py
 solbreaker/big_boss.py
+solbreaker/black_boxes.py
 solbreaker/bootstrap.py
 solbreaker/bot_ai.py
 solbreaker/bot_heatmap.py
@@ -420,9 +441,11 @@ solbreaker/collision_dynamics.py
 solbreaker/collision_scene.py
 solbreaker/connection.py
 solbreaker/consumables.py
+solbreaker/containers.py
 solbreaker/control_preferences.py
 solbreaker/crew.py
 solbreaker/datagram.py
+solbreaker/daily_chests.py
 solbreaker/dava_classic_scene.py
 solbreaker/dava_hangar.py
 solbreaker/dava_proving_scene.py
@@ -473,6 +496,7 @@ solbreaker/map_catalog.py
 solbreaker/map_materials.py
 solbreaker/map_prewarm.py
 solbreaker/market.py
+solbreaker/market_art.py
 solbreaker/mass_properties.py
 solbreaker/mercury.py
 solbreaker/mesh_files.py
@@ -481,6 +505,7 @@ solbreaker/mode_rules.py
 solbreaker/module_data.py
 solbreaker/modules.py
 solbreaker/motion.py
+solbreaker/mystery.py
 solbreaker/native/armor_query/Cargo.lock
 solbreaker/native/armor_query/Cargo.toml
 solbreaker/native/armor_query/src/lib.rs
@@ -558,6 +583,7 @@ solbreaker/native_physics.py
 solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
 solbreaker/network.py
+solbreaker/news.py
 solbreaker/orientation.py
 solbreaker/owner_async.py
 solbreaker/owner_channel.py
@@ -682,6 +708,7 @@ start-server.ps1
 start-server.sh
 tests/__init__.py
 tests/fps_unlock_harness.c
+tests/market_startup_harness.c
 tests/test_a10.py
 tests/test_account_sync.py
 tests/test_autocannon.py
@@ -725,6 +752,7 @@ tests/test_login_preferences.py
 tests/test_mad_games.py
 tests/test_management.py
 tests/test_map_cache.py
+tests/test_market.py
 tests/test_missiles.py
 tests/test_module_delta.py
 tests/test_motion_fanout.py
@@ -732,6 +760,7 @@ tests/test_native_build.py
 tests/test_native_physics.py
 tests/test_native_windows.py
 tests/test_navigation_cache.py
+tests/test_news.py
 tests/test_observer.py
 tests/test_owner_input_batch.py
 tests/test_pack_safety.py
@@ -801,6 +830,7 @@ tools/launch_gui.pyw
 tools/package_source.py
 tools/physics_feel_bench.py
 tools/refresh_wsl_network.py
+tools/render_market_icons.py
 tools/render_proving_ground.py
 tools/server_depot.py
 tools/setup.py

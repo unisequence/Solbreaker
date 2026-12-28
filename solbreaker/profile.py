@@ -85,6 +85,9 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
             "garageTutorial": {"tutorialsCompleted": (1 << 63) - 1, "lastStep": 0, "completeStatus": 1},
             "inventory": {1: {"serialized": {1: bytes.fromhex(inventory['descriptor']) if inventory else vehicle_descriptor(game)},
                                "shells": {1: inventory['shells'] if inventory else stock_ammo(Path(game))}}}}
+    if 'premium_expiry' in progress:
+        # 11.22 reads this absolute timestamp from account, not stats.
+        snapshot['account'] = {'premiumExpiryTime': progress['premium_expiry']}
     if previous_revision is None:
         # Native AccountData treats the presence of an integer prevRev as a
         # delta, even at revision zero. Full initialization restores selection.
@@ -123,12 +126,20 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         loadouts, slots = native_inventory(game, vehicles)
         snapshot['inventory'][1].update(loadouts)
         snapshot['stats']['optDeviceSlots'] = slots
+        if any(key in garage for key in ('containers', 'container_charms', 'xp_certificates', 'mystery_items')):
+            from .daily_chests import daily_state
+            snapshot['dailyBonus'] = daily_state(progress)
+            from .containers import JOURNAL_POINTS, quantities
+            snapshot[('taskJournalData', '_r')] = {
+                'currencies': {period: item.name for period, item in JOURNAL_POINTS.items()}}
+            if stuff := quantities(garage, delta=previous_revision is not None):
+                snapshot['inventory'][14] = stuff
     return snapshot
 
 
 def account_vehicle_delta(previous_revision, game, progress, garage, *,
                           vehicle_ids=(), removed=(), removed_types=(),
-                          include_unlocks=False, inventory=True):
+                          include_unlocks=False, inventory=True, include_storage=False):
     """Build a minimal AccountData delta for one or a few mutated hangar vehicles.
 
     Avoids re-serializing and re-sending 500+ garage vehicles on every camo,
@@ -145,6 +156,13 @@ def account_vehicle_delta(previous_revision, game, progress, garage, *,
         stats['unlocks'] = list(garage['researched'])
         stats['vehTypeXP'] = {v['type_cd']: v['xp'] for v in garage.get('type_xp', vehicles)}
     update = {'prevRev': previous_revision, 'rev': progress['revision'], 'stats': stats}
+    if include_storage:
+        if 'premium_expiry' in progress:
+            update['account'] = {'premiumExpiryTime': progress['premium_expiry']}
+        from .daily_chests import daily_state
+        update['dailyBonus'] = daily_state(progress)
+        from .containers import quantities
+        update['inventory'] = {14: quantities(garage, delta=True)}
     if not inventory:
         return update
 
@@ -182,9 +200,13 @@ def account_vehicle_delta(previous_revision, game, progress, garage, *,
     if removed_types:
         opt_slots = stats.setdefault('optDeviceSlots', {})
         for type_cd in removed_types:
-            opt_slots[type_cd] = None
+            # StatsData in 11.22 iterates each row map, even for sold tanks.
+            # Only the inventory maps accept None as a deletion marker.
+            opt_slots.setdefault(type_cd, {})
+            if include_unlocks:
+                stats['vehTypeXP'].setdefault(type_cd, 0)
     if inv1:
-        update['inventory'] = {1: inv1}
+        update.setdefault('inventory', {})[1] = inv1
     return update
 
 

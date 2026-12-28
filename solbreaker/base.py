@@ -24,6 +24,9 @@ from .account import account_update, account_sync_response
 from .mercury import packed_blob, read_blob
 from .profile import account_snapshot, account_vehicle_delta, game_mode_descriptions
 from .catalog import synchronized_catalog, maps_configuration
+from .daily_chests import DAILY_CHESTS, DAILY_IDS
+from .containers import (STORAGE_CHESTS, XP_CERTIFICATES, opening_details, opening_reward,
+                         storage_catalog, storage_commands)
 from .camouflage import ALL_MAPS_SLOT, ATTACHMENT_SLOT, battle_paint, compatible_paints
 from .garage import CAMOUFLAGE_SLOTS
 from .battle_chat import ACTION_KIND, MARKER_KIND, BattleChat, channels as battle_chat_channels
@@ -89,6 +92,7 @@ class ClientSession:
     account_revision: int | None = None
     account_sync_task: asyncio.Task | None = None
     account_sync_requests: dict[int, int] = field(default_factory=dict)
+    chest_receipts: dict[int, tuple[bytes, bytes]] = field(default_factory=dict)
     report_scan_at: float = 0.
     report_ack: dict[int,tuple[int,...]] = field(default_factory=dict)
     smoothed_rtt: float | None = None
@@ -445,7 +449,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 Path(server.manifest['game']), self.definition,
                 grant_all=server.manifest.get('grant_all_vehicles', True))
             from .catalog import research_prices
-            self.progression_catalog = research_prices(Path(server.manifest['game']))
+            self.progression_catalog = research_prices(game)
+            # Replace the three inert non-progression slots, never register
+            # two descriptions for the same daily chest.
+            self.progression_catalog['stuffDiff'] = storage_catalog(
+                server.accounts.origin, game, self.progression._catalog_with_meta())
         for row in server.accounts.store.db.execute('SELECT inventory FROM accounts'):
             inventory = json.loads(row[0])
             if self.progression is None and inventory and (inventory['descriptor'] != self.definition.descriptor.hex()
@@ -2121,8 +2129,54 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         settings = store.training_config(account_id, fallback) if store is not None else fallback
         return getattr(settings, 'battle_mode', None)
 
+    def push_market_update(self, account_id, *, full=True, removed=(), removed_types=(),
+                           order_id, reward):
+        """Push inventory deltas now, then confirm the shipment after the HTTP reply."""
+        if self.progression is None:
+            return
+        for addr, client in list(self.clients.items()):
+            if (client.account_id != account_id or client.phase != 'account'
+                    or client.account_revision is None):
+                continue
+            try:
+                state = self.progression.prepare(account_id)
+                encoded = self.progression_update(
+                    client, inventory=full, removed=removed, removed_types=removed_types,
+                    vehicle_ids=(state['selected_id'],) if removed else None,
+                    include_unlocks=bool(removed), state=state, include_storage=bool(removed or reward.get('stuff')),
+                )
+                self.send(addr, client, b'\x13' + encoded)
+                progress = self.server.accounts.get(account_id).progress
+                self.server.event('market_push', account_id=account_id, order_id=order_id,
+                                  vehicles=len(state['vehicles']), free_xp=state['free_xp'],
+                                  gold=progress.get('gold', 0), credits=progress['credits'],
+                                  revision=client.account_revision, removed=len(removed))
+                # The order still needs an acknowledgement if the player
+                # already owns every tank and no new vehicles were added.
+                asyncio.get_running_loop().call_later(
+                    0.6, self._market_shipment, addr, client, account_id, order_id, reward)
+            except Exception as exc:
+                self.server.event('market_sync_failed', account_id=account_id, reason=str(exc))
+
+    def _market_shipment(self, addr, client, account_id, order_id, reward):
+        if (self.clients.get(addr) is not client or client.account_id != account_id
+                or client.phase != 'account'):
+            return
+        from .account import system_message
+        # Native inventory receipts are type 8. The nested order ID identifies
+        # the WebMarket purchase, while the top-level ID identifies the message.
+        # A bulk unlock can grant hundreds of tanks. Blitz creates one
+        # popup per entry and the inbox does not clip the resulting row.
+        vehicles = reward.get('vehicles', {})
+        if len(vehicles) > 6:
+            featured = next(iter(vehicles))
+            reward = dict(reward, vehicles={featured: vehicles[featured]})
+        data = dict(assetType=4, data=dict(mgg_order_id=order_id, is_gift=False, **reward))
+        self.send(addr, client, b'\x13' + system_message(8, order_id, time.time(), data))
+        self.server.event('market_notification', account_id=account_id, order_id=order_id)
+
     def progression_update(self, client, *, inventory=True, removed=(), removed_types=(),
-                           vehicle_ids=None, include_unlocks=False, state=None):
+                           vehicle_ids=None, include_unlocks=False, state=None, include_storage=False):
         if state is None:
             state = self.progression.prepare(client.account_id)
         progress = self.server.accounts.get(client.account_id).progress
@@ -2132,7 +2186,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 client.account_revision, self.server.manifest['game'], progress, state,
                 vehicle_ids=() if vehicle_ids is None else vehicle_ids,
                 removed=removed, removed_types=removed_types,
-                include_unlocks=include_unlocks, inventory=inventory)
+                include_unlocks=include_unlocks, inventory=inventory, include_storage=include_storage)
             encoded = account_update(update)
             client.account_revision = progress['revision']
             return encoded
@@ -2145,19 +2199,86 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                   vehicle_locks=locks,
                                   cleared_vehicle_locks=(client.vehicle_locks-locks
                                                          if client.account_revision is not None else ()))
-        if client.account_revision is not None:
-            for inventory_id in removed:
-                for key in ('serialized','shells','eqs','prov','settings','shellsLayout','camos'):
-                    update['inventory'][1][key][inventory_id] = None
-            for type_cd in removed_types:
-                update['stats']['optDeviceSlots'][type_cd] = None
-        if not inventory and client.account_revision is not None:
-            update = {key:update[key] for key in ('prevRev','rev','stats')}
-        else:
-            client.vehicle_locks = locks
+        client.vehicle_locks = locks
         encoded = account_update(update)
         client.account_revision = progress['revision']
         return encoded
+
+    _storage_commands = storage_commands()
+
+    def open_container(self, client, kind, body, request_id):
+        """Native storage (126) and immediate daily chest claims (134)."""
+        try:
+            if (client.phase != 'account' or not client.account_created or client.arena_id
+                    or client.account_revision is None):
+                raise ValueError('Wait for your hangar before using storage')
+            if kind == 140 and len(body) == 20 and body[:4] == struct.pack('<HH', request_id, 134):
+                flag, ident = struct.unpack_from('<qq', body, 4)
+                if flag not in (0, 1) or ident not in DAILY_IDS:
+                    raise ValueError('Invalid daily chest request')
+                action, key = 'daily', DAILY_IDS[ident]
+                free = bool(flag)
+            elif (kind == 149 and body[:4] == struct.pack('<HH', request_id, 126)
+                  and bytes(body[4:]) in self._storage_commands):
+                action, key = self._storage_commands[bytes(body[4:])]
+            else:
+                raise ValueError('Unsupported storage request')
+            args = bytes(body[2:])  # include the command in the replay key
+            # Request IDs are scoped to this Account connection. Replaying a
+            # receipt must not replay the inventory delta or roll again.
+            previous = client.chest_receipts.get(request_id)
+            if previous is not None:
+                if previous[0] != args:
+                    raise ValueError('Reused storage request ID')
+                return previous[1]
+            if action in ('open', 'daily'):
+                if action == 'daily':
+                    drop = self.progression.open_daily(client.account_id, key, free=free)
+                else:
+                    drop = self.progression.roll_container(client.account_id, key)
+                state = dict(drop['snapshot'], opening=opening_details(drop))
+                reward = opening_reward(drop)
+                granted = set(drop['vehicle_cds'])
+                ids = tuple(v['id'] for v in state['vehicles'] if v['type_cd'] in granted)
+            else:
+                certificate = XP_CERTIFICATES[key]
+                state, quantity = self.progression.garage.use_certificate(
+                    client.account_id, key, combine=action == 'combine')
+                ids = ()
+                reward = ({'stuff': {XP_CERTIFICATES[certificate.upgrade].name: quantity}}
+                          if action == 'combine' else {'freeXP': certificate.xp})
+        except (ValueError, KeyError) as exc:
+            self.server.event('container_rejected', account_id=client.account_id,
+                              request_id=request_id, reason=str(exc))
+            return command_response(request_id, -1, message=str(exc))
+
+        response = command_response(request_id, 0, reward)
+        client.chest_receipts[request_id] = (args, response)
+        if len(client.chest_receipts) > 128:
+            del client.chest_receipts[next(iter(client.chest_receipts))]
+        update = self.progression_update(client, state=state, vehicle_ids=ids,
+                                         include_unlocks=bool(ids), include_storage=True)
+        if action not in ('open', 'daily'):
+            self.server.event('certificate_combined' if action == 'combine' else 'certificate_used',
+                              account_id=client.account_id, request_id=request_id, grade=key, quantity=quantity,
+                              revision=client.account_revision, free_xp=state['free_xp'],
+                              xp_certificates=state['xp_certificates'])
+            return update + response
+        details = {}
+        if action == 'daily':
+            item = DAILY_CHESTS[key]
+            details.update(free=free, currency=item.currency, cost=0 if free else item.price)
+        else:
+            item = STORAGE_CHESTS[key]
+        self.server.event('container_opened', account_id=client.account_id, request_id=request_id, **details,
+                          kind=key, stuff_id=item.id, remaining=state['containers'].get(key, 0),
+                          revision=client.account_revision, gold=drop['gold'], credits=drop['credits'],
+                          free_xp=drop['free_xp'], vehicles=drop['vehicle_cds'], charms=drop['charms'],
+                          duplicates=drop['duplicates'], premium_seconds=drop['premium_seconds'],
+                          mystery_items=drop['mystery_items'], boxes=drop['boxes'],
+                          xp_certificates=drop['xp_certificates'], tank_certificates=drop['tank_certificates'],
+                          summary=drop['reward_text_ru'])
+        return update + response
 
     def vehicle_research(self, client, kind, body, request_id):
         """11.21 UnlockItemRequest: source vehicle int64, edge int32, empty tag."""
@@ -3067,6 +3188,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             previous = struct.unpack_from("<q", body, 4)[0]
                             self._handle_account_sync(addr, client, request_id, previous)
                             continue
+                        elif command_id in (126, 134) and self.progression is not None:
+                            response = self.open_container(client, kind, body, request_id)
                         elif command_id == 109 and self.progression is not None:
                             response = self.vehicle_ammo(client,kind,body,request_id)
                         elif command_id == 107 and self.progression is not None:
@@ -3172,6 +3295,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     client.account_created = True
                     client.phase = "account"
                     client.account_revision = None
+                    client.chest_receipts.clear()
                     client.load_grace_until = time.monotonic()+self.ENTITY_LOAD_GRACE
                     # A new Account is created after battle; advertise its
                     # retained room and restore the corresponding roster.
@@ -3206,6 +3330,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     self.server.event("account_creation_sent")
 
     def research_response(self, request_id, command_id):
+        if command_id == 312 and getattr(self, 'progression_catalog', None) is not None:
+            return resource_response(request_id, self.progression_catalog['stuffDiff'])
         if command_id == 300 and getattr(self, 'progression_catalog', None) is not None:
             shell_counts = {nation: len(kinds[10][0])
                             for nation, kinds in self.progression_catalog['items'].items()

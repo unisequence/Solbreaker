@@ -30,6 +30,9 @@ class LocalAccounts:
         self.origin, self.autocreate = origin, autocreate
         self.store = AccountStore(private)
         self.access, self.game, self.web, self.market = {}, {}, {}, {}
+        # Ephemeral WebMarket history belongs to this server and to the
+        # authenticated account. Player inventory and balances live in SQLite.
+        self.market_orders, self.market_notifications = {}, {}
         self._password_pool = None
         self._password_jobs = set()
         self._closed = False

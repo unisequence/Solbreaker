@@ -24,6 +24,23 @@ from .profile import (BOT_QUEUE_TITLES, FOOTBALL_DESCRIPTION, FOOTBALL_TITLE,
                       PROVING_GROUND_DESCRIPTION, PROVING_GROUND_TITLE, SENSE_TITLE, SENSE_DESCRIPTION)
 
 
+SHOP_SCREEN = "UI/Screens3/Lobby/Shop/Shop.yaml.dvpl"
+SHOP_SECTION = "UI/Screens3/Lobby/Shop/ShopSection.yaml.dvpl"
+SHOP_LOADER = "UI/Screens3/Lobby/Shop/ShopProduct/Loader.yaml.dvpl"
+SHOP_CONTENT = "UI/Screens3/Lobby/Shop/ShopProduct/Content.yaml.dvpl"
+SHOP_INFO = "UI/Screens3/Lobby/Shop/ShopProductInfo.yaml.dvpl"
+CHEST_CONTENT = "UI/Screens3/Lobby/Chests/Usage/ChestUsageContent.yaml.dvpl"
+SHOP_SLIDER = "UI/Screens3/Lobby/Shop/ShopSlider/ShopSliderContent.yaml.dvpl"
+DAILY_CHEST_LOADER = "UI/Screens3/Lobby/Chests/DailyChestSlotLoader.yaml.dvpl"
+CHEST_INFO = "UI/Screens3/Lobby/Chests/ChestInfo.yaml.dvpl"
+SHOP_SLIDER_INFO = "UI/Screens3/Lobby/Shop/ShopSlider/ChestsShopSliderInfo.yaml.dvpl"
+SHOP_PACK_DIALOG = "UI/Screens3/Lobby/Shop/ShopSlider/SwipableShopSliderInfo.yaml.dvpl"
+SHOP_PACK_OPTION = "UI/Screens3/Lobby/Shop/ShopSlider/ChestQuantityOption.yaml.dvpl"
+SHOP_PACK_CONTENT = "UI/Screens3/Lobby/Shop/ShopProductInfoContent.yaml.dvpl"
+SHOP_PACK_IMAGE = "UI/Screens3/Lobby/Shop/ShopContentImageWrapper.yaml.dvpl"
+SHOP_RESOURCES = (SHOP_SCREEN, SHOP_SECTION, SHOP_LOADER, SHOP_CONTENT, SHOP_INFO, SHOP_SLIDER,
+                  DAILY_CHEST_LOADER, CHEST_INFO, SHOP_SLIDER_INFO, CHEST_CONTENT,
+                  SHOP_PACK_DIALOG, SHOP_PACK_OPTION, SHOP_PACK_CONTENT, SHOP_PACK_IMAGE)
 BASE_LOBBY = "UI/Screens3/BaseLobby.yaml.dvpl"
 BASE_LOBBY_ACTIONS = "UI/Screens3/BaseLobby.actions.dvpl"
 STATS_ITEM = "UI/Screens3/Lobby/StatsInfoPanelItem.yaml.dvpl"
@@ -86,7 +103,7 @@ CAMO_UI_RESOURCES = (CAMO_SHOP, CAMO_PRICE_FOOTER, CAMO_ITEM)
 AVATARS_SCREEN = "UI/Screens3/Lobby/Avatars/AvatarsScreen.yaml.dvpl"
 PROFILE_PLAYER_INFO = "UI/Screens3/Lobby/Profile/Common/PlayerInfo/PlayerInfo.yaml.dvpl"
 PROFILE_UI_RESOURCES = (AVATARS_SCREEN, PROFILE_PLAYER_INFO)
-UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTORY_PANEL, INVENTORY_ACTIONS,
+UI_RESOURCES = (BASE_HEADER, *SHOP_RESOURCES, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTORY_PANEL, INVENTORY_ACTIONS,
                 HANGAR, HANGAR_ACTIONS, BATTLE_BUTTON, TANKS_PANEL, OWNED_TANK_CELL, INVENTORY,
                 SIDEBAR, COMMUNITY_LIST, ACCOUNT_OPTIONS, KEYBOARD_OPTIONS, GAME_TYPES, GAME_TYPE_CARD,
                 AVATAR_RATING, CALIBRATION_POPUP, NOTIFICATION_7X7, *SETTINGS_CASE_RESOURCES,
@@ -96,7 +113,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 65
+SANDBOX_BINDINGS_VERSION = 95
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -386,6 +403,7 @@ def _local_labels(relative):
     locale, index = ('ru', 1) if relative == STRINGS_RU else ('en', 0)
     labels = {
         **LOCAL_MODE_STRINGS[relative],
+        'Local/ShopSync': ('Synchronizing the shop…', 'Загружаем товары…')[index],
         **sense_ability_labels(locale),
         **login_error_labels(index),
         **BOT_QUEUE_STRINGS[relative],
@@ -815,6 +833,319 @@ def _sense_effect_catalog(source, relative):
     return dvpl.encode(ElementTree.tostring(root, encoding='utf-8'))
 
 
+def _shop_art(detail):
+    # A pack may replace a Quick Start sprite with a local URL too.
+    from .market import NATIVE_SHOP_SPRITES
+    sprite = ' or '.join(f'product.contentUrl == "{name}"' for name in NATIVE_SHOP_SPRITES)
+    layers = []
+    for native in (True, False):
+        binding = 'Background.sprite' if native else 'UIUrlImageComponent.imageUrl'
+        condition = f'({sprite})' if native else f'not ({sprite})'
+        components = {
+            'Background': {'drawType': 'DRAW_SCALE_PROPORTIONAL'},
+            'Anchor': {'hCenterAnchorEnabled': True, 'vCenterAnchorEnabled': True,
+                       'vCenterAnchor': 0. if detail else -14.},
+            'SizePolicy': {'horizontalPolicy': 'PercentOfParent', 'verticalPolicy': 'PercentOfParent'},
+        }
+        bindings = [[binding, f'when {condition} -> product.contentUrl, ""']]
+        if native:
+            bindings.extend([['SizePolicy.horizontalValue', 'when product.id == 2003 -> 145, 90'],
+                             ['SizePolicy.verticalValue', 'when product.id == 2003 -> 124, 69']])
+        else:
+            components['UIUrlImageComponent'] = {}
+            components['SizePolicy'].update(horizontalValue=90., verticalValue=105. if detail else 69.)
+            if detail:
+                # With no guaranteed items 11.22 crops 72 px off the lower panel.
+                components['Anchor']['hCenterAnchor'] = -32.
+                bindings.append(['Anchor.vCenterAnchor', 'when product.content.Empty() -> 58, 22'])
+        layers.append({
+            'class': 'UIControl', 'name': 'SolbreakerArt' if native else 'ContainerArt', 'input': False,
+            'components': components,
+            'bindings': bindings,
+        })
+    return layers
+
+
+def _chest_subtitle(root):
+    """Keep the original scene, controls and rewards. Fill the optional second line."""
+    from .containers import RECEIPT
+    # ChestUsage reuses its screen on "Open again". LocalVars only take
+    # initial values, whereas LocalBindings follow the inventory delta.
+    components = root['components']
+    variables = components.setdefault('UIDataLocalBindingsComponent', {'data': []})['data']
+    old = components['UIDataLocalVarsComponent']['data']
+    # Offline labs may have only the patched resource. Replace our own
+    # entries in v80 LocalVars or v81–82 LocalBindings without touching others.
+    patched = any(row[1] == 'openingText' for row in (*old, *variables))
+    if patched:
+        names = {'duplicateGold', 'duplicateCredits', 'duplicateText', 'bonusId',
+                 'levelMask', 'openingChain', 'openingText'}
+        for rows in (old, variables):
+            rows[:] = [row for row in rows if row[1] not in names]
+    for key, name in (('compensation', 'duplicateGold'), ('compensation_credits', 'duplicateCredits')):
+        slot = f'"{RECEIPT[key].name}"'
+        ids = 'session.artefacts.artefactIds'
+        variables.append(['int', name, f'when {ids}.Contains({slot}) -> {ids}[{slot}], 0'])
+    variables.append(['string', 'duplicateText',
+                      '(when duplicateGold > 0 -> str1000Separated(duplicateGold) + " " + '
+                      'localize("Local/Storage/Gold"), "") + '
+                      '(when duplicateGold > 0 and duplicateCredits > 0 -> " + ", "") + '
+                      '(when duplicateCredits > 0 -> str1000Separated(duplicateCredits) + " " + '
+                      'localize("Local/Storage/Credits"), "")'])
+    variables.append(['string', 'openingText',
+                      'when not empty(duplicateText) -> localize("Local/Storage/Duplicate") + " — " + '
+                      'duplicateText, ""'])
+    if patched:
+        return
+    subtitle, = (node for node in walk_dicts(root) if node.get('name') == 'Description'
+                 and ['UITextComponent.text', 'localize(descriptionText)'] in node.get('bindings', ()))
+    subtitle['classes'] = 't-body bold yellow-lightning-text'
+    subtitle['bindings'] = [
+        ['visible', 'not empty(openingText) or not empty(descriptionText)'],
+        ['UITextComponent.text', 'when not empty(openingText) -> openingText, localize(descriptionText)'],
+    ]
+
+
+def _shop_description():
+    """GGM refreshes every two minutes. Read charm counts from the live inventory."""
+    from .containers import CHARMS, CHARM_TRACKS
+    from .market import CONTAINER_OFFERS, _PRODUCTS_BY_ACTION
+
+    ids = 'session.artefacts.artefactIds'
+    cases = []
+    for kind, (track, _) in CHARM_TRACKS.items():
+        if 'container:' + kind not in _PRODUCTS_BY_ACTION:
+            continue
+        ident = _PRODUCTS_BY_ACTION['container:' + kind]['id']
+        slot = f'"{CHARMS[track].name}"'
+        count = f'(when {ids}.Contains({slot}) -> {ids}[{slot}], 0)'
+        skus = [sku for sku, _, _ in CONTAINER_OFFERS.get(ident, ())] or [ident]
+        match = ' or '.join(f'product.id == {sku}' for sku in skus)
+        cases.append(f'{match} -> localize("Local/Shop/Progress/{ident}", {{ "count" = {count}; }})')
+    return 'when ' + ', '.join(cases) + ', product.description'
+
+
+def _daily_chest_row(root):
+    # Reuse the game's live DailyChestSlot (countdown, free claim, purchase
+    # confirmation). It is otherwise only instantiated on an empty shop.
+    components = root['components']
+    params = components['UIDataParamsComponent']['params']
+    if not any(row[1] == 'shopModel' for row in params):
+        params.append(['ShopData', 'shopModel', 'null', '{ }'])
+    children = root.setdefault('children', [])
+    children[:] = [node for node in children if node.get('name') != 'DailyChests']
+    components.setdefault('SizePolicy', {})['horizontalPolicy'] = 'PercentOfMaxChild'
+    args = {key: key for key in ('initializationEnded', 'isAtLeastMediumDevice', 'shopScrollBottomOffset',
+                                 'shopScrollTopOffset', 'arabicLocalization', 'smallScreen', 'debugMode')}
+    args.update(dailyChestsCommon='chestsData', dailyChest='_item', serverTime='session.serverTime',
+                selected='false')
+    children.append({
+        'class': 'UIControl', 'name': 'DailyChests', 'input': False,
+        'components': {
+            'FlowLayout': {'hDynamicPadding': True, 'alignment': 'Center', 'hSpacing': 48., 'vSpacing': 36.},
+            'SizePolicy': {'horizontalPolicy': 'FixedSize', 'horizontalValue': 816.,
+                           'verticalPolicy': 'PercentOfChildrenSum'},
+            'UIRepeatComponent': {
+                'control': '~res:/UI/Screens3/Lobby/Chests/DailyChestSlot.yaml',
+                'dataContainer': 'when section.id == 1002 and not isNull(shopModel) -> shopModel.chests, null',
+                'args': args, 'eventActions': [['ON_CHEST_CLICKED', 'ON_CHEST_CLICKED', '_event']],
+            },
+        },
+    })
+
+
+def _shop_pack_options(footer):
+    """Use the native quantity control on the standard (closed-box) slider too."""
+    controls, = (c for c in footer['children'] if c['name'] == 'ButtonsWrapper')
+    # Keep the existing swipe handler and bind to the same selection as the
+    # pager. Only the visible selector changes, not payment or confirmation.
+    controls['children'] = [{
+        'class': 'UIControl', 'name': 'QuantityOptions', 'input': False,
+        'components': {
+            'LinearLayout': {'padding': '4', 'spacing': 2.},
+            'SizePolicy': {'horizontalPolicy': 'Formula', 'horizontalFormula': 'childrenCount * 64 + 6',
+                           'verticalPolicy': 'PercentOfMaxChild'},
+            'UISwitchBarComponent': {'onSelectElement': 'CHANGED_SELECTED_ITEM',
+                                     'onSelectElementData': '_selectedElement'},
+            'UIRepeatComponent': {
+                'control': '~res:/' + SHOP_PACK_OPTION.removesuffix('.dvpl'),
+                'dataContainer': 'slider.products',
+                'args': {'index': '_index', 'product': '_item', 'maxWidth': '62.000000',
+                         'isSelected': 'currentIndex == _index'},
+            },
+        },
+        'bindings': [['UISwitchBarComponent.selectedElement', 'currentIndex']],
+    }]
+
+
+def _shop_pack_option(document):
+    # Empty product.content keeps these purchases closed. Native Mystery
+    # options still use chest.stuff.quantity, including any timed offers.
+    holder, = (node for node in walk_dicts(document) if node.get('control') == 'ChestInfo')
+    holder['condition'] = 'not isNull(product)'
+    label, = (node for node in walk_dicts(document) if node.get('name') == 'Quantity')
+    text, = (row for row in label['bindings'] if row[0] == 'UITextComponent.text')
+    text[1] = ('when not isNull(chest) -> "×" + str(chest.stuff.quantity), '
+               'localize("Local/Shop/Quantity/" + str(product.id))')
+
+
+def _shop_slider_layers(model):
+    # The generic slider only loads backgrounds. Mystery has no content URL
+    # and keeps the native illustration, quantity and possible rewards.
+    visible = f'not isNull({model}) and not {model}.noArt'
+    art = _shop_art(False)[1]
+    art['components']['SizePolicy'].update(horizontalValue=82., verticalValue=62.)
+    art['components']['Anchor']['vCenterAnchor'] = -21.
+    art['bindings'] = [['UIUrlImageComponent.imageUrl', f'when {visible} -> {model}.contentUrl, ""']]
+    quantity = {
+        'class': 'UIControl', 'name': 'PackQuantity', 'input': False,
+        'classes': 't-title bold white-wild-sand-text',
+        'components': {
+            'Anchor': {'hCenterAnchorEnabled': True, 'vCenterAnchorEnabled': True, 'vCenterAnchor': 99.},
+            'SizePolicy': {'horizontalPolicy': 'PercentOfParent', 'verticalPolicy': 'PercentOfContent'},
+            'StyleSheet': {'styles': '~res:/UI/Screens3/Font.style.yaml'},
+            'UITextComponent': {'align': ['HCENTER', 'VCENTER']},
+        },
+        'bindings': [['UITextComponent.text',
+                      f'when {visible} -> localize("Local/Shop/Quantity/" + str({model}.id)), ""']],
+    }
+    return [art, quantity]
+
+
+def _shop_info_text(slot):
+    # The stock six-line viewport cuts off odds and the duplicate table.
+    # Use the empty space above the footer, keeping scroll on narrow screens.
+    scroll, = (c for c in walk_dicts(slot) if c.get('name') == 'ScrollArea')
+    scroll['components']['SizePolicy']['verticalFormula'] = 'min(maxChild, 350)'
+    text, = (node for node in walk_dicts(scroll) if node.get('name') in ('description', 'Description'))
+    text['components']['UIChildComponent0']['args'].update(
+        defaultStyle='"t-body regular white-wild-sand-text"', text=_shop_description())
+    text['components']['UIOpacityComponent'] = {'opacity': .83}
+
+
+def _patch_shop(document, relative):
+    root, = document['Prototypes']
+    versions = {SHOP_SLIDER_INFO: 152, SHOP_PACK_DIALOG: 151, SHOP_PACK_IMAGE: 133}
+    if document.get('Header') != {'version': versions.get(relative, 161)}:
+        raise ValueError(f'Unsupported WebMarket resource: {relative}')
+    if relative == SHOP_PACK_OPTION:
+        return _shop_pack_option(document)
+    if relative == SHOP_PACK_IMAGE:
+        # Keep the product art inside the left half, clear of the title.
+        image, = (node for node in walk_dicts(root) if node.get('name') == 'imageContent')
+        image['bindings'] = [
+            ['UIUrlImageComponent.imageUrl', 'imageUrl'],
+            ['SizePolicy.horizontalValue', 'align * 0.72'], ['SizePolicy.verticalValue', 'align * 0.72'],
+            ['Anchor.leftAnchor', 'align * 0.10'], ['Anchor.topAnchor', '320 - align * 0.36'],
+        ]
+        return
+    if relative == CHEST_INFO:
+        overlay, = (node for node in walk_dicts(document) if 'showChances' in node)
+        overlay['showChances'] = 'not isNull(stuff) and not isNull(stuff.chestInfo)'
+        return
+    if relative == SHOP_SLIDER_INFO:
+        overlay, = (node for node in walk_dicts(document) if 'rightCornerContent' in node)
+        overlay['rightCornerContent'] = 'when not isNull(chest) -> InfoButton, null'
+        return
+    if relative == DAILY_CHEST_LOADER:
+        # The server publishes the correct local URL for each card, including
+        # its content hash. No fixed loopback port and no fallback to a CDN.
+        image, = (row for node in walk_dicts(root) for row in node.get('bindings', ())
+                  if row[0] == 'UIUrlImageComponent.imageUrl')
+        image[1] = 'localize("Local/Shop/Daily/" + dailyChest.name)'
+        return
+    if relative == CHEST_CONTENT:
+        for node in walk_dicts(document.get('Slots', [])):
+            text = node.get('text')
+            if isinstance(text, str) and text.startswith('localize(model.params.contentDescription,'):
+                progress = 'model.params.resourceProgress.progress'
+                node['text'] = (f'when {progress}.maximum > 0 and {progress}.value >= {progress}.maximum '
+                                f'-> localize("Local/Storage/Guaranteed"), {text}')
+        return _chest_subtitle(root)
+    slots = {slot['name']: slot for slot in document['Slots']}
+    if relative == SHOP_PACK_DIALOG:
+        return _shop_pack_options(slots['Footer'])
+    if relative == SHOP_PACK_CONTENT:
+        _shop_info_text(slots['ProductDescription'])
+        bundle, = (node for node in walk_dicts(slots['ProductContent']) if node.get('name') == 'BundleContent')
+        bundle['components']['UIChildComponent1']['condition'] = 'not product.content.Empty()'
+        return
+    if relative == SHOP_SCREEN:
+        # With no section backdrop, 11.22 resolves view.backgroundUrl to a
+        # transparent CDN image. Keep the hangar blur and native particles.
+        for child in root.get('children', ()):
+            if child.get('name') == 'Background':
+                child['components'].pop('UIUrlImageComponent', None)
+                child['bindings'] = [row for row in child.get('bindings', ())
+                                     if row[0] != 'UIUrlImageComponent.imageUrl']
+        # In 11.22 the optional NetEase ticket is converted to a ResourceModel
+        # before the China-only panel's visibility condition is evaluated.
+        params = root['components']['UIDataParamsComponent']['params']
+        params[:] = [row for row in params if row[:2] != ['ResourceModel', 'blackTicketModel']]
+        for item in walk_dicts(root):
+            if item.get('statsPanelAdditionalContent') == 'BlacketPanel':
+                item['statsPanelAdditionalContent'] = 'null'
+        document['Slots'] = [slot for slot in document['Slots'] if slot['name'] != 'BlacketPanel']
+        # Leave enough space to scroll the previous section's prices offscreen.
+        slots['SectionsHolder']['components']['LinearLayout']['padding'] = '32; 96'
+        for repeat in walk_dicts(slots['SectionsHolder']):
+            if repeat.get('dataContainer') == 'shop.sections':
+                repeat['args']['shopModel'] = 'shop'
+        label, = (c for c in slots['EmptyShop']['children'] if c['name'] == 'Label')
+        label['components']['UITextComponent']['text'] = 'Local/ShopSync'
+    elif relative == SHOP_SECTION:
+        # Three starters and two rows of three container families.
+        small = slots['SmallScreenChildren']['components']
+        small['UIRepeatComponent']['args']['itemsLimit'] = '0'
+        small['FlowLayout'].update(hDynamicPadding=True, alignment='Center')
+        root['components']['Anchor'] = {'hCenterAnchorEnabled': True}
+        grid = slots['DefaultChildren']
+        grid['components']['FlowLayout'].update(hDynamicPadding=True, alignment='Center')
+        grid['bindings'] = [['SizePolicy.horizontalValue', '816']]
+        args = grid['components']['UIRepeatComponent']['args']
+        args.update(itemsLimit='0', itemsInLine='3', sectionWidth='848')
+        _daily_chest_row(root)
+    elif relative == SHOP_LOADER:
+        controls = {c['name']: c for c in root['children']}
+        controls['Image']['children'] = _shop_art(False)
+        # The PC build has no bg_shop_product_panel sprite.
+        controls['Fade']['components']['Background'] = {'drawType': 'DRAW_FILL'}
+    elif relative == SHOP_SLIDER:
+        current, = (n for n in walk_dicts(root) if n.get('name') == 'Image')
+        current['children'] = _shop_slider_layers('product')
+        slots['ImageNext']['children'] = _shop_slider_layers('nextProduct')
+        # The PC build has no bg_shop_product_panel for rotating offers either.
+        for node in walk_dicts(root):
+            bg = node.get('components', {}).get('Background', {})
+            if bg.get('sprite') == '~res:/Gfx/Lobby/backgrounds/bg_shop_product_panel':
+                node['components']['Background'] = {'drawType': 'DRAW_FILL'}
+    elif relative == SHOP_CONTENT:
+        # Keep the native quantity label. Offset the image above the prize strip.
+        simple, = (node for node in walk_dicts(root) if node.get('name') == 'SimpleContent')
+        simple.update(pivot=[.5, .5], scale=[1.36, 1.36])
+        simple['components']['Anchor']['vCenterAnchor'] = -29.
+        title, = (c for c in slots['SimpleTitle']['children'] if c['name'] == 'text')
+        title['components']['SizePolicy'].update(horizontalFormula='parentRest')
+        # The rotating card shows the count under its icon. Keep the full
+        # product name with its pack size in the purchase dialog.
+        text, = (row for row in title['bindings'] if row[0] == 'UITextComponent.text')
+        text[1] = 'when product.id >= 3000 -> localize("Local/Shop/Name/" + str(product.id)), product.name'
+        # The native New badge shares this line with the product name.
+        title['components']['UITextComponent'].update(align=['HCENTER', 'VCENTER'], fitting='FITTING_REDUCE')
+        footer, = (node for node in walk_dicts(root) if node.get('control') == 'FooterWrapper')
+        footer['condition'] = 'footerVisible and not hideFooter'
+    elif relative == SHOP_INFO:
+        overlay, = (node for node in walk_dicts(root) if 'backContent' in node)
+        overlay['backContent'] = 'null'
+        image, = (node for node in walk_dicts(slots['Content']) if node.get('name') == 'ImageWrapper')
+        image['children'] = _shop_art(True)
+        _shop_info_text(slots['ProductDescription'])
+        bundle, = (node for node in walk_dicts(slots['Content']) if node.get('name') == 'bundleContent')
+        # Random contents and actions have no guaranteed currency to list.
+        bundle['components']['UIChildComponent1']['condition'] = (
+            'not isNull(product.subscriptionInfo) or product.content.Empty()')
+
+
 def patched_resource(source, relative, *, navigation_enabled=True):
     if relative in CONSUMABLE_STRINGS:
         return patched_strings(source, relative, navigation_enabled=navigation_enabled)
@@ -970,12 +1301,15 @@ action SolbreakerSettingsSaved(int arg1)
         if len(logos) != 1 or {child.get("name") for child in logos[0].get("children", [])} != {"DefaultLogo", "NeteaseLogo"}:
             raise ValueError("Unsupported account branding block")
         node["children"].remove(logos[0])
+    elif relative in SHOP_RESOURCES:
+        _patch_shop(document, relative)
     elif relative == BASE_HEADER:
         expression = "when not isTutorialActive and showShopButton -> shopButton, null"
-        matches = [item for item in walk_dicts(document) if item.get("button") == expression]
+        matches = [item for item in walk_dicts(document)
+                   if item.get("backButton") == "when showBackButton -> backButton, null" and "button" in item]
         if len(matches) != 1:
             raise ValueError("Unsupported BaseHeader shop binding")
-        matches[0]["button"] = "null"
+        matches[0]["button"] = expression
     elif relative == STATS_ITEM:
         prototype = document["Prototypes"][0]
         if prototype["name"] != "StatsPanelItem":
@@ -1318,12 +1652,12 @@ def install_ui_guards(lab):
             or manifest.get("hidden_ui_sections") != list(HIDDEN_SECTIONS)):
         manifest["ui_overrides"] = overrides
         manifest['sandbox_bindings_version'] = SANDBOX_BINDINGS_VERSION
-        manifest["shop_ui_disabled"] = True
+        manifest["shop_ui_disabled"] = False
         manifest["hidden_ui_sections"] = list(HIDDEN_SECTIONS)
         temporary = manifest_path.with_suffix(".new")
         temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding='utf-8')
         os.replace(temporary, manifest_path)
-    return {"shop_ui_disabled": True, "hidden_sections": list(HIDDEN_SECTIONS),
+    return {"shop_ui_disabled": False, "hidden_sections": list(HIDDEN_SECTIONS),
             "changed": changed, "files": list(patches)}
 
 
@@ -1344,6 +1678,11 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
         GAME_TYPE_CARD: patched_resource((source/'Data'/GAME_TYPE_CARD if use_external_source else data/GAME_TYPE_CARD),
                                          GAME_TYPE_CARD),
     }
+    for relative in (BASE_HEADER, *SHOP_RESOURCES):
+        original = source/'Data'/relative
+        if (data/relative).is_file():
+            patches[relative] = patched_resource(
+                original if use_external_source and original.is_file() else data/relative, relative)
     patches.update(sense_card_patches())
     patches.update(client_garage.patches(source / 'Data'))
     if (source/'Data'/GUN_MARK).is_file():
@@ -1388,7 +1727,8 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
         if target.is_symlink() or not target.is_file() or target.read_bytes() != content:
             atomic_write(target, content, replace_symlink=True)
         overrides[relative] = hashlib.sha256(content).hexdigest()
-    updated = dict(manifest, ui_overrides=overrides, sandbox_bindings_version=SANDBOX_BINDINGS_VERSION)
+    updated = dict(manifest, ui_overrides=overrides, sandbox_bindings_version=SANDBOX_BINDINGS_VERSION,
+                   shop_ui_disabled=False)
     atomic_write(lab/'manifest.json', (json.dumps(updated, indent=2)+'\n').encode())
     return updated
 

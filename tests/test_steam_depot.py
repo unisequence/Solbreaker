@@ -379,6 +379,7 @@ class SteamDepotTests(unittest.TestCase):
                 args = child.return_value.start.call_args.args[1]
                 self.assertEqual(args[args.index('-dir')+1], str(depot))
                 self.assertIn('-validate', args)
+                self.assertEqual(args[args.index('-max-downloads')+1], '4')
                 reopened.download_lock.unlock()
                 reopened.downloader_session.cleanup()
                 reopened.downloader = None
@@ -395,3 +396,31 @@ class SteamDepotTests(unittest.TestCase):
                 self.assertEqual(verified['directory'], managed_depot.directory_identity(depot))
                 reopened.deleteLater()
                 app.processEvents()
+
+    def test_download_finished_surfaces_raw_error_or_exit_code(self):
+        from PySide6.QtCore import QProcess
+        from PySide6.QtWidgets import QApplication
+        from solbreaker.desktop_depot import DepotDialog
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            dialog = DepotDialog(None)
+            dialog.download_lock = Mock()
+            dialog.downloader_session = TemporaryDirectory(dir=root)
+            dialog.downloader = Mock()
+            dialog.downloader.readAllStandardOutput.return_value = b'Unexpected Steam CDN status 503\n'
+            dialog.download_stage = 'blitz'
+            dialog.download_finished(1, QProcess.NormalExit)
+            self.assertIn('Unexpected Steam CDN status 503', dialog.status.text())
+
+            dialog.download_lock = Mock()
+            dialog.downloader_session = TemporaryDirectory(dir=root)
+            dialog.downloader = Mock()
+            dialog.downloader.readAllStandardOutput.return_value = b''
+            dialog.download_error = ''
+            dialog.log_panel.clear()
+            dialog.download_stage = 'blitz'
+            dialog.download_finished(137, QProcess.CrashExit)
+            self.assertIn('137', dialog.status.text())
+            dialog.deleteLater()
+            app.processEvents()

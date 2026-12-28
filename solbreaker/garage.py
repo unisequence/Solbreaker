@@ -1,5 +1,8 @@
+from dataclasses import dataclass, field
 import json
 import re
+import time
+from .containers import FUSION_COUNT, MYSTERY_ITEMS, STORAGE_CHESTS, TANK_CERTIFICATES, XP_CERTIFICATES
 from .economy import STARTING_FREE_XP
 
 MAX_INT = 2**31 - 1
@@ -312,6 +315,42 @@ def _refill(prefs, settlement, progress, outcome):
     return 'refilled', [v for cd in allowed for v in (cd, want[cd])]
 
 
+class InsufficientGold(ValueError):
+    """The account cannot afford a gold-denominated purchase."""
+
+
+@dataclass
+class GarageReward:
+    gold: int = 0
+    credits: int = 0
+    free_xp: int = 0
+    # Keep duplicate rolls: both a normal roll and a charm may award the same tank.
+    vehicles: list[tuple[dict, dict[str, int]]] = field(default_factory=list)
+    xp_certificates: dict[str, int] = field(default_factory=dict)
+    tank_certificates: dict[str, int] = field(default_factory=dict)
+    boxes: dict[str, int] = field(default_factory=dict)
+    mystery_items: dict[str, int] = field(default_factory=dict)
+    premium_seconds: int = 0
+    vehicle_paints: dict[int, int] = field(default_factory=dict)
+
+    def settled_amounts(self, added):
+        """Use the ownership decisions from this transaction, including repeated rolls."""
+        totals = {'gold': _int(self.gold, 'gold'), 'credits': _int(self.credits, 'credits')}
+        duplicates = {}
+        for (vehicle, payout), new in zip(self.vehicles, added, strict=True):
+            if not isinstance(payout, dict) or len(payout) != 1:
+                raise ValueError('Expected one compensation currency')
+            currency, amount = next(iter(payout.items()))
+            if currency not in totals:
+                raise ValueError('Invalid compensation currency')
+            _int(amount, 'compensation')
+            if not new and amount:
+                totals[currency] += amount
+                paid = duplicates.setdefault(vehicle['type_cd'], {})
+                paid[currency] = paid.get(currency, 0) + amount
+        return totals['gold'], totals['credits'], duplicates
+
+
 class _Context:
     """Mutable account state of one transaction; written back once if `changed`."""
 
@@ -325,6 +364,14 @@ class _Context:
     def project(self, descriptor, shells):
         self.inventory['descriptor'] = descriptor
         self.inventory['shells'] = list(shells)
+
+    def charge_gold(self, cost):
+        if _int(cost, 'price_gold'):
+            balance = self.progress.get('gold', 0)
+            if balance < cost:
+                raise InsufficientGold('Not enough gold')
+            self.progress['gold'] = balance - cost
+            self.changed = True
 
     def charge(self, cost):
         if self.progress['credits'] < cost:
@@ -404,7 +451,26 @@ class GarageStore:
                 layouts TEXT NOT NULL, free TEXT NOT NULL,
                 PRIMARY KEY(account_id,inventory_id),
                 FOREIGN KEY(account_id,inventory_id) REFERENCES garage_vehicles(account_id,inventory_id)
-                    ON DELETE CASCADE)'''):
+                    ON DELETE CASCADE)''',
+            '''CREATE TABLE IF NOT EXISTS garage_container_charms (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, count INTEGER NOT NULL CHECK(count >= 0),
+                PRIMARY KEY(account_id, kind))''',
+            '''CREATE TABLE IF NOT EXISTS garage_containers (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 2147483647),
+                PRIMARY KEY(account_id, kind))''',
+            '''CREATE TABLE IF NOT EXISTS garage_xp_certificates (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                grade TEXT NOT NULL, count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 2147483647),
+                PRIMARY KEY(account_id, grade))''',
+            '''CREATE TABLE IF NOT EXISTS garage_mystery_items (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 2147483647),
+                PRIMARY KEY(account_id, kind))''',
+            '''CREATE TABLE IF NOT EXISTS garage_account_modes (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
+                starter_mode INTEGER NOT NULL DEFAULT 0)'''):
             self.db.execute(statement)
         # Legacy garages have vehicles but no counter; seed it before any sale can delete the highest ID.
         with self.db:
@@ -500,6 +566,9 @@ class GarageStore:
                 raise ValueError('Vehicle XP exists in both owned and retired storage')
             type_xp[r['type_cd']] = r['xp']
         return dict(selected_id=profile['selected_id'], free_xp=profile['free_xp'],
+                    containers=self.containers(account_id), container_charms=self.container_charms(account_id),
+                    xp_certificates=self.xp_certificates(account_id),
+                    mystery_items=self.mystery_items(account_id),
                     researched=research, vehicles=vehicles,
                     type_xp=[dict(type_cd=k, xp=type_xp[k]) for k in sorted(type_xp)])
 
@@ -713,8 +782,273 @@ class GarageStore:
             raise ValueError('Inventory descriptor does not match type_cd')
         return descriptor, shells
 
+    def is_starter_mode(self, account_id):
+        row = self.db.execute(
+            'SELECT starter_mode FROM garage_account_modes WHERE account_id=?',
+            (account_id,),
+        ).fetchone()
+        return bool(row and row[0])
+
+    def set_starter_mode(self, account_id, enabled):
+        def action(ctx):
+            self.db.execute(
+                'INSERT INTO garage_account_modes VALUES (?,?) '
+                'ON CONFLICT(account_id) DO UPDATE SET starter_mode=excluded.starter_mode',
+                (account_id, 1 if enabled else 0),
+            )
+            ctx.changed = True
+        return self._run(account_id, None, dict(op='set_starter_mode', enabled=bool(enabled)), action)
+
+    def container_charms(self, account_id):
+        return dict(self.db.execute(
+            'SELECT kind, count FROM garage_container_charms WHERE account_id=?', (account_id,)))
+
+    def containers(self, account_id):
+        return dict(self.db.execute(
+            'SELECT kind, count FROM garage_containers WHERE account_id=?', (account_id,)))
+
+    def mystery_items(self, account_id):
+        return dict(self.db.execute(
+            'SELECT kind, count FROM garage_mystery_items WHERE account_id=?', (account_id,)))
+
+    def xp_certificates(self, account_id):
+        return dict(self.db.execute(
+            'SELECT grade, count FROM garage_xp_certificates WHERE account_id=?', (account_id,)))
+
+    def _change_certificates(self, ctx, grade, delta):
+        if grade not in XP_CERTIFICATES:
+            raise ValueError('Unknown Free XP certificate')
+        count = self.xp_certificates(ctx.account_id).get(grade, 0) + delta
+        if count < 0:
+            raise ValueError('Not enough Free XP certificates')
+        if count:
+            self.db.execute(
+                'INSERT INTO garage_xp_certificates VALUES (?,?,?) '
+                'ON CONFLICT(account_id, grade) DO UPDATE SET count=excluded.count',
+                (ctx.account_id, grade, _int(count, 'count')))
+        else:
+            self.db.execute('DELETE FROM garage_xp_certificates WHERE account_id=? AND grade=?',
+                            (ctx.account_id, grade))
+        ctx.changed = True
+
+    def use_certificate(self, account_id, grade, *, combine=False):
+        """Use one certificate or fuse all full groups shown by the 11.22 Storage UI."""
+        certificate = XP_CERTIFICATES.get(grade)
+        if not certificate or (combine and not certificate.upgrade):
+            raise ValueError('Unsupported Free XP certificate action')
+        quantity = 1
+
+        def action(ctx):
+            nonlocal quantity
+            self._require(ctx)
+            if combine:
+                quantity = self.xp_certificates(account_id).get(grade, 0) // FUSION_COUNT
+                if not quantity:
+                    raise ValueError('Not enough Free XP certificates')
+                self._change_certificates(ctx, grade, -quantity * FUSION_COUNT)
+                self._change_certificates(ctx, certificate.upgrade, quantity)
+            else:
+                self._change_certificates(ctx, grade, -1)
+                updated = self.db.execute(
+                    'UPDATE garage_profiles SET free_xp=free_xp+? WHERE account_id=? AND free_xp<=?',
+                    (certificate.xp, account_id, MAX_INT - certificate.xp))
+                if not updated.rowcount:
+                    raise ValueError('Free XP limit reached')
+
+        snapshot = self._run(account_id, None, dict(op='use_certificate', grade=grade, combine=combine), action)
+        return snapshot, quantity
+
+    def _add_container(self, ctx, kind, count):
+        amount = self.containers(ctx.account_id).get(kind, 0) + _int(count, 'count', low=1)
+        self.db.execute(
+            'INSERT INTO garage_containers(account_id, kind, count) VALUES (?,?,?) '
+            'ON CONFLICT(account_id, kind) DO UPDATE SET count=excluded.count',
+            (ctx.account_id, kind, _int(amount, 'count')))
+        ctx.changed = True
+
+    def store_container(self, account_id, kind, *, price_gold, quantity=1):
+        """Charge the pack total once and add all unopened items atomically."""
+        def action(ctx):
+            self._require(ctx)
+            ctx.charge_gold(price_gold)
+            self._add_container(ctx, kind, quantity)
+        return self._run(account_id, None, dict(op='store_container', kind=kind), action)
+
+    def grant_bundle(self, account_id, build, *, price_gold=0, consume=None, daily=None):
+        """Debit once and resolve every reward, including charms, under BEGIN IMMEDIATE.
+
+        build(advance_charm) returns a GarageReward. A zero from advance_charm
+        means a threshold was reached and the bonus belongs to this same order.
+        The returned flags correspond to the vehicle rolls in order.
+        """
+        added = []
+
+        def advance_charm(kind, threshold):
+            _int(threshold, 'threshold', low=1)
+            count = (self.container_charms(account_id).get(kind, 0) + 1) % threshold
+            self.db.execute(
+                'INSERT INTO garage_container_charms(account_id, kind, count) VALUES (?,?,?) '
+                'ON CONFLICT(account_id, kind) DO UPDATE SET count=excluded.count',
+                (account_id, kind, count))
+            return count
+
+        def action(ctx):
+            self._require(ctx)
+            if daily is not None:
+                if consume is not None or price_gold:
+                    raise ValueError('Daily chests use their own price')
+                from .daily_chests import charge_daily
+                charge_daily(ctx, *daily)
+            elif consume is None:
+                ctx.charge_gold(price_gold)
+            else:
+                if price_gold:
+                    raise ValueError('Stored containers are already paid for')
+                count = self.containers(account_id).get(consume, 0)
+                if not count:
+                    raise ValueError('Container is not in storage')
+                if count == 1:
+                    self.db.execute('DELETE FROM garage_containers WHERE account_id=? AND kind=?',
+                                    (account_id, consume))
+                else:
+                    self.db.execute('UPDATE garage_containers SET count=count-1 WHERE account_id=? AND kind=?',
+                                    (account_id, consume))
+                ctx.changed = True
+            reward = build(advance_charm)
+            free_xp = _int(reward.free_xp, 'free_xp')
+            if _int(reward.premium_seconds, 'premium_seconds'):
+                start = max(int(time.time()), ctx.progress.get('premium_expiry', 0))
+                ctx.progress['premium_expiry'] = _int(start + reward.premium_seconds, 'premium_expiry')
+                ctx.changed = True
+            for kind, count in reward.mystery_items.items():
+                if kind not in MYSTERY_ITEMS:
+                    raise ValueError('Unknown Mystery item')
+                total = self.mystery_items(account_id).get(kind, 0) + _int(count, 'count', low=1)
+                self.db.execute(
+                    'INSERT INTO garage_mystery_items VALUES (?,?,?) '
+                    'ON CONFLICT(account_id, kind) DO UPDATE SET count=excluded.count',
+                    (account_id, kind, _int(total, 'count')))
+                ctx.changed = True
+            for grade, count in reward.xp_certificates.items():
+                self._change_certificates(ctx, grade, _int(count, 'count', low=1))
+            for kind, count in reward.boxes.items():
+                if kind not in STORAGE_CHESTS or kind in TANK_CERTIFICATES:
+                    raise ValueError('Unknown reward box')
+                self._add_container(ctx, kind, count)
+            for kind, count in reward.tank_certificates.items():
+                if kind not in TANK_CERTIFICATES:
+                    raise ValueError('Unknown vehicle certificate')
+                self._add_container(ctx, kind, count)
+            for vehicle, _ in reward.vehicles:
+                cd = _int(vehicle['type_cd'], 'type_cd')
+                owned = self.db.execute(
+                    'SELECT 1 FROM garage_vehicles WHERE account_id=? AND type_cd=?',
+                    (account_id, cd)).fetchone()
+                added.append(not owned)
+                if owned:
+                    continue
+                descriptor, shells = self._checked(cd, vehicle['inventory'])
+                self._grant(ctx, cd, descriptor, shells, _config(vehicle.get('configuration')),
+                            _ints(vehicle.get('researched', ()), 'researched'))
+                if cd in reward.vehicle_paints:
+                    # Only new vehicles get the bundle setup. A duplicate must
+                    # preserve the player's paint, equipment and seasonal slots.
+                    inventory_id, = self.db.execute(
+                        'SELECT inventory_id FROM garage_vehicles WHERE account_id=? AND type_cd=?',
+                        (account_id, cd)).fetchone()
+                    loadout = default_loadout()
+                    loadout['unlocked'] = (1 << len(loadout['devices'])) - 1
+                    self._save_loadout(account_id, inventory_id, loadout)
+                    self.db.execute('INSERT INTO garage_camouflage VALUES (?,?,?)',
+                                    (account_id, inventory_id, _int(reward.vehicle_paints[cd], 'paint', low=1)))
+                self.db.execute('INSERT OR IGNORE INTO garage_catalog_grants VALUES (?,?)',
+                                (account_id, cd))
+            gold, credits, _ = reward.settled_amounts(added)
+            for key, amount in (('gold', gold), ('credits', credits)):
+                if amount:
+                    ctx.progress[key] = min(MAX_INT, ctx.progress.get(key, 0) + amount)
+                    ctx.changed = True
+            if free_xp:
+                self.db.execute('UPDATE garage_profiles SET free_xp=min(?, free_xp+?) WHERE account_id=?',
+                                (MAX_INT, free_xp, account_id))
+                ctx.changed = True
+
+        snapshot = self._run(account_id, None, dict(op='grant_reward'), action)
+        return snapshot, added
+
+    def grant_reward(self, account_id, *, gold=0, credits=0, free_xp=0,
+                     vehicle=None, compensation=0, price_gold=0):
+        """Single-vehicle interface used by resource and individual vehicle grants."""
+        reward = GarageReward(gold, credits, free_xp)
+        if vehicle is not None:
+            reward.vehicles.append((vehicle, {'gold': compensation}))
+        snapshot, added = self.grant_bundle(account_id, lambda _: reward, price_gold=price_gold)
+        return snapshot, any(added)
+
+    def grant_resources(self, account_id, *, gold=0, credits=0, free_xp=0, price_gold=0):
+        return self.grant_reward(account_id, gold=gold, credits=credits, free_xp=free_xp,
+                                 price_gold=price_gold)[0]
+
+    def spend_currency(self, account_id, *, gold=0, credits=0):
+        def action(ctx):
+            self._require(ctx)
+            ctx.charge_gold(gold)
+            ctx.charge(_int(credits, 'credits'))
+        return self._run(account_id, None, dict(op='spend_currency'), action)
+
+    def grant_single_vehicle(self, account_id, entry):
+        """Grant one catalog vehicle if not owned yet. Returns (snapshot, added)."""
+        return self.grant_reward(account_id, vehicle=entry)
+
+    def reset_to_starter(self, account_id, starter_entry, *, gold=100_000, credits=10_000_000,
+                         free_xp=0, price_gold=0):
+        """Reset an account to a clean starter vehicle and progression mode."""
+        type_cd = _int(starter_entry['type_cd'], 'type_cd')
+        researched = _ints(starter_entry.get('researched', ()), 'researched')
+        descriptor, shells = self._checked(type_cd, starter_entry['inventory'])
+        configuration = _config(starter_entry.get('configuration'))
+        gold = _int(gold, 'gold', low=0)
+        credits = _int(credits, 'credits', low=0)
+        free_xp = _int(free_xp, 'free_xp', low=0)
+        def action(ctx):
+            self._require(ctx)
+            ctx.charge_gold(price_gold)
+            # Preserve the starter's identity in the live vehicle carousel.
+            current = self.db.execute(
+                'SELECT inventory_id FROM garage_vehicles WHERE account_id=? AND type_cd=?',
+                (account_id, type_cd)).fetchone()
+            next_id = current[0] if current else self._allocate_inventory_id(account_id)
+            for table in (
+                'garage_camouflage_slots', 'garage_camouflage', 'garage_attachments',
+                'garage_loadouts', 'garage_ammo_prefs', 'garage_vehicles',
+                'garage_research', 'garage_catalog_grants', 'garage_type_xp', 'garage_container_charms',
+                'garage_containers', 'garage_xp_certificates', 'garage_mystery_items',
+            ):
+                self.db.execute(f'DELETE FROM {table} WHERE account_id=?', (account_id,))
+            self.db.execute('INSERT INTO garage_vehicles VALUES (?,?,?,?,?,?,0)',
+                            (account_id, next_id, type_cd, descriptor, _dump(shells), _dump(configuration)))
+            self.db.execute(
+                'INSERT INTO garage_profiles VALUES (?,?,?) '
+                'ON CONFLICT(account_id) DO UPDATE SET selected_id=excluded.selected_id, free_xp=excluded.free_xp',
+                (account_id, next_id, free_xp),
+            )
+            self.db.execute(
+                'INSERT INTO garage_account_modes VALUES (?,1) '
+                'ON CONFLICT(account_id) DO UPDATE SET starter_mode=1',
+                (account_id,),
+            )
+            self._add_research(ctx, researched)
+            ctx.inventory['descriptor'] = descriptor
+            ctx.inventory['shells'] = shells
+            ctx.progress['gold'] = min(MAX_INT, gold)
+            ctx.progress['credits'] = min(MAX_INT, credits)
+            if 'premium_expiry' in ctx.progress:
+                ctx.progress['premium_expiry'] = 0
+            ctx.changed = True
+        return self._run(account_id, None, dict(op='reset_to_starter'), action)
+
     # -- mutations -----------------------------------------------------
-    def provision_catalog(self, account_id, entries):
+    def provision_catalog(self, account_id, entries, *, restore=False, price_gold=0):
         """Grant each catalog type once; later sales must stay sold.
 
         Existing vehicles retain IDs/configuration/XP. Missing types restore
@@ -722,8 +1056,19 @@ class GarageStore:
         inventory commit together, without per-vehicle transactions/receipts.
         """
         entries = tuple(entries)
+        granted = []
+
         def action(ctx):
             self._require(ctx)
+            ctx.charge_gold(price_gold)
+            if restore:
+                # The explicit Unlock All pack also restores previously sold
+                # vehicles. Ordinary provisioning on login honors the ledger.
+                if not entries:
+                    raise ValueError('Vehicle catalog is empty')
+                self.db.execute('DELETE FROM garage_catalog_grants WHERE account_id=?', (account_id,))
+                self.db.execute('DELETE FROM garage_account_modes WHERE account_id=?', (account_id,))
+                ctx.changed = True
             applied = {r[0] for r in self.db.execute(
                 'SELECT type_cd FROM garage_catalog_grants WHERE account_id=?', (account_id,))}
             existing_research = {r[0] for r in self.db.execute(
@@ -740,13 +1085,22 @@ class GarageStore:
                     continue
                 descriptor, shells = self._checked(type_cd, entry['inventory'])
                 configuration = _config(entry.get('configuration'))
-                self._grant(ctx, type_cd, descriptor, shells, configuration, researched)
+                if self._grant(ctx, type_cd, descriptor, shells, configuration, researched):
+                    granted.append(type_cd)
                 existing_research.update(researched)
                 self.db.execute('INSERT INTO garage_catalog_grants VALUES (?,?)', (account_id, type_cd))
                 applied.add(type_cd)
             if extra_research:
                 self._add_research(ctx, extra_research)
-        return self._run(account_id, None, dict(op='provision_catalog'), action)
+            if restore and not granted and price_gold:
+                # A repeat Unlock All with no missing tanks returns the price
+                # in the same transaction. Its native receipt shows the refund.
+                ctx.progress['gold'] += price_gold
+
+        snapshot = self._run(account_id, None, dict(op='provision_catalog'), action)
+        if restore:
+            snapshot['granted_types'] = granted
+        return snapshot
 
     def migrate_catalog(self, account_id, convert, unlocks, shell_changes):
         """Upgrade 11.21 modules and ammunition before granting 11.22 vehicles."""
@@ -843,6 +1197,7 @@ class GarageStore:
         else:
             self._insert_vehicle(ctx, type_cd, descriptor, shells, configuration)
             self._add_research(ctx, sorted({type_cd, *items}))
+        return not owned
 
     def select_vehicle(self, account_id, inventory_id, *, operation_id=None):
         def action(ctx):

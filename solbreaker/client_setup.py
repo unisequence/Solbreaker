@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 
 from .connection import REGIONS, atomic_write, connect_client
@@ -11,6 +12,56 @@ from .resource_copy import activate_no_replace, copy_resource_tree, resource_tre
 from .resource_source import CLIENT_DEPOT_REQUIRED, inspect_game, lacks_client_resources
 from .setup_progress import report, report_copy, report_link
 from .staging import temporary_build
+
+
+def proton_script(proton):
+    """Launch the lab executable in its own Proton prefix without Steam's app bootstrap."""
+    # Proton 'run' goes through steam.exe. It can replace STEAM_COMPAT_DATA_PATH
+    # with Steam's compatdata/444200 even when the initial WINEPREFIX is private.
+    # getcompatpath performs Proton's prefix setup, which runinprefix skips.
+    return """#!/usr/bin/env bash
+set -euo pipefail
+cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")"
+proton=""" + shlex.quote(str(proton)) + """
+unset SteamAppId SteamGameId SteamOverlayGameId STEAM_COMPAT_APP_ID WINEPREFIX
+unset STEAM_COMPAT_MEDIA_PATH STEAM_COMPAT_SHADER_PATH STEAM_COMPAT_INSTALL_PATH
+export STEAM_COMPAT_DATA_PATH="$PWD/runtime/proton"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$PWD/runtime/steam"
+for path in runtime runtime/proton runtime/proton/pfx runtime/steam; do
+    if [[ -L "$path" ]]; then
+        echo "Expected a private lab directory: $path" >&2
+        exit 1
+    fi
+done
+mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH"
+export PROTON_USE_XALIA=0 DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1
+export WINEDLLOVERRIDES="d3d11=n,b;dxgi=n,b;steamclient,steamclient64,lsteamclient,lsteamclient64=${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+cd client
+"$proton" getcompatpath "$PWD" >/dev/null
+exec "$proton" runinprefix "$PWD/wotblitz.exe" "$@"
+"""
+
+
+def upgrade_proton_script(script, proton):
+    """Migrate only Solbreaker's stock Linux wrapper. Preserve custom launchers."""
+    if not proton or not script.is_file() or script.is_symlink():
+        return
+    lines = script.read_bytes().splitlines()
+    if len(lines) != 10 or not lines[4].startswith(b'export STEAM_COMPAT_CLIENT_INSTALL_PATH='):
+        return
+    if lines[:4] != [b'#!/usr/bin/env bash', b'set -euo pipefail',
+                     b'cd -- "$(dirname -- "${BASH_SOURCE[0]}")"',
+                     b'export STEAM_COMPAT_DATA_PATH="$PWD/runtime/proton"']:
+        return
+    if lines[5:-1] != [b'export SteamAppId=444200 SteamGameId=444200',
+                       b'export WINEDLLOVERRIDES="d3d11=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"',
+                       b'mkdir -p "$STEAM_COMPAT_DATA_PATH"', b'cd client']:
+        return
+    launch = f'exec {shlex.quote(str(proton))} run "$PWD/wotblitz.exe"'.encode()
+    if lines[-1] not in (launch, launch + b' "$@"'):
+        return
+    atomic_write(script, proton_script(proton).encode())
+    script.chmod(0o755)
 
 
 def prepare(game, destination, profile, *, windows=False, proton=None, steam=None):
@@ -28,12 +79,12 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
     if destination == game or game in destination.parents or destination in game.parents:
         raise ValueError('Client directory must be separate from game resources')
     if not windows:
-        if proton is None or steam is None:
-            raise ValueError('Linux client preparation requires --proton and --steam')
+        # Older launchers still pass --steam. No Steam installation or app prefix is needed.
+        if proton is None:
+            raise ValueError('Linux client preparation requires --proton')
         proton = Path(proton).expanduser().resolve(strict=True)
-        steam = Path(steam).expanduser().resolve(strict=True)
-        if not proton.is_file() or not steam.is_dir():
-            raise ValueError('Provide an installed Proton executable and Steam directory')
+        if not proton.is_file():
+            raise ValueError('Provide an installed Proton executable')
     destination.parent.mkdir(parents=True, exist_ok=True)
     shared = (windows and is_managed_source(game) and
               game.stat().st_dev == destination.parent.stat().st_dev)
@@ -110,15 +161,7 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
             (stage/'start-client.cmd').write_bytes(
                 b'@echo off\r\nset SteamAppId=444200\r\nset SteamGameId=444200\r\ncd /d "%~dp0client"\r\nstart "" "wotblitz.exe"\r\n')
         else:
-            import shlex
-            script = ('#!/usr/bin/env bash\nset -euo pipefail\n'
-                      'cd -- "$(dirname -- "${BASH_SOURCE[0]}")"\n'
-                      'export STEAM_COMPAT_DATA_PATH="$PWD/runtime/proton"\n'
-                      f'export STEAM_COMPAT_CLIENT_INSTALL_PATH={shlex.quote(str(steam))}\n'
-                      'export SteamAppId=444200 SteamGameId=444200\n'
-                      'export WINEDLLOVERRIDES="d3d11=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"\n'
-                      'mkdir -p "$STEAM_COMPAT_DATA_PATH"\ncd client\n'
-                      f'exec {shlex.quote(str(proton))} run "$PWD/wotblitz.exe" "$@"\n')
+            script = proton_script(proton)
             (stage/'start-client.sh').write_text(script, encoding='utf-8')
             (stage/'start-client.sh').chmod(0o755)
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
@@ -146,8 +189,7 @@ def prepare_replacement(lab, manifest, game, folder, settings):
     atomic_write(connection, json.dumps(profile).encode())
     windows = manifest['resource_policy'] == 'copy'
     incoming = folder/'incoming'
-    options = {} if windows else dict(proton=manifest.get('proton') or settings.proton,
-                                      steam=settings.steam)
+    options = {} if windows else dict(proton=manifest.get('proton') or settings.proton)
     prepare(game, incoming, connection, windows=windows, **options)
     if not windows or settings.map_lighting != 'original':
         refresh_client_resources(incoming, ensure_lab(incoming)[1], settings.map_lighting)
