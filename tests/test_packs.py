@@ -301,18 +301,18 @@ class PackTests(unittest.TestCase):
                 pack_id='compat-pack',
                 name='Compatible Pack',
                 version='1.0.0',
-                compatibility={'solbreaker': '>=0.8.0-alpha.2, <0.9.0', 'blitz': '11.22'},
+                compatibility={'solbreaker': '>=0.8.0-alpha.2, <9.0.0', 'blitz': '11.22'},
                 files={'Data/3d/Tanks/USA/extra.bin': b'ok'},
             )
             manifest = inspect_pack(compatible)
             self.assertEqual(manifest['schema'], 2)
             self.assertIsNone(check_pack_compatibility(manifest, solbreaker_version='0.8.0a2', blitz_build='11.22.0.1379_7407169'))
-            self.assertIsNone(check_pack_compatibility(manifest, solbreaker_version='0.8.0', blitz_build='11.22.0.1379_7407169'))
+            self.assertIsNone(check_pack_compatibility(manifest, solbreaker_version='0.9.0', blitz_build='11.22.0.1379_7407169'))
             self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='0.7.2', blitz_build='11.22.0.1379_7407169'))
-            self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='0.9.0a1', blitz_build='11.22.0.1379_7407169'))
+            self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='9.0.0a1', blitz_build='11.22.0.1379_7407169'))
             self.assertIsNotNone(check_pack_compatibility(manifest, solbreaker_version='0.8.0a2', blitz_build='11.21.0.1235_7376187'))
             rec = install_pack(lab, compatible)
-            self.assertEqual(rec['compatibility'], {'solbreaker': '>=0.8.0-alpha.2, <0.9.0', 'blitz': '11.22'})
+            self.assertEqual(rec['compatibility'], {'solbreaker': '>=0.8.0-alpha.2, <9.0.0', 'blitz': '11.22'})
 
             too_new = build_pack(
                 Path(tmp) / 'future.sbpack',
