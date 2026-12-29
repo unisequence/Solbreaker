@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -14,12 +15,14 @@ import webbrowser
 from zipfile import ZipFile
 
 from . import builder, extractor
+from .custom_mesh import CustomStore, MAX_IMPORT_BYTES, encode_webp, is_custom, preview_payload
 from .recipe import MAX_RECIPE, PARTS, STATS, TRANSFORMS, export_recipe, fields, normalize, parse_json
 
 STATIC = Path(__file__).with_name('static')
 FILES = {'index.html': 'text/html', 'workshop.css': 'text/css',
          'editor.js': 'text/javascript', 'viewer.js': 'text/javascript'}
 MAX_BODY = 6 << 20
+MAX_IMPORT_BODY = (MAX_IMPORT_BYTES * 4 // 3) + 65536
 LOG = logging.getLogger(__name__)
 
 
@@ -38,6 +41,7 @@ class WorkshopServer(ThreadingHTTPServer):
         self.textures = set()
         self.pending = {}
         self.meshes = OrderedDict()
+        self.custom_meshes = CustomStore()
         self.assets = threading.Lock()
         self.build_lock = threading.Lock()
         self.closing = threading.Event()
@@ -124,7 +128,7 @@ class WorkshopHandler(BaseHTTPRequestHandler):
             if len(dict(query)) != len(query):
                 raise ValueError('Duplicate query field')
             if post:
-                if query or route.path not in ('/api/build', '/api/recipe'):
+                if query or route.path not in ('/api/build', '/api/recipe', '/api/import_mesh'):
                     return self.fail(404, 'Unknown endpoint')
                 return self._post(route.path)
             self._get(route.path, dict(query))
@@ -160,11 +164,29 @@ class WorkshopHandler(BaseHTTPRequestHandler):
             return self.send_json({'count': len(tanks), 'tanks': tanks})
         if path == '/api/texture':
             rel = query.get('path', '')
-            if set(query) != {'path'} or rel not in app.textures:
+            if set(query) != {'path'}:
+                return self.fail(400, 'Unknown texture reference')
+            if is_custom(rel):
+                cm = app.custom_meshes.get(rel)
+                if cm is None:
+                    return self.fail(400, 'Unknown custom texture')
+                return self.send_data(encode_webp(cm), 'image/webp')
+            if rel not in app.textures:
                 return self.fail(400, 'Unknown texture reference')
             return self.send_data(extractor.decode_texture_webp(app.game_dir, rel), 'image/webp')
         if path in ('/api/stats', '/api/mesh', '/api/portrait'):
             tank = query.get('tank')
+            if is_custom(tank):
+                cm = app.custom_meshes.get(tank)
+                if cm is None:
+                    return self.fail(400, 'Unknown custom model')
+                if path == '/api/portrait':
+                    fields(query, {'tank'}, 'query')
+                    return self.send_data(encode_webp(cm), 'image/webp')
+                if path == '/api/mesh':
+                    fields(query, {'tank', 'part', 'variant'}, 'query')
+                    return self.send_json(preview_payload(cm))
+                return self.fail(400, 'Unknown tank')
             if not any(row['id'] == tank for row in extractor.list_tanks(app.game_dir)):
                 return self.fail(400, 'Unknown tank')
             if path == '/api/portrait':
@@ -191,20 +213,34 @@ class WorkshopHandler(BaseHTTPRequestHandler):
                 or len(lengths[0]) > 9 or 'Transfer-Encoding' in self.headers):
             return self.fail(400, 'Invalid body length')
         size = int(lengths[0])
-        if size > (MAX_RECIPE if path == '/api/recipe' else MAX_BODY):
+        limit = MAX_RECIPE if path == '/api/recipe' else (MAX_IMPORT_BODY if path == '/api/import_mesh' else MAX_BODY)
+        if size > limit:
             return self.fail(413, 'Request too large')
         raw = self.rfile.read(size)
         if len(raw) != size:
             return self.fail(400, 'Incomplete request')
         body = parse_json(raw)
+        if path == '/api/import_mesh':
+            fields(body, {'name', 'data'}, 'import_mesh')
+            name = body.get('name')
+            data_b64 = body.get('data')
+            if not isinstance(name, str) or not isinstance(data_b64, str):
+                raise ValueError('Expected name and base64 data')
+            try:
+                raw_model = base64.b64decode(data_b64, validate=True)
+            except ValueError as exc:
+                raise ValueError('Invalid base64 model data') from exc
+            cm = app.custom_meshes.put(raw_model, name)
+            return self.send_json({'id': cm.key, 'name': cm.name, 'mesh': preview_payload(cm)})
         if path == '/api/recipe':
             validated = normalize(body)
-            builder.validate_donors(app.game_dir, validated)
+            builder.validate_donors(app.game_dir, validated, custom_meshes=app.custom_meshes.snapshot())
             for role in PARTS:
                 spec = validated[role]
                 extractor.choose(app.game_dir, spec['tank'], role, spec['variant'])
             for spec in validated['extras']:
-                extractor.choose(app.game_dir, spec['tank'], spec['part'], spec['variant'])
+                if not is_custom(spec['tank']):
+                    extractor.choose(app.game_dir, spec['tank'], spec['part'], spec['variant'])
             return self.send_data(export_recipe(validated), 'application/json; charset=utf-8')
         fields(body, {'recipe', 'icon', 'hudIcon', 'install'}, 'build')
         if type(body.get('install', False)) is not bool:
@@ -218,7 +254,8 @@ class WorkshopHandler(BaseHTTPRequestHandler):
         try:
             if app.closing.is_set():
                 return self.fail(503, 'Workshop closing')
-            args = dict(icon=body.get('icon'), hud_icon=body.get('hudIcon'), pending=app.pending.values())
+            args = dict(icon=body.get('icon'), hud_icon=body.get('hudIcon'),
+                        pending=app.pending.values(), custom_meshes=app.custom_meshes.snapshot())
             if body.get('install'):
                 target = builder.publish(app.game_dir, app.packs_dir, document, lab=app.lab, **args)
                 return self.send_json(dict(file=target.name, installed=app.lab is not None))

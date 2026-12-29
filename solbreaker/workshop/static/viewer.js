@@ -23,7 +23,9 @@ function child(parent, p, anchor = zero) {
     const pitch = [1,0,0,0, 0,cx,sx,0, 0,-sx,cx,0, 0,0,0,1];
     const roll = [cz,sz,0,0, -sz,cz,0,0, 0,0,1,0, 0,0,0,1];
     const m = multiply(multiply(yaw, pitch), roll);
-    for (let i=0; i<12; ++i) m[i] *= p.scale;
+    const sc = p.scale ?? 1;
+    const kx = (p.sx ?? 1) * sc, ky = (p.sy ?? 1) * sc, kz = (p.sz ?? 1) * sc;
+    for (let i=0; i<4; ++i) { m[i] *= kx; m[i+4] *= ky; m[i+8] *= kz; }
     m.splice(12, 3, ...plus(anchor, [p.dx, p.dy, p.dz]));
     return multiply(parent, m);
 }
@@ -139,7 +141,23 @@ uniform sampler2D paint, normals, surface;
 uniform highp sampler2DShadow depthMap;
 uniform int floorMode;
 uniform float icon, portraitHeight, trackScroll;
+uniform vec3 tint;
 out vec4 color;
+vec3 applyTint(vec3 c, vec3 t) {
+    if (abs(t.x) < .001 && abs(t.y - 1.) < .001 && abs(t.z - 1.) < .001) return c;
+    vec4 K = vec4(0., -1./3., 2./3., -1.);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1e-10;
+    vec3 hsv = vec3(abs(q.z + (q.w - q.y) / (6. * d + e)), d / (q.x + e), q.x);
+    hsv.x = fract(hsv.x + t.x / 360.);
+    hsv.y = clamp(hsv.y * t.y, 0., 1.);
+    hsv.z = clamp(hsv.z * t.z, 0., 1.);
+    vec4 K2 = vec4(1., 2./3., 1./3., 3.);
+    vec3 p2 = abs(fract(hsv.xxx + K2.xyz) * 6. - K2.www);
+    return hsv.z * mix(K2.xxx, clamp(p2 - K2.xxx, 0., 1.), hsv.y);
+}
 
 float visibility(){
     vec3 sc = shadowCoord;
@@ -172,7 +190,7 @@ void main(){
     vec2 uv = st + vec2(0., trackScroll);
     vec4 sampleColor = texture(paint, uv);
     if(sampleColor.a < .35) discard;
-    vec3 base = pow(sampleColor.rgb,vec3(2.2));
+    vec3 base = pow(applyTint(sampleColor.rgb, tint), vec3(2.2));
     vec2 xy = texture(normals, uv).rg * 2. - 1.;
     vec3 mapped = vec3(xy, sqrt(max(1.-dot(xy,xy),.001)));
     vec3 N = normalize(mat3(normalize(t),normalize(b),normalize(n)) * mapped);
@@ -222,7 +240,7 @@ function program(gl, fragment) {
     if (!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
     gl.useProgram(p);
     const u = {p};
-    for (const key of ['vp','model','eye','lightDir','lightVP','bounds','center','floorMode','icon','portraitHeight','trackScroll']) {
+    for (const key of ['vp','model','eye','lightDir','lightVP','bounds','center','floorMode','icon','portraitHeight','trackScroll','tint']) {
         u[key] = gl.getUniformLocation(p,key);
     }
     ['paint','normals','surface','depthMap'].forEach((name,slot) => {
@@ -542,9 +560,31 @@ export class Viewer {
         this.gunStart = endOf(2);
         this.gunEnd = endOf(3);
         this.vertices = new Float32Array(endOf(Infinity));
+        this.recoil = null;
+        this.muzzleFlash = null;
         this.resetPreview(false);
         this.place(recipe,true);
         return warnings;
+    }
+
+    triggerRecoil(caliber = 120, mass = 50) {
+        if (!this.lastRecipe || !this.meshes) return;
+        let minZ = 0, mx = 0, my = 0;
+        for (const batch of this.batches) {
+            if (batch.part !== 3) continue;
+            const d = batch.data;
+            for (let i = 0; i < d.length; i += 12) {
+                if (d[i+2] < minZ) { minZ = d[i+2]; mx = d[i]; my = d[i+1]; }
+            }
+        }
+        this.recoil = {
+            start: performance.now(),
+            kick: clamp(caliber / 300, 0.14, 0.55),
+            rock: clamp((caliber / Math.max(15, mass)) * 0.75, 0.6, 4.5),
+            tip: [mx, my, minZ - 0.12],
+            radius: clamp(caliber / 4.2, 20, 62),
+        };
+        this.draw();
     }
 
     triggerAssemblyAnim(spin = false) {
@@ -560,28 +600,30 @@ export class Viewer {
 
     resetPreview(redraw = true) {
         this.preview = {hullYaw: 0, turretYaw: 0, gunPitch: 0, trackScroll: 0, pitchRock: 0};
-        if (redraw && this.lastRecipe) this.applyPreview();
+        if (redraw && this.lastRecipe) { this.applyPreview(); this.draw(); }
     }
 
     setPreview(patch) {
         Object.assign(this.preview, patch);
         this.applyPreview();
+        this.draw();
     }
 
-    applyPreview() {
+    applyPreview(kickZ = 0, extraRock = 0) {
         if (!this.lastRecipe || !this.meshes) return;
         const p = this.preview;
         const r = structuredClone(this.lastRecipe);
         r.chassis.yaw = (r.chassis.yaw || 0) + p.hullYaw;
         r.turret.yaw = (r.turret.yaw || 0) + p.turretYaw;
         r.gun.pitch = (r.gun.pitch || 0) + p.gunPitch;
-        if (p.pitchRock) r.hull.pitch = (r.hull.pitch || 0) + p.pitchRock;
+        if (kickZ) r.gun.dz = (r.gun.dz || 0) + kickZ;
+        const rock = (p.pitchRock || 0) + extraRock;
+        if (rock) r.hull.pitch = (r.hull.pitch || 0) + rock;
         const chain = framesWithParents(r, this.meshes);
         this.partFrames = chain.frames;
         this.parentFrames = chain.parents;
         for (const batch of this.batches) batch.model = chain.frames[batch.part];
         this.light = null;
-        this.draw();
     }
 
     animateCamera(target, duration = 320) {
@@ -624,8 +666,11 @@ export class Viewer {
         const lo = [Infinity,Infinity,Infinity], hi = times(lo,-1);
         let cursor = 0;
         const undercarriage = this.batches.filter(b => b.part === 0);
+        const specs = [recipe.chassis, recipe.hull, recipe.turret, recipe.gun, ...recipe.extras];
         for (const batch of this.batches) {
             const m = batch.model = matrices[batch.part];
+            const sp = specs[batch.part];
+            batch.tint = sp ? [sp.hue ?? 0, sp.sat ?? 1, sp.val ?? 1] : [0, 1, 1];
             const d = batch.data;
             for (let i=0; i<d.length; i+=12) {
                 for (let j=0; j<3; ++j) {
@@ -778,6 +823,29 @@ export class Viewer {
             const elapsed = now - this.dropAnim.start;
             if (elapsed >= this.dropAnim.duration + 180) this.dropAnim = null;
             else keepAnimating = true;
+        }
+        if (this.recoil) {
+            const t = (now - this.recoil.start) / 1000;
+            if (t >= 0.65) {
+                this.recoil = null;
+                this.muzzleFlash = null;
+                this.applyPreview(0, 0);
+            } else {
+                const kickZ = this.recoil.kick * Math.exp(-t * 9.5) * Math.sin(Math.min(1, t * 22) * Math.PI * 0.5);
+                const rockDeg = this.recoil.rock * Math.exp(-t * 5.4) * Math.sin(t * 14);
+                this.applyPreview(kickZ, rockDeg);
+                if (t < 0.12 && this.partFrames?.[3]) {
+                    const m = this.partFrames[3], [tx, ty, tz] = this.recoil.tip;
+                    this.muzzleFlash = {
+                        pos: [m[0]*tx + m[4]*ty + m[8]*tz + m[12], m[1]*tx + m[5]*ty + m[9]*tz + m[13], m[2]*tx + m[6]*ty + m[10]*tz + m[14]],
+                        alpha: 1 - t / 0.12,
+                        radius: this.recoil.radius,
+                    };
+                } else {
+                    this.muzzleFlash = null;
+                }
+                keepAnimating = true;
+            }
         }
         const aspect = c.clientWidth/c.clientHeight, dpr = Math.min(2,window.devicePixelRatio || 1);
         if (Math.abs(aspect-this.aspect) > .01) this.fit();
@@ -994,6 +1062,9 @@ export class Viewer {
             gl.uniformMatrix4fv(shader.model,false,model);
             if (shader.trackScroll) {
                 gl.uniform1f(shader.trackScroll, batch.isTrack ? this.preview.trackScroll : 0);
+            }
+            if (shader.tint) {
+                gl.uniform3fv(shader.tint, batch.tint || [0, 1, 1]);
             }
             for (let i=0; i<textureCount; ++i) {
                 gl.activeTexture(gl.TEXTURE0+i);

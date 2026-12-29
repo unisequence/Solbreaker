@@ -3,7 +3,10 @@ import {Viewer} from './viewer.js';
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const roles = ['chassis','hull','turret','gun'];
-const transformKeys = ['dx','dy','dz','yaw','pitch','roll','scale'];
+const transformKeys = ['dx','dy','dz','yaw','pitch','roll','scale','sx','sy','sz','hue','sat','val'];
+const MAX_EXTRAS = 24, MAX_RECIPE = 65536;
+const VEHICLE_CLASSES = ['lightTank','mediumTank','heavyTank','AT-SPG'];
+const SHELL_KIND_LIST = ['ARMOR_PIERCING','ARMOR_PIERCING_CR','HOLLOW_CHARGE','HIGH_EXPLOSIVE','ATGM'];
 const tiers = ['','I','II','III','IV','V','VI','VII','VIII','IX','X','XI'];
 const strings = {
     app:['3D-мастерская','3D workshop'], open:['Открыть рецепт','Open recipe'],
@@ -13,7 +16,10 @@ const strings = {
     chassis:['Ходовая','Chassis'], hull:['Корпус','Hull'], turret:['Башня','Turret'], gun:['Орудие','Gun'],
     fixed:['Без башни · каземат','Turretless · casemate'], pivot:['Крепление орудия','Gun mount'],
     extras:['Детали','Attachments'], add:['Добавить деталь','Add attachment'],
+    importModel:['.glb / .obj','.glb / .obj'], importModelTip:['Импорт своей 3D-модели (.glb / .obj)','Import custom 3D model (.glb / .obj)'],
+    importing:['Импортирую 3D-модель…','Importing 3D model…'], imported:['3D-модель добавлена','3D model imported'],
     extra:['Деталь','Attachment'], parent:['Привязка','Attach to'], remove:['Убрать деталь','Remove attachment'],
+    duplicate:['Дублировать деталь','Duplicate attachment'], mirrorX:['Отразить по X','Mirror across X'],
     visual:['Декоративная деталь. На броню и массу не влияет.','Cosmetic only. No effect on armor or weight.'],
     ground:['Ходовая стоит на грунте. Для смещения всей надстройки выбери корпус.',
             'The chassis stays on the ground. Select the hull to move the superstructure.'],
@@ -31,12 +37,27 @@ const strings = {
     move:['Смещение','Position'], angles:['Поворот','Rotation'], scale:['Масштаб','Scale'],
     yaw:['Курс','Yaw'], pitch:['Тангаж','Pitch'], roll:['Крен','Roll'],
     dx:['Вправо','Right'], dy:['Вверх','Up'], dz:['Назад','Back'],
+    sx:['Масштаб X','Scale X'], sy:['Масштаб Y','Scale Y'], sz:['Масштаб Z','Scale Z'],
+    color:['Цвет и тон','Color & tint'], hue:['Оттенок','Hue'], sat:['Насыщ.','Sat.'], val:['Яркость','Light'],
+    applyAllColor:['На весь танк','Apply to all'],
     performance:['Характеристики','Specifications'], firepower:['Вооружение','Armament'],
     stabilization:['Стабилизация','Stabilization'],
     mobility:['Подвижность','Mobility'], armor:['Живучесть и броня','Survivability & armor'],
     statsInfo:['Базовые ТТХ без бонусов экипажа и оборудования. Переключатель выше позволяет править каждый тип снаряда отдельно.',
                'Base stats before crew and equipment bonuses. Use the shell switcher above to edit each round separately.'],
     shellAP:['ББ','AP'], shellAPCR:['БП','APCR'], shellHEAT:['КС','HEAT'], shellHE:['ОФ','HE'], shellATGM:['ПТУР','ATGM'],
+    shellKind:['Тип снаряда','Shell type'], donorDefault:['По умолчанию (донор)','Default (donor)'],
+    explosionRadius:['Радиус осколков','Splash radius'],
+    burstCount:['Выстрелов в очереди','Burst count'], burstInterval:['Интервал очереди','Burst interval'],
+    autoreloader:['Дозарядка (autoreloader)','Autoreloader (pump)'],
+    modeSingle:['Цикл','Single'], modeClip:['Барабан','Clip'], modeBurst:['Очередь','Burst'], modePump:['Дозарядка','Auto'],
+    salvoTest:['Залп','Test'], salvoStop:['Стоп','Stop'],
+    clipAlpha:['За барабан','Clip'], dumpTime:['Разрядка','Dump'],
+    arcPitch:['УВН','Pitch'], arcYaw:['УГН','Traverse'], arcFixed:['фикс','locked'],
+    salvoShot:['Выстрел','Shot'], salvoReload:['Перезарядка','Reloading'], salvoReady:['Готово к бою','Ready'],
+    identityAudio:['Принадлежность и звук','Identity & audio'],
+    nationLabel:['Нация','Nation'], classLabel:['Класс техники','Vehicle class'],
+    soundGun:['Звук орудия','Gun sound'], soundEngine:['Звук двигателя','Engine sound'],
     crewReload:['Экипаж 100% без оборудования','100% crew, no equipment'],
     dpmLabel:['Расчётный ДПМ (база)','Estimated DPM (base)'],
     pwrLabel:['Удельная мощность','Power-to-weight'],
@@ -69,7 +90,7 @@ const strings = {
     restart:['Запусти локальный сервер заново, чтобы обновить ангар.','Restart the local server to refresh your garage.'],
     stored:['Пак сохранён','Pack saved'], ready:['Рецепт загружен','Recipe loaded'],
     invalid:['Проверь выделенные поля и названия.','Check highlighted fields and names.'],
-    limit:['Допускается JSON до 16 КБ.','Choose a JSON file up to 16 KB.'],
+    limit:['Допускается JSON до 64 КБ.','Choose a JSON file up to 64 KB.'],
     unavailable:['WebGL 2 недоступен. Для сборки будут использованы иконки корпуса.',
                  'WebGL 2 unavailable. The build will use hull icons.'],
     connection:['Нет связи с мастерской. Проверь, что она открыта в лаунчере.',
@@ -88,10 +109,10 @@ const strings = {
                    'Icon capture failed. Use hull icons or reload the page.'],
 };
 let lang = 'ru', session, tanks = [], index, recipe, viewer, meshes, selected = 2, tab = 'pose', shellTab = 0;
-let proof, timer, errorTimer, choice, busy = false, focusStart, gizmo;
-const history = [], meshCache = new Map();
+let proof, timer, errorTimer, choice, busy = false, focusStart, gizmo, salvoRaf = 0;
+const history = [], meshCache = new Map(), customNames = new Map();
 const tr = key => strings[key]?.[lang === 'ru' ? 0 : 1] ?? key;
-const nameOf = key => index.get(key)?.names[lang] || key;
+const nameOf = key => index.get(key)?.names[lang] || customNames.get(key) || key;
 const fixed = () => recipe.turret.none;
 const specs = () => [...roles.map(k => recipe[k]),...recipe.extras];
 const current = () => specs()[selected];
@@ -165,7 +186,8 @@ function updateLabels() {
     $('lang').textContent = $('lang').lang = lang === 'ru' ? 'EN' : 'RU';
     title($('lang'),tr('changeLanguage'));
     if (!session.install) $('install').querySelector('span').textContent = tr('write');
-    for (const id of ['fit','gridToggle','remove','open','save','download','rename','replace','random']) title($(id),tr(id));
+    for (const id of ['fit','gridToggle','remove','duplicate','mirrorX','open','save','download','rename','replace','random']) title($(id),tr(id));
+    title($('importModel'), tr('importModelTip'));
     for (const [sel,key] of [['[data-gizmo="move"]','gizmoMove'],['[data-gizmo="rotate"]','gizmoRotate'],
                              ['[data-gizmo="scale"]','gizmoScale'],['[data-gizmo="none"]','gizmoNone'],['#snapToggle','gizmoSnap']]) {
         const b = document.querySelector(sel);
@@ -191,7 +213,10 @@ function remember(doc = recipe, picked = selected) {
 }
 function metadata() {
     const h = index.get(recipe.hull.tank);
-    $('type').textContent = [tr(h.nation),tiers[h.tier],tr(fixed() ? 'AT-SPG' : h.class)].join('   /   ');
+    const nat = recipe.nation || h.nation;
+    const tier = recipe.stats?.tier ?? h.tier;
+    const cls = recipe.vehicleClass || (fixed() ? 'AT-SPG' : h.class);
+    $('type').textContent = [tr(nat),tiers[tier] || tier,tr(cls)].join('   /   ');
     $('title').textContent = (lang === 'ru' ? recipe.title : recipe.titleEn) || tr('name');
     if (viewer?.dimensions) {
         const [w,h,l] = viewer.dimensions;
@@ -229,8 +254,8 @@ function modules() {
         $(i<4 ? 'modules' : 'extras').append(row);
     }
     $('fixed').checked = fixed();
-    $('extraCount').textContent = recipe.extras.length+' / 6';
-    $('add').disabled = recipe.extras.length >= 6;
+    $('extraCount').textContent = recipe.extras.length+' / '+MAX_EXTRAS;
+    $('add').disabled = $('importModel').disabled = recipe.extras.length >= MAX_EXTRAS;
 }
 
 function showTab(next) {
@@ -262,21 +287,23 @@ function poseChanged() {
 function numeric(parent, key, initial, unit, kind, value, labelKey = null, maxOverride = null) {
     const stat = kind === 'stat';
     const [min,limit,integer] = (stat ? session.stats : session.transforms)[key];
-    const max = maxOverride ?? (key === 'shellSpeed' ? Math.min(limit, meshes[3].maxShellSpeed ?? limit) : limit);
+    const max = maxOverride ?? limit;
     const range = stat ? null : el('input'), box = el('input');
-    const axis = ['dx','dy','dz'].includes(key) ? key[1] : '';
+    const axis = ['dx','dy','dz','sx','sy','sz'].includes(key) ? key[1] : '';
     const row = el('div','field '+kind);
     const lkey = labelKey || (key === 'tier' ? 'tierStat' : key);
     const caption = el('label',axis,axis ? axis.toUpperCase() : tr(lkey));
     caption.htmlFor = box.id = 'field-'+key;
     if (kind !== 'size') row.append(caption);
-    const name = tr(key)+' ('+min+' … '+max+')';
+    const name = tr(lkey)+' ('+min+' … '+max+')';
     function changed(next) {
         if (stat) {
             if (next === initial) delete recipe.stats[key];
             else recipe.stats[key] = next;
+            if (key === 'tier') metadata();
         } else {
-            current()[key] = next;
+            if (['sx','sy','sz','hue','sat','val'].includes(key) && next === initial) delete current()[key];
+            else current()[key] = next;
             poseChanged();
         }
         box.classList.toggle('changed',next !== initial);
@@ -338,7 +365,9 @@ function poseFields() {
     const spec = current(), role = slot(selected);
     $('moduleName').textContent = label(selected);
     $('donor').textContent = nameOf(spec.tank);
-    $('remove').hidden = $('parents').hidden = selected < 4;
+    const isExtra = selected >= 4;
+    $('remove').hidden = $('duplicate').hidden = $('mirrorX').hidden = $('parents').hidden = !isExtra;
+    $('duplicate').disabled = $('mirrorX').disabled = recipe.extras.length >= MAX_EXTRAS;
     const variants = meshes[selected].variants;
     $('variants').hidden = variants.length <= 1 || selected === 2 && fixed();
     options($('variant'),variants.map((v,i) => [i,(i+1)+' · '+v.replaceAll('_',' ').trim()]),spec.variant);
@@ -351,8 +380,51 @@ function poseFields() {
         const angles = group(panel,'angles','reset');
         for (const key of ['yaw','pitch','roll']) numeric(angles,key,0,'°','angle',spec[key]);
     }
-    numeric(group(panel,'scale','expand'),'scale',1,'×','size',spec.scale);
-    $('mountInfo').textContent = selected >= 4 ? tr('visual') :
+    const scaleSec = group(panel,'scale','expand');
+    numeric(scaleSec,'scale',1,'×','size',spec.scale);
+    for (const key of ['sx','sy','sz']) numeric(scaleSec,key,1,'×','axis',spec[key] ?? 1);
+    const colorSec = group(panel, 'color');
+    const swatches = el('div', 'colorPresets');
+    const presets = [
+        ['#6b7454', 0, 1, 1],
+        ['#c2a46c', -38, 1.15, 1.28],
+        ['#cfd6dc', 0, 0.12, 1.55],
+        ['#2b2d36', 0, 0.25, 0.48],
+        ['#a43b3b', -92, 1.55, 0.95],
+        ['#9878e0', 175, 1.5, 1.15],
+    ];
+    for (const [hex, h, s, v] of presets) {
+        const sw = el('button', 'colorSwatch');
+        sw.style.background = hex;
+        sw.onclick = () => {
+            remember();
+            const cur = current();
+            if (h === 0) delete cur.hue; else cur.hue = h;
+            if (s === 1) delete cur.sat; else cur.sat = s;
+            if (v === 1) delete cur.val; else cur.val = v;
+            poseChanged();
+            syncPoseInputs();
+        };
+        swatches.append(sw);
+    }
+    const applyAll = el('button', 'small applyAll', tr('applyAllColor'));
+    applyAll.onclick = () => {
+        remember();
+        const cur = current();
+        for (const sp of specs()) {
+            for (const k of ['hue', 'sat', 'val']) {
+                if (k in cur) sp[k] = cur[k];
+                else delete sp[k];
+            }
+        }
+        poseChanged();
+    };
+    swatches.append(applyAll);
+    colorSec.append(swatches);
+    numeric(colorSec, 'hue', 0, '°', 'angle', spec.hue ?? 0);
+    numeric(colorSec, 'sat', 1, '×', 'angle', spec.sat ?? 1);
+    numeric(colorSec, 'val', 1, '×', 'angle', spec.val ?? 1);
+    $('mountInfo').textContent = isExtra ? tr('visual') :
         role === 'chassis' ? tr('ground') : selected === 2 && fixed() ? tr('fixedInfo') : '';
 }
 function shellLabel(kind, idx) {
@@ -371,11 +443,12 @@ function statsFields() {
     panel.replaceChildren();
     const [c,h,t,g] = meshes.map(m=>m.stats);
     const yawBase = fixed() ? Math.min(h.yawLimit ?? 10, 180) : (t.yawLimit ?? 180);
-    const shells = g.shells?.length ? g.shells : [{
+    const shells = g.shells?.length ? g.shells.slice(0, 3) : [{
         kind: 'ARMOR_PIERCING', damage: g.damage, moduleDamage: g.moduleDamage ?? 100,
         penetration: g.penetration, caliber: g.caliber ?? 100, shellSpeed: g.shellSpeed, maxSpeed: meshes[3].maxShellSpeed ?? null,
     }];
     if (shellTab >= shells.length) shellTab = 0;
+    if (salvoRaf) { cancelAnimationFrame(salvoRaf); salvoRaf = 0; }
 
     // 1. Survivability & Armor
     const armorSec = group(panel, 'armor');
@@ -389,73 +462,374 @@ function statsFields() {
     // 2. Firepower + Per-Shell Switcher
     const fireSec = group(panel, 'firepower');
     const shellHolder = el('div');
+    let tabButtons = [];
+    const refreshTabs = () => {
+        tabButtons.forEach((btn, idx) => {
+            const s = shells[idx];
+            const ov = recipe.shellKinds?.[idx] || '';
+            const [name, col] = shellLabel(ov || s.kind, idx);
+            const pfx = idx === 0 ? '' : `s${idx}_`;
+            const edited = Boolean(ov) || ['damage','moduleDamage','penetration','caliber','shellSpeed','explosionRadius'].some(k => (pfx + k) in recipe.stats);
+            btn.className = (idx === shellTab ? 'active' : '') + (edited ? ' edited' : '');
+            const dot = el('i');
+            dot.style.background = col;
+            btn.replaceChildren(dot, `${idx + 1} · ${name}`);
+        });
+    };
     const renderShell = () => {
         shellHolder.replaceChildren();
         const s = shells[shellTab];
         const pfx = shellTab === 0 ? '' : `s${shellTab}_`;
+        const kindRow = el('div', 'shellKindRow');
+        const kindLbl = el('label', '', tr('shellKind'));
+        const kindSel = el('select');
+        kindLbl.htmlFor = kindSel.id = 'field-' + pfx + 'kind';
+        const curKind = recipe.shellKinds?.[shellTab] || '';
+        const [donorName] = shellLabel(s.kind, shellTab);
+        options(kindSel, [['', `${tr('donorDefault')} · ${donorName}`], ...SHELL_KIND_LIST.map(k => [k, shellLabel(k, shellTab)[0]])], curKind);
+        kindSel.classList.toggle('changed', Boolean(curKind));
+        kindSel.onchange = () => {
+            remember();
+            const arr = [...(recipe.shellKinds || Array(shells.length).fill(''))];
+            while (arr.length <= shellTab) arr.push('');
+            arr[shellTab] = kindSel.value;
+            if (arr.some(Boolean)) recipe.shellKinds = arr.slice(0, 3);
+            else delete recipe.shellKinds;
+            kindSel.classList.toggle('changed', Boolean(kindSel.value));
+            refreshTabs();
+            updateFireVisuals();
+        };
+        kindRow.append(kindLbl, kindSel);
+        shellHolder.append(kindRow);
         const rows = [
             ['damage', s.damage, ''],
             ['moduleDamage', s.moduleDamage, ''],
             ['penetration', s.penetration, 'mm'],
             ['caliber', s.caliber, 'mm'],
-            ['shellSpeed', s.shellSpeed, 'ms', s.maxSpeed],
+            ['shellSpeed', s.shellSpeed, 'ms'],
+            ['explosionRadius', s.explosionRadius ?? 0, 'm'],
         ];
-        for (const [k, base, unit, maxOv] of rows) {
+        for (const [k, base, unit] of rows) {
             const fullKey = pfx + k;
-            numeric(shellHolder, fullKey, base, tr(unit), 'stat', recipe.stats[fullKey] ?? base, k, maxOv ?? null);
+            numeric(shellHolder, fullKey, base, tr(unit), 'stat', recipe.stats[fullKey] ?? base, k, null);
         }
-        $('field-' + pfx + 'damage')?.addEventListener('input', calcDpm);
+        $('field-' + pfx + 'damage')?.addEventListener('input', updateFireVisuals);
     };
     if (shells.length > 1) {
         const tabs = el('div', 'shellTabs');
-        shells.forEach((s, idx) => {
-            const [name, col] = shellLabel(s.kind, idx);
-            const pfx = idx === 0 ? '' : `s${idx}_`;
-            const edited = ['damage','moduleDamage','penetration','caliber','shellSpeed'].some(k => (pfx + k) in recipe.stats);
-            const btn = el('button', (idx === shellTab ? 'active' : '') + (edited ? ' edited' : ''));
-            const dot = el('i');
-            dot.style.background = col;
-            btn.append(dot, `${idx + 1} · ${name}`);
+        tabButtons = shells.map((_, idx) => {
+            const btn = el('button');
             btn.onclick = () => {
                 shellTab = idx;
-                for (const [j, b] of [...tabs.children].entries()) b.classList.toggle('active', j === shellTab);
+                refreshTabs();
                 renderShell();
-                calcDpm();
+                updateFireVisuals();
             };
             tabs.append(btn);
+            return btn;
         });
+        refreshTabs();
         fireSec.append(tabs);
     }
     fireSec.append(shellHolder);
 
-    for (const [k,[base,unit]] of Object.entries({
-        reload:[g.reload,'s'],
-        clipCount:[g.clipCount ?? 1,'pcs'], clipInterval:[g.clipInterval ?? 2,'s'],
-        ammo:[g.ammo ?? 40,'pcs'],
-        aim:[g.aim,'s'], dispersion:[g.dispersion,'m'],
-        depression:[g.depression,'°'], elevation:[g.elevation,'°'], yawLimit:[yawBase,'°'],
-    })) numeric(fireSec,k,base,tr(unit),'stat',recipe.stats[k] ?? base);
+    // Firing-system mode switcher + live magazine schematic
+    const autoBase = g.autoreloader ? 1 : 0;
+    const modeBar = el('div', 'fireModes');
+    const modeDefs = [
+        ['single', 'modeSingle'],
+        ['clip', 'modeClip'],
+        ['burst', 'modeBurst'],
+        ['pump', 'modePump'],
+    ];
+    const modeButtons = {};
+    const magCard = el('div', 'magCard');
+    const magTop = el('div', 'magTop');
+    const magMeta = el('span');
+    const magPlay = el('button', 'magPlay');
+    magTop.append(magMeta, magPlay);
+    const magShells = el('div', 'magShells');
+    const magBar = el('div', 'magBar'), magFill = el('i');
+    magBar.append(magFill);
+    const magFoot = el('div', 'magFoot');
+    const magStatus = el('span'), magDpm = el('b');
+    magFoot.append(magStatus, magDpm);
+    magCard.append(magTop, magShells, magBar, magFoot);
+    fireSec.append(modeBar, magCard);
 
-    const dpmRow = el('output','calibrated');
-    const dpmVal = el('b');
-    dpmRow.append(tr('dpmLabel'), dpmVal);
-    function calcDpm() {
+    const gunFieldOrder = [
+        ['reload', g.reload, 's'],
+        ['clipCount', g.clipCount ?? 1, 'pcs'],
+        ['clipInterval', g.clipInterval ?? 2, 's'],
+        ['burstCount', g.burstCount ?? 1, 'pcs'],
+        ['burstInterval', g.burstInterval ?? 0.2, 's'],
+        ['ammo', g.ammo ?? 40, 'pcs'],
+        ['aim', g.aim, 's'],
+        ['dispersion', g.dispersion, 'm'],
+        ['depression', g.depression, '°'],
+        ['elevation', g.elevation, '°'],
+        ['yawLimit', yawBase, '°'],
+    ];
+    const gunRows = {};
+    for (const [k, base, unit] of gunFieldOrder) {
+        numeric(fireSec, k, base, tr(unit), 'stat', recipe.stats[k] ?? base);
+        gunRows[k] = $('field-' + k)?.closest('.field');
+    }
+
+    // Gun elevation & traverse mini-radar
+    const arcCard = el('div', 'arcCard');
+    const pitchBox = el('div', 'arcBox'), yawBox = el('div', 'arcBox');
+    const pitchSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const yawSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    pitchSvg.setAttribute('viewBox', '0 0 120 72');
+    yawSvg.setAttribute('viewBox', '0 0 120 72');
+    const pitchLbl = el('span'), yawLbl = el('span');
+    pitchBox.append(pitchSvg, pitchLbl);
+    yawBox.append(yawSvg, yawLbl);
+    arcCard.append(pitchBox, yawBox);
+    fireSec.append(arcCard);
+
+    function currentFireState() {
         const s = shells[shellTab];
         const pfx = shellTab === 0 ? '' : `s${shellTab}_`;
-        const dmg = +($('field-' + pfx + 'damage')?.value || recipe.stats[pfx + 'damage'] || s.damage);
-        const rel = +($('field-reload')?.value || g.reload);
-        const clip = Math.max(1, +($('field-clipCount')?.value || g.clipCount || 1));
+        const dmg = Math.max(1, +($('field-' + pfx + 'damage')?.value || recipe.stats[pfx + 'damage'] || s.damage || 1));
+        const rel = Math.max(.2, +($('field-reload')?.value || g.reload || 5));
+        const rawClip = Math.max(1, Math.round(+($('field-clipCount')?.value || g.clipCount || 1)));
         const intra = Math.max(.1, +($('field-clipInterval')?.value || g.clipInterval || 2));
-        const cycle = rel + (clip - 1) * intra;
-        const dpm = cycle > 0 ? Math.round((dmg * clip / cycle) * 60) : 0;
-        dpmVal.textContent = dpm ? dpm.toLocaleString(lang) + ' ' + tr('dpmUnit') : '—';
+        const burst = Math.max(1, Math.round(+($('field-burstCount')?.value || g.burstCount || 1)));
+        const bInt = Math.max(.05, +($('field-burstInterval')?.value || g.burstInterval || 0.2));
+        const auto = Boolean(recipe.stats.autoreloader ?? autoBase);
+        const mode = burst > 1 ? 'burst' : (auto && rawClip > 1 ? 'pump' : (rawClip > 1 ? 'clip' : 'single'));
+        const clip = mode === 'burst' ? Math.max(rawClip, burst) : (mode === 'single' ? 1 : Math.max(2, rawClip));
+        const kind = recipe.shellKinds?.[shellTab] || s.kind;
+        const [, color] = shellLabel(kind, shellTab);
+        return {dmg, rel, clip, intra, burst: mode === 'burst' ? burst : 1, bInt, mode, color};
     }
+
+    function stopSalvo() {
+        if (salvoRaf) { cancelAnimationFrame(salvoRaf); salvoRaf = 0; }
+        magPlay.classList.remove('playing');
+        magPlay.textContent = '▶ ' + tr('salvoTest');
+        magFill.style.width = '0%';
+        for (const r of magShells.querySelectorAll('.magRound')) r.className = 'magRound';
+    }
+
+    let roundNodes = [];
+    function updateFireVisuals() {
+        stopSalvo();
+        const st = currentFireState();
+        for (const [m, btn] of Object.entries(modeButtons)) btn.classList.toggle('active', m === st.mode);
+        if (gunRows.clipCount) gunRows.clipCount.hidden = st.mode === 'single';
+        if (gunRows.clipInterval) gunRows.clipInterval.hidden = st.mode === 'single';
+        if (gunRows.burstCount) gunRows.burstCount.hidden = st.mode !== 'burst';
+        if (gunRows.burstInterval) gunRows.burstInterval.hidden = st.mode !== 'burst';
+
+        // Build visual shell rounds
+        magShells.replaceChildren();
+        magShells.classList.toggle('compact', st.clip > 10);
+        roundNodes = [];
+        const pumpTimes = st.mode === 'pump'
+            ? Array.from({length: st.clip}, (_, i) => Math.max(0.5, st.rel * (1.15 - 0.15 * i / Math.max(1, st.clip - 1))))
+            : null;
+        const makeRound = idx => {
+            const node = el('div', 'magRound');
+            const cap = el('i');
+            cap.style.setProperty('--sc', st.color);
+            node.append(cap);
+            if (pumpTimes) node.append(el('span', '', pumpTimes[idx].toFixed(1) + tr('s')));
+            roundNodes.push(node);
+            return node;
+        };
+        if (st.mode === 'burst') {
+            for (let i = 0; i < st.clip; i += st.burst) {
+                const grp = el('div', 'magBurst');
+                for (let j = i; j < Math.min(st.clip, i + st.burst); ++j) grp.append(makeRound(j));
+                magShells.append(grp);
+            }
+        } else {
+            for (let i = 0; i < st.clip; ++i) magShells.append(makeRound(i));
+        }
+
+        // Compute dump time & DPM
+        let dump = 0;
+        if (st.mode === 'burst') {
+            for (let i = 0; i < st.clip - 1; ++i) dump += ((i + 1) % st.burst === 0) ? st.intra : st.bInt;
+        } else if (st.clip > 1) {
+            dump = (st.clip - 1) * st.intra;
+        }
+        const cycle = st.mode === 'pump' ? pumpTimes[pumpTimes.length - 1] : (st.rel + dump);
+        const dpm = cycle > 0 ? Math.round((st.dmg * (st.mode === 'pump' ? 1 : st.clip) / cycle) * 60) : 0;
+        const totalAlpha = Math.round(st.dmg * st.clip);
+        magMeta.innerHTML = st.clip > 1
+            ? `${tr('clipAlpha')} <b>${totalAlpha.toLocaleString(lang)}</b> · ${dump.toFixed(1)} ${tr('s')}`
+            : `${tr('damage')} <b>${Math.round(st.dmg).toLocaleString(lang)}</b> · ${st.rel.toFixed(1)} ${tr('s')}`;
+        magStatus.textContent = tr('salvoReady');
+        magDpm.textContent = dpm ? dpm.toLocaleString(lang) + ' ' + tr('dpmUnit') : '—';
+    }
+
+    function setStatField(key, val, base) {
+        if (val === base) delete recipe.stats[key];
+        else recipe.stats[key] = val;
+        const box = $('field-' + key);
+        if (box) {
+            box.value = val;
+            box.classList.toggle('changed', val !== base);
+        }
+    }
+
+    for (const [m, labelKey] of modeDefs) {
+        const btn = el('button', '', tr(labelKey));
+        btn.onclick = () => {
+            remember();
+            const curClip = Math.max(1, Math.round(+($('field-clipCount')?.value || g.clipCount || 1)));
+            const curBurst = Math.max(1, Math.round(+($('field-burstCount')?.value || g.burstCount || 1)));
+            if (m === 'single') {
+                setStatField('clipCount', 1, g.clipCount ?? 1);
+                setStatField('burstCount', 1, g.burstCount ?? 1);
+                if (0 === autoBase) delete recipe.stats.autoreloader; else recipe.stats.autoreloader = 0;
+            } else if (m === 'clip') {
+                setStatField('clipCount', Math.max(2, curClip < 2 ? 3 : curClip), g.clipCount ?? 1);
+                setStatField('burstCount', 1, g.burstCount ?? 1);
+                if (0 === autoBase) delete recipe.stats.autoreloader; else recipe.stats.autoreloader = 0;
+            } else if (m === 'burst') {
+                const nb = Math.max(2, curBurst < 2 ? 3 : curBurst);
+                setStatField('burstCount', nb, g.burstCount ?? 1);
+                setStatField('clipCount', Math.max(nb, curClip), g.clipCount ?? 1);
+                if (0 === autoBase) delete recipe.stats.autoreloader; else recipe.stats.autoreloader = 0;
+            } else if (m === 'pump') {
+                setStatField('clipCount', Math.max(2, curClip < 2 ? 3 : curClip), g.clipCount ?? 1);
+                setStatField('burstCount', 1, g.burstCount ?? 1);
+                if (1 === autoBase) delete recipe.stats.autoreloader; else recipe.stats.autoreloader = 1;
+            }
+            updateFireVisuals();
+        };
+        modeButtons[m] = btn;
+        modeBar.append(btn);
+    }
+
+    magPlay.onclick = () => {
+        if (salvoRaf) { stopSalvo(); magStatus.textContent = tr('salvoReady'); return; }
+        const st = currentFireState();
+        const shots = [];
+        let tAcc = 0;
+        for (let i = 0; i < st.clip; ++i) {
+            shots.push(tAcc);
+            if (i < st.clip - 1) tAcc += (st.mode === 'burst' && (i + 1) % st.burst !== 0) ? st.bInt : st.intra;
+        }
+        const pumpTimes = st.mode === 'pump'
+            ? Array.from({length: st.clip}, (_, i) => Math.max(0.5, st.rel * (1.15 - 0.15 * i / Math.max(1, st.clip - 1))))
+            : null;
+        const reloadStart = tAcc + 0.18;
+        const reloadDur = pumpTimes ? pumpTimes.reduce((a, b) => a + b, 0) : st.rel;
+        const total = reloadStart + reloadDur;
+        const t0 = performance.now();
+        let lastFired = 0;
+        const s = shells[shellTab];
+        const pfx = shellTab === 0 ? '' : `s${shellTab}_`;
+        const cal = +($('field-' + pfx + 'caliber')?.value || recipe.stats[pfx + 'caliber'] || s.caliber || 120);
+        const curMass = +($('field-mass')?.value || recipe.stats.mass || h.mass || 50);
+        magPlay.classList.add('playing');
+        magPlay.textContent = '■ ' + tr('salvoStop');
+        const step = now => {
+            const elapsed = (now - t0) / 1000;
+            if (elapsed >= total) {
+                stopSalvo();
+                magStatus.textContent = tr('salvoReady');
+                return;
+            }
+            if (elapsed < reloadStart) {
+                let fired = 0;
+                for (let i = 0; i < shots.length; ++i) {
+                    const dt = elapsed - shots[i];
+                    if (dt >= 0) fired = i + 1;
+                    roundNodes[i].className = 'magRound' + (dt >= 0 && dt < 0.14 ? ' firing' : dt >= 0.14 ? ' spent' : '');
+                }
+                if (fired > lastFired) {
+                    lastFired = fired;
+                    viewer?.triggerRecoil(cal, curMass);
+                }
+                magFill.style.width = '0%';
+                magStatus.textContent = `${tr('salvoShot')} ${fired}/${st.clip}`;
+            } else {
+                const relElapsed = elapsed - reloadStart;
+                magFill.style.width = Math.min(100, (relElapsed / reloadDur) * 100).toFixed(1) + '%';
+                if (pumpTimes) {
+                    let acc = 0, loaded = 0;
+                    for (let i = 0; i < pumpTimes.length; ++i) {
+                        acc += pumpTimes[i];
+                        if (relElapsed >= acc) { loaded = i + 1; roundNodes[i].className = 'magRound'; }
+                        else if (i === loaded) roundNodes[i].className = 'magRound loading';
+                        else roundNodes[i].className = 'magRound spent';
+                    }
+                    magStatus.textContent = `${tr('salvoReload')} ${loaded}/${st.clip} (${Math.max(0, reloadDur - relElapsed).toFixed(1)} ${tr('s')})`;
+                } else {
+                    for (const r of roundNodes) r.className = 'magRound spent';
+                    magStatus.textContent = `${tr('salvoReload')} ${Math.max(0, reloadDur - relElapsed).toFixed(1)} ${tr('s')}`;
+                }
+            }
+            salvoRaf = requestAnimationFrame(step);
+        };
+        salvoRaf = requestAnimationFrame(step);
+    };
+
+    function updateArcs() {
+        const dep = +($('field-depression')?.value ?? g.depression ?? 7);
+        const elev = +($('field-elevation')?.value ?? g.elevation ?? 20);
+        const yawLim = +($('field-yawLimit')?.value ?? yawBase ?? 180);
+        const lowDeg = -dep; // positive = up, negative = down
+        const highDeg = Math.max(lowDeg, elev);
+        const cx = 28, cy = 44, r = 36;
+        const pt = deg => [cx + Math.cos(deg * Math.PI / 180) * r, cy - Math.sin(deg * Math.PI / 180) * r];
+        const [x1, y1] = pt(lowDeg), [x2, y2] = pt(highDeg);
+        const span = highDeg - lowDeg;
+        const large = span > 180 ? 1 : 0;
+        const sector = span < 0.5
+            ? `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#d4c4ff" stroke-width="2.6" stroke-linecap="round"/>`
+            : `<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 0 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="rgba(212,196,255,0.22)" stroke="#d4c4ff" stroke-width="1.3"/>`;
+        pitchSvg.innerHTML =
+            `<line x1="8" y1="${cy}" x2="112" y2="${cy}" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 3"/>` +
+            sector +
+            `<rect x="10" y="${cy-4}" width="20" height="10" rx="2.5" fill="#232234" stroke="rgba(255,255,255,0.25)"/>` +
+            `<circle cx="${cx}" cy="${cy}" r="2.6" fill="#d4c4ff"/>`;
+        const sign = v => (v > 0 ? '+' : '') + Number(v.toFixed(1)) + '°';
+        pitchLbl.innerHTML = span < 0.5
+            ? `${tr('arcPitch')} <b>${sign(highDeg)}</b> (${tr('arcFixed')})`
+            : `${tr('arcPitch')} <b>${sign(lowDeg)} / ${sign(highDeg)}</b>`;
+
+        // Top-down yaw traverse sector (nose = up = -90deg)
+        const ycx = 60, ycy = 38, yr = 28;
+        let yawShape = '';
+        if (yawLim >= 179.5 && !fixed()) {
+            yawShape = `<circle cx="${ycx}" cy="${ycy}" r="${yr}" fill="rgba(212,196,255,0.16)" stroke="#d4c4ff" stroke-width="1.3"/>`;
+        } else if (yawLim < 0.5) {
+            yawShape = `<line x1="${ycx}" y1="${ycy}" x2="${ycx}" y2="${ycy-yr}" stroke="#d4c4ff" stroke-width="2.4" stroke-linecap="round"/>`;
+        } else {
+            const a1 = (-90 - yawLim) * Math.PI / 180, a2 = (-90 + yawLim) * Math.PI / 180;
+            const lx = ycx + Math.cos(a1) * yr, ly = ycy + Math.sin(a1) * yr;
+            const rx = ycx + Math.cos(a2) * yr, ry = ycy + Math.sin(a2) * yr;
+            const lg = yawLim * 2 > 180 ? 1 : 0;
+            yawShape = `<path d="M ${ycx} ${ycy} L ${lx.toFixed(1)} ${ly.toFixed(1)} A ${yr} ${yr} 0 ${lg} 1 ${rx.toFixed(1)} ${ry.toFixed(1)} Z" fill="rgba(212,196,255,0.22)" stroke="#d4c4ff" stroke-width="1.3"/>`;
+        }
+        yawSvg.innerHTML =
+            `<circle cx="${ycx}" cy="${ycy}" r="${yr}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>` +
+            yawShape +
+            `<rect x="${ycx-7}" y="${ycy-10}" width="14" height="20" rx="3" fill="#232234" stroke="rgba(255,255,255,0.28)"/>` +
+            `<polygon points="${ycx},${ycy-13} ${ycx-3.5},${ycy-9} ${ycx+3.5},${ycy-9}" fill="#d4c4ff"/>`;
+        yawLbl.innerHTML = (yawLim >= 179.5 && !fixed())
+            ? `${tr('arcYaw')} <b>360°</b>`
+            : yawLim < 0.5 ? `${tr('arcYaw')} <b>0°</b> (${tr('arcFixed')})`
+            : `${tr('arcYaw')} <b>±${Number(yawLim.toFixed(1))}°</b>`;
+    }
+
     renderShell();
-    for (const id of ['field-reload','field-clipCount','field-clipInterval']) {
-        $(id)?.addEventListener('input', calcDpm);
+    for (const id of ['field-reload','field-clipCount','field-clipInterval','field-burstCount','field-burstInterval']) {
+        $(id)?.addEventListener('input', updateFireVisuals);
     }
-    fireSec.append(dpmRow);
-    calcDpm();
+    for (const id of ['field-depression','field-elevation','field-yawLimit']) {
+        $(id)?.addEventListener('input', updateArcs);
+    }
+    updateFireVisuals();
+    updateArcs();
 
     // 3. Stabilization
     const stabSec = group(panel, 'stabilization');
@@ -506,6 +880,28 @@ function stringFields() {
             panel.append(label);
         }
     }
+    panel.append(el('h3','',tr('identityAudio')));
+    const h = index.get(recipe.hull.tank);
+    const nations = [...new Set(tanks.map(t => t.nation))];
+    const addSelect = (prop, labelKey, items, defaultText) => {
+        const lbl = el('label', 'stack'), sel = el('select');
+        sel.id = 'meta-' + prop;
+        options(sel, [['', defaultText], ...items], recipe[prop] || '');
+        sel.onchange = () => {
+            remember();
+            if (sel.value) recipe[prop] = sel.value;
+            else delete recipe[prop];
+            metadata();
+        };
+        lbl.append(el('span', '', tr(labelKey)), sel);
+        panel.append(lbl);
+    };
+    addSelect('nation', 'nationLabel', nations.map(n => [n, tr(n)]), `${tr('donorDefault')} · ${tr(h.nation)}`);
+    addSelect('vehicleClass', 'classLabel', VEHICLE_CLASSES.map(c => [c, tr(c)]), `${tr('donorDefault')} · ${tr(fixed() ? 'AT-SPG' : h.class)}`);
+    const sortedTanks = [...tanks].sort((a, b) => (a.names[lang] || a.id).localeCompare(b.names[lang] || b.id, lang));
+    const donorChoices = sortedTanks.map(t => [t.id, `${t.names[lang] || t.id} (${tiers[t.tier] || t.tier})`]);
+    addSelect('soundGun', 'soundGun', donorChoices, `${tr('donorDefault')} · ${nameOf(recipe.gun.tank)}`);
+    addSelect('soundEngine', 'soundEngine', donorChoices, `${tr('donorDefault')} · ${nameOf(recipe.hull.tank)}`);
 }
 function renderPanel() {
     modules();
@@ -523,9 +919,9 @@ function syncPoseInputs() {
     for (const key of transformKeys) {
         const box = $('field-' + key);
         if (!box) continue;
-        const val = spec[key];
+        const initial = ['scale','sx','sy','sz','sat','val'].includes(key) ? 1 : 0;
+        const val = spec[key] ?? initial;
         box.value = val;
-        const initial = key === 'scale' ? 1 : 0;
         box.classList.toggle('changed', val !== initial);
         const range = box.parentElement?.querySelector('input[type=range]');
         if (range) range.value = val;
@@ -724,7 +1120,10 @@ class GizmoController {
         const sx = clientX - rect.left, sy = clientY - rect.top;
         const cam = viewer.lastCamera;
         const startDoc = clone(recipe);
-        const startSpec = {dx: spec.dx, dy: spec.dy, dz: spec.dz, yaw: spec.yaw, pitch: spec.pitch, roll: spec.roll, scale: spec.scale};
+        const startSpec = {
+            dx: spec.dx, dy: spec.dy, dz: spec.dz, yaw: spec.yaw, pitch: spec.pitch, roll: spec.roll, scale: spec.scale,
+            sx: spec.sx ?? 1, sy: spec.sy ?? 1, sz: spec.sz ?? 1,
+        };
         const state = {
             mode, axis, modal, pointerId, basis: b, origin2: o2,
             startDoc, startSpec, startClientX: clientX, startClientY: clientY,
@@ -765,8 +1164,13 @@ class GizmoController {
             if (validNum) spec[prop] = Number(clampKey(prop, a.startSpec[prop] + num).toFixed(1));
             a.readout = `${tr(prop)}: ${a.typed || '0'}°`;
         } else if (a.mode === 'scale') {
-            if (validNum && num > 0) spec.scale = Number(clampKey('scale', a.startSpec.scale * num).toFixed(2));
-            a.readout = `${tr('scale')}: ${a.typed || '1'}×`;
+            const prop = ['x','y','z'].includes(a.axis) ? 's' + a.axis : 'scale';
+            if (validNum && num > 0) {
+                const v = Number(clampKey(prop, a.startSpec[prop] * num).toFixed(2));
+                if (prop !== 'scale' && v === 1) delete spec[prop];
+                else spec[prop] = v;
+            }
+            a.readout = `${tr(prop)}: ${a.typed || '1'}×`;
         }
         viewer.place(recipe);
         metadata();
@@ -872,10 +1276,13 @@ class GizmoController {
             const sx = clientX - rect.left, sy = clientY - rect.top;
             const dist = Math.max(4, Math.hypot(sx - a.origin2[0], sy - a.origin2[1]));
             const ratio = 1 + ((dist / a.startDist) - 1) * fine;
-            let val = a.startSpec.scale * ratio;
+            const prop = ['x','y','z'].includes(a.axis) ? 's' + a.axis : 'scale';
+            let val = a.startSpec[prop] * ratio;
             if (snapping) val = round(val, .05);
-            spec.scale = Number(clampKey('scale', val).toFixed(2));
-            a.readout = `${tr('scale')} ${spec.scale.toFixed(2)}×`;
+            val = Number(clampKey(prop, val).toFixed(2));
+            if (prop !== 'scale' && val === 1) delete spec[prop];
+            else spec[prop] = val;
+            a.readout = `${tr(prop)} ${val.toFixed(2)}×`;
         }
         viewer.place(recipe);
         metadata();
@@ -892,7 +1299,9 @@ class GizmoController {
             try { $('view').releasePointerCapture(a.pointerId); } catch {}
         }
         if (cancel) {
-            Object.assign(current(), a.startSpec);
+            const spec = current();
+            Object.assign(spec, a.startSpec);
+            for (const k of ['sx','sy','sz']) if (spec[k] === 1) delete spec[k];
             viewer.place(recipe);
             metadata();
             syncPoseInputs();
@@ -926,6 +1335,37 @@ class GizmoController {
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
+
+        // Muzzle flash overlay during 3D recoil test
+        if (viewer?.muzzleFlash) {
+            const mf = viewer.muzzleFlash;
+            const fp = viewer.project(mf.pos);
+            if (fp) {
+                const rad = mf.radius * (0.65 + 0.5 * mf.alpha);
+                ctx.save();
+                ctx.globalAlpha = Math.min(1, mf.alpha * 1.2);
+                const grad = ctx.createRadialGradient(fp[0], fp[1], 1, fp[0], fp[1], rad);
+                grad.addColorStop(0, '#ffffff');
+                grad.addColorStop(0.25, '#ffe28a');
+                grad.addColorStop(0.6, 'rgba(255,126,38,.55)');
+                grad.addColorStop(1, 'rgba(255,80,0,0)');
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(fp[0], fp[1], rad, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(255,235,170,.85)';
+                ctx.lineWidth = 2;
+                for (let a = 0; a < 4; ++a) {
+                    const ang = (a * Math.PI / 2) + 0.35;
+                    const len = rad * (a % 2 ? 0.95 : 1.25);
+                    ctx.beginPath();
+                    ctx.moveTo(fp[0] - Math.cos(ang)*len, fp[1] - Math.sin(ang)*len);
+                    ctx.lineTo(fp[0] + Math.cos(ang)*len, fp[1] + Math.sin(ang)*len);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+        }
 
         const mode = this.active ? this.active.mode : this.effectiveMode();
         if (mode === 'none') return;
@@ -1362,11 +1802,55 @@ function bind() {
     $('variant').onchange = () => replaceOne('variant',+$('variant').value);
     $('parent').onchange = () => replaceOne('parent',$('parent').value);
     $('add').onclick = () => openPicker('add');
+    $('importModel').onclick = () => $('modelFile').click();
+    $('modelFile').onchange = async () => {
+        const file = $('modelFile').files[0];
+        if (!file) return;
+        $('modelFile').value = '';
+        if (recipe.extras.length >= MAX_EXTRAS) return;
+        try {
+            if (file.size > 16 * 1024 * 1024) throw Error('Model file exceeds 16 MB');
+            setBusy('importing');
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) {
+                bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            }
+            const res = await get('import_mesh', {name: file.name, data: btoa(bin)});
+            customNames.set(res.id, res.name);
+            const q = new URLSearchParams({tank: res.id, part: 'gun', variant: 0}).toString();
+            meshCache.set(q, res.mesh);
+            setBusy(false);
+            const doc = clone(recipe);
+            const parent = roles[selected] || 'hull';
+            doc.extras.push({...blank(res.id), part: 'gun', parent, scale: 1});
+            if (await load(doc, doc.extras.length + 3, true, 'drop')) notify(tr('imported') + ' · ' + res.name);
+        } catch (e) {
+            setBusy(false);
+            failure(e);
+        }
+    };
     $('remove').onclick = () => {
         const doc = clone(recipe);
         doc.extras.splice(selected-4,1);
         load(doc,1);
     };
+    const cloneExtra = mirror => {
+        if (selected < 4 || recipe.extras.length >= MAX_EXTRAS) return;
+        const doc = clone(recipe);
+        const copy = clone(doc.extras[selected - 4]);
+        if (mirror) {
+            copy.dx = Number((-copy.dx).toFixed(3));
+            copy.yaw = Number((-copy.yaw).toFixed(1));
+            copy.roll = Number((-copy.roll).toFixed(1));
+        } else {
+            copy.dx = Number(Math.min(session.transforms.dx[1], copy.dx + 0.25).toFixed(3));
+        }
+        doc.extras.push(copy);
+        load(doc, doc.extras.length + 3, true, 'drop');
+    };
+    $('duplicate').onclick = () => cloneExtra(false);
+    $('mirrorX').onclick = () => cloneExtra(true);
     for (const button of all('[data-tab]')) button.onclick = () => showTab(button.dataset.tab);
     for (const control of all('[data-view]')) {
         control.onclick = () => {
@@ -1387,9 +1871,16 @@ function bind() {
     $('reset').onclick = () => {
         remember();
         if (tab === 'pose') {
-            for (const k of transformKeys) current()[k] = k === 'scale' ? 1 : 0;
+            const spec = current();
+            for (const k of transformKeys) {
+                if (['sx','sy','sz','hue','sat','val'].includes(k)) delete spec[k];
+                else spec[k] = k === 'scale' ? 1 : 0;
+            }
             poseChanged();
-        } else if (tab === 'stats') recipe.stats = {};
+        } else if (tab === 'stats') {
+            recipe.stats = {};
+            delete recipe.shellKinds;
+        }
         renderPanel();
     };
     $('undo').onclick = async () => {
@@ -1426,7 +1917,7 @@ function bind() {
             remember();
             if (c === 'KeyG' && selected !== 0) { spec.dx = spec.dy = spec.dz = 0; }
             else if (c === 'KeyR' && selected !== 0) { spec.yaw = spec.pitch = spec.roll = 0; }
-            else if (c === 'KeyS') { spec.scale = 1; }
+            else if (c === 'KeyS') { spec.scale = 1; delete spec.sx; delete spec.sy; delete spec.sz; }
             poseChanged();
             syncPoseInputs();
             gizmo?.draw();
@@ -1451,6 +1942,11 @@ function bind() {
         } else if (c === 'KeyV') {
             e.preventDefault();
             gizmo?.setMode(gizmo.mode === 'none' ? 'move' : 'none');
+        } else if (c === 'Space') {
+            e.preventDefault();
+            const cal = recipe?.stats?.caliber ?? meshes?.[3]?.stats?.caliber ?? 120;
+            const m = recipe?.stats?.mass ?? meshes?.[1]?.stats?.mass ?? 50;
+            viewer?.triggerRecoil(cal, m);
         } else if (c === 'KeyF' || e.key === 'Home') {
             e.preventDefault();
             viewer?.fit(true);
@@ -1500,11 +1996,55 @@ function bind() {
         if (!file) return;
         $('file').value = '';
         try {
-            if (file.size > 16384) throw Error(tr('limit'));
+            if (file.size > MAX_RECIPE) throw Error(tr('limit'));
             const next = await get('recipe',await file.text());
             if (await load(next,1)) notify(tr('ready'));
         } catch (e) {failure(e);}
     };
+    const mainEl = document.querySelector('main');
+    const bindSplitter = (id, cssVar, storeKey, side, minW, maxW, maxRatio) => {
+        const elSplit = $(id);
+        if (!elSplit || !mainEl) return;
+        const apply = px => mainEl.style.setProperty(cssVar, Math.round(px) + 'px');
+        try {
+            const saved = Number(localStorage.getItem(storeKey));
+            if (saved >= minW && saved <= maxW) apply(saved);
+        } catch {}
+        elSplit.ondblclick = () => {
+            mainEl.style.removeProperty(cssVar);
+            try { localStorage.removeItem(storeKey); } catch {}
+        };
+        elSplit.onpointerdown = e => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            elSplit.setPointerCapture(e.pointerId);
+            elSplit.classList.add('dragging');
+            document.body.classList.add('resizing');
+            const rect = mainEl.getBoundingClientRect();
+            const limit = Math.min(maxW, rect.width * maxRatio);
+            const onMove = ev => {
+                const raw = side === 'left' ? ev.clientX - rect.left : rect.right - ev.clientX;
+                const w = Math.max(minW, Math.min(limit, raw));
+                apply(w);
+            };
+            const onUp = () => {
+                elSplit.classList.remove('dragging');
+                document.body.classList.remove('resizing');
+                elSplit.removeEventListener('pointermove', onMove);
+                elSplit.removeEventListener('pointerup', onUp);
+                elSplit.removeEventListener('lostpointercapture', onUp);
+                try {
+                    const cur = parseFloat(mainEl.style.getPropertyValue(cssVar));
+                    if (cur >= minW) localStorage.setItem(storeKey, String(Math.round(cur)));
+                } catch {}
+            };
+            elSplit.addEventListener('pointermove', onMove);
+            elSplit.addEventListener('pointerup', onUp);
+            elSplit.addEventListener('lostpointercapture', onUp);
+        };
+    };
+    bindSplitter('splitLeft', '--left-w', 'sb.workshop.leftW', 'left', 200, 480, 0.4);
+    bindSplitter('splitRight', '--right-w', 'sb.workshop.rightW', 'right', 260, 560, 0.45);
 }
 async function start() {
     setBusy('opening');

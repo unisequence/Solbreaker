@@ -96,8 +96,24 @@ def _ensure_armor(game, part, element):
                          'Choose another donor or variant.')
 
 
-def _shots(registry, gun, donor, stats):
-    """Clone every round. Apply the editable ballistics to the first (standard) round."""
+def _effect_for(game, *, atgm=False, high_explosive=False):
+    effects = vehicle_data._shot_effects(game)
+    if atgm:
+        for tag, tracer in effects:
+            if tracer == 'atgm':
+                return tag
+    wanted = 'highExplosive' if high_explosive else 'armorPiercing'
+    for tag, tracer in effects:
+        if tracer in (None, 'shell') and wanted.lower() in tag.lower():
+            return tag
+    for tag, tracer in effects:
+        if tracer in (None, 'shell'):
+            return tag
+    return 'mainArmorPiercing'
+
+
+def _shots(registry, gun, donor, stats, shell_kinds=()):
+    """Clone every round. Apply editable ballistics, shell kinds, ATGM and splash."""
     table = ex.xml(registry.game, f'{donor.nation}/components/shells')
     for index, shot in enumerate(gun.find('shots')):
         origin = table.find(shot.tag)
@@ -111,6 +127,44 @@ def _shots(registry, gun, donor, stats):
         if index < 3 and index < len(donor.weapon.shells):
             pfx = '' if index == 0 else f's{index}_'
             donor_shell = donor.weapon.shells[index]
+            want_kind = shell_kinds[index] if index < len(shell_kinds) else ''
+            is_atgm = want_kind == 'ATGM' or (not want_kind and donor_shell.missile is not None)
+            if want_kind:
+                actual_kind = 'HOLLOW_CHARGE' if want_kind == 'ATGM' else want_kind
+                _set(shell, 'kind', actual_kind)
+                if want_kind == 'ATGM':
+                    _set(shell, 'isATGM', 'true')
+                    speed_now = float(stats.get(pfx + 'shellSpeed', donor_shell.speed))
+                    max_spd = max(280.0, speed_now)
+                    _set(shell, 'maxSpeed', round(max_spd, 1))
+                    _set(shell, 'acceleration', 140.0)
+                    _set(shell, 'turnSpeed', 2.2)
+                    _set(shell, 'rotationalDeceleration', 0.35)
+                    _set(shell, 'effects', _effect_for(registry.game, atgm=True))
+                else:
+                    _remove(shell, 'isATGM', 'maxSpeed', 'acceleration', 'turnSpeed', 'rotationalDeceleration')
+                    _remove(shot, 'isATGM', 'maxSpeed', 'acceleration', 'turnSpeed', 'rotationalDeceleration')
+                    if donor_shell.missile is not None:
+                        _set(shell, 'effects', _effect_for(registry.game, high_explosive=(actual_kind == 'HIGH_EXPLOSIVE')))
+                if actual_kind in ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR'):
+                    if shell.find('normalizationAngle') is None:
+                        _set(shell, 'normalizationAngle', 5 if actual_kind == 'ARMOR_PIERCING' else 2)
+                    if shell.find('ricochetAngle') is None:
+                        _set(shell, 'ricochetAngle', 70)
+                elif actual_kind == 'HOLLOW_CHARGE':
+                    if shell.find('piercingPowerLossFactorByDistance') is None:
+                        _set(shell, 'piercingPowerLossFactorByDistance', 0.05)
+                    if shell.find('ricochetAngle') is None:
+                        _set(shell, 'ricochetAngle', 85)
+                elif actual_kind == 'HIGH_EXPLOSIVE':
+                    if shell.find('explosionRadius') is None or float(shell.findtext('explosionRadius') or 0) <= 0:
+                        _set(shell, 'explosionRadius', 3.0)
+            if pfx + 'explosionRadius' in stats:
+                radius = float(stats[pfx + 'explosionRadius'])
+                if radius > 0:
+                    _set(shell, 'explosionRadius', radius)
+                elif shell.findtext('kind') == 'HIGH_EXPLOSIVE':
+                    _set(shell, 'explosionRadius', 0.5)
             if pfx + 'damage' in stats:
                 _set(shell.find('damage'), 'armor', stats[pfx + 'damage'])
             if pfx + 'moduleDamage' in stats:
@@ -124,15 +178,17 @@ def _shots(registry, gun, donor, stats):
                 _remove(shot, 'piercingPower')
                 _set(shell, 'piercingPower', f'{pen} {second}')
             if pfx + 'shellSpeed' in stats:
-                missile = donor_shell.missile
-                if missile is not None and stats[pfx + 'shellSpeed'] > missile.max_speed:
-                    raise ValueError(f'Shell speed exceeds missile limit ({missile.max_speed:g} m/s)')
+                spd = stats[pfx + 'shellSpeed']
+                if is_atgm:
+                    cur_max = float(shell.findtext('maxSpeed') or (donor_shell.missile.max_speed if donor_shell.missile else 280.0))
+                    if spd > cur_max:
+                        _set(shell, 'maxSpeed', round(float(spd), 1))
                 _remove(shot, 'speed')
-                _set(shell, 'speed', stats[pfx + 'shellSpeed'])
+                _set(shell, 'speed', spd)
         registry.add('shells', shell)
 
 
-def _weapon(registry, part, doc, stats, mass_ratio=1.0):
+def _weapon(registry, part, doc, stats, mass_ratio=1.0, recipe=None):
     v = part.vehicle
     mount = _component(registry.game, v.nation, 'turrets', doc.find('turrets0/' + v.turret.name))
     local = mount.find('guns/' + v.gun.name)
@@ -143,36 +199,68 @@ def _weapon(registry, part, doc, stats, mass_ratio=1.0):
     _models(gun, registry.tag, 'gun')
     if mass_ratio != 1.0:
         _set(gun, 'weight', round(max(10.0, v.gun.mass * mass_ratio), 1))
+    if recipe and recipe.get('soundGun'):
+        sg_v = ex.choose(registry.game, recipe['soundGun'], 'gun')
+        sg_doc = ex.xml(registry.game, recipe['soundGun'])
+        sg_mount = _component(registry.game, sg_v.nation, 'turrets', sg_doc.find('turrets0/' + sg_v.turret.name))
+        sg_gun = _component(registry.game, sg_v.nation, 'guns', sg_mount.find('guns/' + sg_v.gun.name))
+        eff = sg_gun.findtext('effects')
+        if eff:
+            _set(gun, 'effects', eff.strip())
     for key, name in (('reload', 'reloadTime'), ('aim', 'aimingTime'), ('dispersion', 'shotDispersionRadius'),
                       ('ammo', 'maxAmmo')):
         if key in stats:
             _set(gun, name, stats[key])
-    if 'clipCount' in stats or 'clipInterval' in stats:
+    burst_count = int(stats.get('burstCount', v.weapon.burst_count))
+    burst_interval = float(stats.get('burstInterval', v.weapon.burst_interval if v.weapon.burst_count > 1 else 0.2))
+    want_auto = bool(stats.get('autoreloader', 1 if v.weapon.pump_reload_times else 0))
+    if 'clipCount' in stats or 'clipInterval' in stats or 'burstCount' in stats or 'autoreloader' in stats:
         clip_count = int(stats.get('clipCount', v.weapon.clip))
+        if burst_count > 1 and clip_count < burst_count:
+            clip_count = burst_count
         clip_interval = float(stats.get('clipInterval', v.weapon.interval if v.weapon.clip > 1 else 2.0))
         if clip_count <= 1:
-            _remove(gun, 'clip', 'pumpGunReloadTimes')
+            _remove(gun, 'clip', 'pumpGunMode', 'pumpGunReloadTimes')
         else:
             clip_el = gun.find('clip')
             if clip_el is None:
                 clip_el = ET.SubElement(gun, 'clip')
             _set(clip_el, 'count', clip_count)
             _set(clip_el, 'rate', round(60.0 / max(.1, clip_interval), 3))
-            if 'clipCount' in stats and gun.find('pumpGunReloadTimes') is not None:
-                _remove(gun, 'pumpGunReloadTimes')
+            if want_auto and burst_count <= 1:
+                base_r = float(stats.get('reload', v.weapon.reload))
+                # Decreasing per-shell autoreloader times (classic Blitz pump curve).
+                times = [round(max(0.5, base_r * (1.15 - 0.15 * i / max(1, clip_count - 1))), 3)
+                         for i in range(clip_count)]
+                _set(gun, 'pumpGunMode', 'true')
+                _set(gun, 'pumpGunReloadTimes', _vector(times))
+            else:
+                _remove(gun, 'pumpGunMode', 'pumpGunReloadTimes')
+    if 'burstCount' in stats or 'burstInterval' in stats:
+        if burst_count <= 1:
+            _remove(gun, 'burst')
+        else:
+            _remove(gun, 'burst', 'pumpGunMode', 'pumpGunReloadTimes')
+            b_el = ET.SubElement(gun, 'burst')
+            _set(b_el, 'count', burst_count)
+            _set(b_el, 'rate', round(60.0 / max(.05, burst_interval), 3))
     if 'turretDispersion' in stats:
         factors = gun.find('shotDispersionFactors')
         if factors is None:
             factors = ET.SubElement(gun, 'shotDispersionFactors')
         _set(factors, 'turretRotation', stats['turretDispersion'])
-    if 'reload' in stats and gun.find('pumpGunReloadTimes') is not None:
+    if 'reload' in stats and 'autoreloader' not in stats and gun.find('pumpGunReloadTimes') is not None:
         ratio = stats['reload'] / v.weapon.reload
         _set(gun, 'pumpGunReloadTimes', _vector(float(x) * ratio for x in gun.findtext('pumpGunReloadTimes').split()))
     if 'depression' in stats or 'elevation' in stats:
         low, high = map(math.degrees, v.aiming.pitch_limits)
-        _set(gun, 'pitchLimits', _vector((-stats.get('elevation', -low), stats.get('depression', high))))
+        lo = -stats.get('elevation', -low)
+        hi = stats.get('depression', high)
+        if lo > hi:
+            lo = hi
+        _set(gun, 'pitchLimits', _vector((lo, hi)))
         _remove(gun, 'extraPitchLimits')
-    _shots(registry, gun, v, stats)
+    _shots(registry, gun, v, stats, tuple((recipe or {}).get('shellKinds', ())))
     # The client resolves a shared gun before applying the vehicle's hit tester and local limits.
     installed = ET.Element(gun.tag)
     installed.text = 'shared'
@@ -189,10 +277,12 @@ def _weapon(registry, part, doc, stats, mass_ratio=1.0):
 
 def _listing(registry, donor, recipe, fixed):
     name = registry.tag
-    item = ex.xml(registry.game, registry.nation + '/list').find(donor.name)
+    item = deepcopy(ex.xml(registry.game, donor.nation + '/list').find(donor.name))
     item.tag = name
     _set(item, 'id', registry.allocate('list', name))
-    namespace = item.findtext('userString').split(':', 1)[0]
+    nation_list = ex.xml(registry.game, registry.nation + '/list')
+    first_us = next((el.findtext('userString') for el in nation_list if el.findtext('userString')), None)
+    namespace = first_us.split(':', 1)[0] if first_us else item.findtext('userString').split(':', 1)[0]
     key = f'{namespace}:{name}'
     _set(item, 'userString', key)
     _set(item, 'shortUserString', key + '_short')
@@ -202,8 +292,9 @@ def _listing(registry, donor, recipe, fixed):
     if 'tier' in recipe['stats']:
         _set(item, 'level', recipe['stats']['tier'])
     tags = item.findtext('tags').split()
-    if fixed:
-        tags = ['AT-SPG' if t in ex.CLASSES else t for t in tags]
+    want_class = recipe.get('vehicleClass') or ('AT-SPG' if fixed else '')
+    if want_class:
+        tags = [want_class if t in ex.CLASSES else t for t in tags]
     _set(item, 'tags', ' '.join(t for t in tags if t not in ('secret', 'tutorial', 'event', 'disabled')))
     registry.add('list', item)
     return {f'Data/Strings/{lang}.yaml.dvpl': {
@@ -221,7 +312,14 @@ def compile_xml(registry, parts, fixed, recipe):
     hull = tank.find('hull')
     ch = _component(game, c.vehicle.nation, 'chassis', docs[c.key].find('chassis/' + c.vehicle.chassis.name))
     turret = _component(game, t.vehicle.nation, 'turrets', docs[t.key].find('turrets0/' + t.vehicle.turret.name))
-    engine = _component(game, registry.nation, 'engines', tank.find('engines')[0])
+    engine = _component(game, h.vehicle.nation, 'engines', tank.find('engines')[0])
+    if recipe.get('soundEngine'):
+        se_v = ex.choose(game, recipe['soundEngine'], 'hull')
+        se_doc = ex.xml(game, recipe['soundEngine'])
+        se_eng = _component(game, se_v.nation, 'engines', se_doc.find('engines')[0])
+        snd = se_eng.findtext('sound')
+        if snd:
+            _set(engine, 'sound', snd.strip())
     _ensure_armor(game, h, hull)
     if not fixed:
         _ensure_armor(game, t, turret)
@@ -240,11 +338,21 @@ def compile_xml(registry, parts, fixed, recipe):
     engine_ref = ET.Element(engine.tag)
     engine_ref.text = 'shared'
     _replace(tank, 'engines', engine_ref)
-    for section in ('radios', 'fuelTanks'):
-        _replace(tank, section, tank.find(section)[0])
+    for section, prefix in (('radios', 'Radio_'), ('fuelTanks', 'Fuel_')):
+        local = tank.find(section)[0]
+        if registry.nation != h.vehicle.nation:
+            comp = _component(registry.game, h.vehicle.nation, section, local)
+            comp.tag = registry.component(section, prefix + tag)
+            _strip_unlocks(comp)
+            registry.add(section, comp, 'shared')
+            ref = ET.Element(comp.tag)
+            ref.text = 'shared'
+            _replace(tank, section, ref)
+        else:
+            _replace(tank, section, local)
     _replace(tank, 'chassis', ch)
     _replace(tank, 'turrets0', turret)
-    _replace(turret, 'guns', _weapon(registry, g, docs[g.key], stats, mass_ratio))
+    _replace(turret, 'guns', _weapon(registry, g, docs[g.key], stats, mass_ratio, recipe))
     _strip_unlocks(tank)
     for role, element in (('chassis', ch), ('hull', hull), ('turret', turret)):
         _models(element, tag, role)
@@ -331,13 +439,18 @@ def parameters(game, key):
     return yaml.safe_load(dvpl.read(ex.resource(game, f'{ex.TANKS}/Parameters/{key}.yaml.dvpl')))
 
 
-def compile_parameters(textures, parts, fixed, visual, armor):
+def compile_parameters(textures, parts, fixed, visual, armor, *, nation=None, sound_engine=None):
     """Use the track donor's suspension and encode re-centering offsets for the assembled model."""
     game, tag = textures.game, textures.tag
     data = {role: parameters(game, part.key) for role, part in parts.items()}
-    icon_stem = f'{parts["hull"].vehicle.nation}-{tag}'
+    icon_stem = f'{nation or parts["hull"].vehicle.nation}-{tag}'
     res = data['hull']['resourcesPath']
     paths = {k: v for k, v in res.items() if k.startswith(('engineSound', 'smokeEffect', 'fireEffect'))}
+    if sound_engine:
+        eng_res = parameters(game, sound_engine).get('resourcesPath', {})
+        for k, v in eng_res.items():
+            if k.startswith('engineSound'):
+                paths[k] = v
     for key in ('chassisSoundPC', 'chassisSoundNPC'):
         if key in data['chassis']['resourcesPath']:
             paths[key] = data['chassis']['resourcesPath'][key]

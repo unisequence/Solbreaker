@@ -33,6 +33,8 @@
     <symbol id="svg-cursor" viewBox="0 0 24 24"><path d="m5 3 14 8-6 2-3 7z"/></symbol>
     <symbol id="svg-magnet" viewBox="0 0 24 24"><path d="M6 4v8a6 6 0 0 0 12 0V4M6 4h3v8a3 3 0 0 0 6 0V4h3M6 8h3m6 0h3"/></symbol>
     <symbol id="svg-dice" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="svg-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="svg-mirror" viewBox="0 0 24 24"><path d="M12 3v18M4 17l5-5-5-5v10zm16 0-5-5 5-5v10z"/></symbol>
   </svg>
 
   <header>
@@ -59,10 +61,15 @@
       <label id="fixedRow"><input type="checkbox" id="fixed"><span data-i="fixed">Без башни</span></label>
       <div class="bar"><h3 data-i="extras">Детали</h3><span class="counter" id="extraCount"></span></div>
       <div id="extras"></div>
-      <button id="add"><svg><use href="#svg-plus"/></svg><span data-i="add">Добавить деталь</span></button>
+      <div class="row extraBtns">
+        <button id="add"><svg><use href="#svg-plus"/></svg><span data-i="add">Добавить деталь</span></button>
+        <button id="importModel" class="small"><svg><use href="#svg-box"/></svg><span data-i="importModel">.glb / .obj</span></button>
+        <input id="modelFile" type="file" accept=".glb,.obj" hidden>
+      </div>
       <div class="space"></div>
       <div class="source"><span class="lamp"></span><span id="source"></span></div>
     </aside>
+    <div class="splitter" id="splitLeft" role="separator" aria-orientation="vertical"></div>
 
     <section id="workspace">
       <div id="stage">
@@ -107,6 +114,7 @@
         </div>
       </div>
     </section>
+    <div class="splitter" id="splitRight" role="separator" aria-orientation="vertical"></div>
 
     <aside id="inspector">
       <div class="tabs">
@@ -116,7 +124,7 @@
       </div>
       <div class="scroll">
         <div id="pose">
-          <div class="bar"><h2 id="moduleName"></h2><button id="remove" class="tool quiet" hidden><svg><use href="#svg-trash"/></svg></button></div>
+          <div class="bar"><h2 id="moduleName"></h2><span class="group"><button id="duplicate" class="tool quiet" hidden><svg><use href="#svg-copy"/></svg></button><button id="mirrorX" class="tool quiet" hidden><svg><use href="#svg-mirror"/></svg></button><button id="remove" class="tool quiet" hidden><svg><use href="#svg-trash"/></svg></button></span></div>
           <button id="replace"><span id="donor"></span><svg><use href="#svg-swap"/></svg></button>
           <label class="stack" id="variants"><span data-i="variant">Модуль</span><select id="variant"></select></label>
           <label class="stack" id="parents" hidden><span data-i="parent">Привязка</span><select id="parent"></select></label>

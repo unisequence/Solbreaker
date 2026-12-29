@@ -7,9 +7,12 @@ import re
 import unicodedata
 
 from ..vehicle_data import MAX_VEHICLE_TIER
+from .custom_mesh import CUSTOM_ID, is_custom
 
 PARTS = ('chassis', 'hull', 'turret', 'gun')
 NATIONS = ('ussr', 'germany', 'usa', 'china', 'france', 'uk', 'japan', 'european', 'other')
+VEHICLE_CLASSES = ('lightTank', 'mediumTank', 'heavyTank', 'AT-SPG')
+SHELL_KINDS = ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR', 'HOLLOW_CHARGE', 'HIGH_EXPLOSIVE', 'ATGM')
 TANK = re.compile(r'(?:' + '|'.join(NATIONS) + r')/[a-zA-Z_][a-zA-Z0-9_-]{0,95}')
 # (minimum, maximum, integer-only). Exposed to the editor as well.
 STATS = {
@@ -17,9 +20,12 @@ STATS = {
     'tier': (1, MAX_VEHICLE_TIER, True),
     'damage': (1, 20000, True), 'moduleDamage': (1, 5000, True),
     'penetration': (1, 2000, True), 'caliber': (10, 500, True),
+    'explosionRadius': (0, 50, False),
     'reload': (.2, 180, False), 'clipCount': (1, 20, True), 'clipInterval': (.1, 30, False),
+    'burstCount': (1, 10, True), 'burstInterval': (.05, 2.0, False),
+    'autoreloader': (0, 1, True),
     'ammo': (1, 500, True),
-    'depression': (0, 60, False), 'elevation': (0, 89, False), 'yawLimit': (0, 180, False),
+    'depression': (-89, 60, False), 'elevation': (0, 89, False), 'yawLimit': (0, 180, False),
     'aim': (.0001, 60, False), 'dispersion': (.0001, 3, False),
     'shellSpeed': (10, 5000, True),
     'moveDispersion': (0, 1, False), 'turretDispersion': (0, 1, False),
@@ -28,14 +34,16 @@ STATS = {
     'enginePower': (1, 10000, True), 'mass': (1, 500, False), 'terrainScale': (.2, 3, False),
 }
 for _idx in (1, 2):
-    for _k in ('damage', 'moduleDamage', 'penetration', 'caliber', 'shellSpeed'):
+    for _k in ('damage', 'moduleDamage', 'penetration', 'caliber', 'shellSpeed', 'explosionRadius'):
         STATS[f's{_idx}_{_k}'] = STATS[_k]
 TRANSFORMS = {
     'dx': (-8, 8), 'dy': (-6, 6), 'dz': (-10, 10),
-    'yaw': (-180, 180), 'pitch': (-90, 90), 'roll': (-180, 180), 'scale': (.25, 3),
+    'yaw': (-180, 180), 'pitch': (-90, 90), 'roll': (-180, 180),
+    'scale': (.25, 3), 'sx': (.25, 4), 'sy': (.25, 4), 'sz': (.25, 4),
+    'hue': (-180, 180), 'sat': (0, 2), 'val': (.2, 2),
 }
-MAX_RECIPE = 16 * 1024
-MAX_EXTRAS = 6
+MAX_RECIPE = 64 * 1024
+MAX_EXTRAS = 24
 
 
 def _object(pairs):
@@ -93,7 +101,14 @@ def _part(obj, role, *, extra=False):
     elif role == 'turret':
         allowed.add('none')
     fields(obj, allowed, role)
-    result = {'tank': tank_id(obj.get('tank')),
+    raw_tank = obj.get('tank')
+    if extra and is_custom(raw_tank):
+        if not CUSTOM_ID.fullmatch(raw_tank):
+            raise ValueError('Invalid custom model identifier')
+        tank_val = raw_tank
+    else:
+        tank_val = tank_id(raw_tank)
+    result = {'tank': tank_val,
               'variant': _number(obj.get('variant', 0), 'variant', 0, 63, True)}
     if extra:
         if obj.get('part') not in PARTS or obj.get('parent') not in PARTS:
@@ -104,10 +119,12 @@ def _part(obj, role, *, extra=False):
             raise ValueError('turret.none must be boolean')
         result['none'] = obj.get('none', False)
     for k, bounds in TRANSFORMS.items():
-        default = 1 if k == 'scale' else 0
+        default = 1 if k in ('scale', 'sx', 'sy', 'sz', 'sat', 'val') else 0
+        if k in ('sx', 'sy', 'sz', 'hue', 'sat', 'val') and k not in obj:
+            continue
         result[k] = _number(obj.get(k, default), f'{role}.{k}', *bounds)
     # Ground contact is the vehicle frame. Translation/rotation belong on the hull.
-    if role == 'chassis' and any(result[k] for k in TRANSFORMS if k != 'scale'):
+    if role == 'chassis' and any(result.get(k, 0) for k in ('dx', 'dy', 'dz', 'yaw', 'pitch', 'roll')):
         raise ValueError('Chassis must stay on the ground plane')
     if role in ('chassis', 'hull') and result['variant']:
         raise ValueError(f'{role}.variant must be 0')
@@ -117,7 +134,8 @@ def _part(obj, role, *, extra=False):
 def normalize(recipe):
     """Validate every field before accessing a donor, decoding a PNG or reserving IDs."""
     fields(recipe, {*PARTS, 'version', 'target', 'title', 'titleEn', 'description',
-                    'descriptionEn', 'stats', 'extras'}, 'recipe')
+                    'descriptionEn', 'stats', 'extras', 'nation', 'vehicleClass',
+                    'soundGun', 'soundEngine', 'shellKinds'}, 'recipe')
     if type(recipe.get('version', 1)) is not int or recipe.get('version', 1) != 1:
         raise ValueError('Unsupported recipe version')
     if 'target' in recipe:
@@ -130,6 +148,28 @@ def normalize(recipe):
         'description': description,
         'descriptionEn': _text(recipe.get('descriptionEn', description), 'descriptionEn', 320, False),
     }
+    if recipe.get('nation'):
+        if recipe['nation'] not in NATIONS:
+            raise ValueError('Invalid nation')
+        result['nation'] = recipe['nation']
+    if recipe.get('vehicleClass'):
+        if recipe['vehicleClass'] not in VEHICLE_CLASSES:
+            raise ValueError('Invalid vehicleClass')
+        result['vehicleClass'] = recipe['vehicleClass']
+    for skey in ('soundGun', 'soundEngine'):
+        if recipe.get(skey):
+            result[skey] = tank_id(recipe[skey])
+    if 'shellKinds' in recipe and recipe['shellKinds']:
+        kinds = recipe['shellKinds']
+        if not isinstance(kinds, list) or len(kinds) > 3:
+            raise ValueError('shellKinds must be a list of up to 3 shell kinds')
+        cleaned = []
+        for item in kinds:
+            if item != '' and item not in SHELL_KINDS:
+                raise ValueError(f'Invalid shell kind: {item}')
+            cleaned.append(item)
+        if any(cleaned):
+            result['shellKinds'] = cleaned
     for role in ('hull', 'turret', 'gun'):
         result[role] = _part(recipe.get(role), role)
     result['chassis'] = _part(recipe.get('chassis', {'tank': result['hull']['tank']}), 'chassis')

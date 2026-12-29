@@ -682,6 +682,7 @@ solbreaker/vehicles.py
 solbreaker/windows_shortcut.py
 solbreaker/workshop/__init__.py
 solbreaker/workshop/builder.py
+solbreaker/workshop/custom_mesh.py
 solbreaker/workshop/extractor.py
 solbreaker/workshop/geometry.py
 solbreaker/workshop/icons.py

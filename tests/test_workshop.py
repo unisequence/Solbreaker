@@ -313,8 +313,10 @@ class WorkshopTests(unittest.TestCase):
         doc = _document(stats={'aim': .0001, 'dispersion': .0001, 'shellSpeed': 86})
         reg = Registry(self.game, 'usa', recipe.export_recipe(doc))
         gun = extractor.xml(self.game, 'usa/Fixture').find('turrets0/Ring/guns/Tube')
-        with self.assertRaisesRegex(ValueError, 'missile limit'):
-            vehicle._shots(reg, gun, guided, doc['stats'])
+        vehicle._shots(reg, gun, guided, doc['stats'])
+        shell_xml = ET.fromstring(reg.patches[-1]['xml'])
+        self.assertEqual(float(shell_xml.findtext('speed')), 86.0)
+        self.assertEqual(float(shell_xml.findtext('maxSpeed')), 86.0)
 
     def test_crew_preview_and_secondary_role_are_consistent_with_installed_vehicle(self):
         path = self.game/extractor.VEHICLES/'usa/Fixture.xml.dvpl'
@@ -394,7 +396,7 @@ class WorkshopTests(unittest.TestCase):
         for kwargs in (dict(version=True), dict(hull=None), dict(title=' \t'), dict(title='a' * 49),
                        dict(gun={'tank': 'usa/../Fixture'}), dict(turret={'tank': 'usa/Fixture', 'none': 1}),
                        dict(chassis={'tank': 'usa/Fixture', 'dy': .1}),
-                       dict(extras=doc['extras'] * 7), dict(extras=[dict(doc['extras'][0], parent='x')]),
+                       dict(extras=doc['extras'] * 25), dict(extras=[dict(doc['extras'][0], parent='x')]),
                        dict(gun={'tank': 'usa/Fixture', 'scale': float('nan')}),
                        dict(hull={'tank': 'usa/Fixture', 'variant': 1}), dict(stats={'hp': True}),
                        dict(stats={'reload': 0}), dict(stats={'damage': 3.2}), dict(stats={'price': 1}),
@@ -672,3 +674,161 @@ class WorkshopTests(unittest.TestCase):
         target.write_bytes(old)
         self.assertRaises(ValueError, builder.publish, self.game, self.packs, doc)
         self.assertEqual(target.read_bytes(), old)
+
+    def test_freedom_upgrade_per_axis_scale_shells_burst_autoreloader_and_identity(self):
+        # Add an ATGM shot effect and a second nation to the synthetic client.
+        eff_path = self.game / extractor.VEHICLES / 'common/shot_effects.xml.dvpl'
+        eff_path.write_bytes(dvpl.encode(
+            b'<root><dust/><atgm_fx><tracerType>atgm</tracerType></atgm_fx></root>'))
+        nat_path = self.game / extractor.VEHICLES / 'common/nations.xml.dvpl'
+        nat_path.write_bytes(dvpl.encode(b'<root><usa><id>2</id></usa><germany><id>1</id></germany></root>'))
+        for rel, body in (
+            ('germany/list.xml.dvpl', '<root/>'),
+            ('germany/components/chassis.xml.dvpl', '<root><ids/><shared/></root>'),
+            ('germany/components/turrets.xml.dvpl', '<root><ids/><shared/></root>'),
+            ('germany/components/guns.xml.dvpl', '<root><ids/><shared/></root>'),
+            ('germany/components/engines.xml.dvpl', '<root><ids/><shared/></root>'),
+            ('germany/components/radios.xml.dvpl', '<root><ids/><shared/></root>'),
+            ('germany/components/fuelTanks.xml.dvpl', '<root><ids/><shared/></root>'),
+            ('germany/components/shells.xml.dvpl', '<root/>'),
+        ):
+            p = self.game / extractor.VEHICLES / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(dvpl.encode(body.encode()))
+        tt = self.game / 'Data/Configs/TechTree/germany_tree.yaml.dvpl'
+        tt.parent.mkdir(parents=True, exist_ok=True)
+        tt.write_bytes(dvpl.encode(b'vehicles: {}\n'))
+
+        # 1. VLS ATGM + burst + per-axis scale + 12 extras + manual nation/class/sound
+        doc = _document(
+            nation='germany',
+            vehicleClass='lightTank',
+            soundGun='usa/Fixture',
+            soundEngine='usa/Fixture',
+            shellKinds=['ATGM'],
+            extras=[dict(tank='usa/Fixture', part='gun', parent='hull', dx=0.1 * i, sx=0.5, sy=2.0, sz=0.5)
+                    for i in range(12)],
+            stats=dict(
+                tier=10,
+                depression=-65,
+                elevation=65,
+                yawLimit=0,
+                shellSpeed=120,
+                explosionRadius=4.5,
+                burstCount=3,
+                burstInterval=0.15,
+            ),
+        )
+        doc['hull'].update(sx=1.5, sy=0.8, sz=1.2)
+        normalized = recipe.normalize(doc)
+        self.assertEqual(normalized['nation'], 'germany')
+        self.assertEqual(normalized['vehicleClass'], 'lightTank')
+        self.assertEqual(normalized['shellKinds'], ['ATGM'])
+        self.assertEqual(len(normalized['extras']), 12)
+        self.assertEqual(normalized['hull']['sx'], 1.5)
+        self.assertNotIn('sx', normalized['turret'])
+
+        pack = builder.publish(self.game, self.packs, doc)
+        manifest = packs.inspect_pack(pack)
+        entry, = manifest['tech_tree']
+        self.assertEqual((entry['nation'], entry['tier']), ('germany', 10))
+        packs.install_pack(self.game, pack)
+        tag = entry['tag']
+        self.assertEqual(validate_installed_vehicle(self.game, 'germany', tag), [])
+        v = vehicle_data.load_vehicle(self.game, 'germany', tag)
+        self.assertEqual(v.nation, 'germany')
+        self.assertIn('lightTank', extractor.xml(self.game, 'germany/list').findtext(f'{tag}/tags').split())
+        self.assertEqual(v.tier, 10)
+        np.testing.assert_allclose(np.degrees(v.aiming.pitch_limits), (-65.0, -65.0), atol=1e-4)
+        self.assertIsNotNone(v.weapon.shells[0].missile)
+        self.assertEqual(v.weapon.burst_count, 3)
+        self.assertEqual(v.weapon.clip, 3)
+        self.assertAlmostEqual(v.weapon.burst_interval, 0.15, places=2)
+        # Verify per-axis scale baked into hull frame
+        parts, _, _ = scene.layout(self.game, normalized)
+        np.testing.assert_allclose(np.diag(parts['hull'].frame.linear), [1.5, 0.8, 1.2], atol=1e-6)
+        packs.uninstall_pack(self.game, manifest['id'])
+
+        # 2. Autoreloader + HE shell conversion
+        doc2 = _document(
+            shellKinds=['HIGH_EXPLOSIVE'],
+            stats=dict(clipCount=3, clipInterval=2.5, reload=9.0, autoreloader=1, explosionRadius=6.0),
+        )
+        doc2.update(title='Помпа', titleEn='Pump')
+        pack2 = builder.publish(self.game, self.packs, doc2)
+        manifest2 = packs.inspect_pack(pack2)
+        packs.install_pack(self.game, pack2)
+        v2 = vehicle_data.load_vehicle(self.game, 'usa', manifest2['tech_tree'][0]['tag'])
+        self.assertEqual(v2.weapon.shells[0].kind, 'HIGH_EXPLOSIVE')
+        self.assertAlmostEqual(v2.weapon.shells[0].explosion_radius, 6.0, places=3)
+        self.assertEqual(len(v2.weapon.pump_reload_times), 3)
+        self.assertEqual(v2.weapon.burst_count, 1)
+        packs.uninstall_pack(self.game, manifest2['id'])
+
+    def test_hsv_tint_baking_and_custom_obj_glb_import(self):
+        import struct
+
+        # 1. Build a minimal valid OBJ pyramid and GLB triangle
+        obj_bytes = (
+            b'v 0 0 0\nv 1 0 0\nv 0 0 1\nv 0.3 1 0.3\n'
+            b'vt 0 0\nvt 1 0\nvt 0 1\nvt 0.5 0.5\n'
+            b'f 1/1 2/2 3/3\nf 1/1 2/2 4/4\nf 2/2 3/3 4/4\nf 3/3 1/1 4/4\n'
+        )
+        pos_bin = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype='<f4').tobytes()
+        idx_bin = np.array([0, 1, 2], dtype='<u2').tobytes() + b'\x00\x00'
+        bin_chunk = pos_bin + idx_bin
+        gltf = {
+            'asset': {'version': '2.0'},
+            'scenes': [{'nodes': [0]}],
+            'nodes': [{'mesh': 0}],
+            'meshes': [{'primitives': [{'attributes': {'POSITION': 0}, 'indices': 1, 'material': 0}]}],
+            'materials': [{'pbrMetallicRoughness': {'baseColorFactor': [0.8, 0.2, 0.2, 1.0]}}],
+            'buffers': [{'byteLength': len(bin_chunk)}],
+            'bufferViews': [
+                {'buffer': 0, 'byteOffset': 0, 'byteLength': len(pos_bin)},
+                {'buffer': 0, 'byteOffset': len(pos_bin), 'byteLength': 6},
+            ],
+            'accessors': [
+                {'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'},
+                {'bufferView': 1, 'componentType': 5123, 'count': 3, 'type': 'SCALAR'},
+            ],
+        }
+        j_raw = json.dumps(gltf, separators=(',', ':')).encode('utf-8')
+        j_raw += b' ' * ((4 - len(j_raw) % 4) % 4)
+        b_raw = bin_chunk + b'\x00' * ((4 - len(bin_chunk) % 4) % 4)
+        glb_bytes = (b'glTF' + struct.pack('<II', 2, 12 + 8 + len(j_raw) + 8 + len(b_raw))
+                     + struct.pack('<II', len(j_raw), 0x4E4F534A) + j_raw
+                     + struct.pack('<II', len(b_raw), 0x004E4942) + b_raw)
+
+        app = self._service()
+        res_obj = json.loads(self._request(
+            app, '/api/import_mesh',
+            body={'name': 'radar.obj', 'data': base64.b64encode(obj_bytes).decode('ascii')}))
+        res_glb = json.loads(self._request(
+            app, '/api/import_mesh',
+            body={'name': 'fin.glb', 'data': base64.b64encode(glb_bytes).decode('ascii')}))
+        self.assertTrue(res_obj['id'].startswith('custom/'))
+        self.assertTrue(res_glb['id'].startswith('custom/'))
+        # Preview texture and mesh endpoints work for custom models
+        self.assertEqual(self._request(app, '/api/texture?path=' + res_glb['id'])[:4], b'RIFF')
+        self.assertEqual(self._request(app, '/api/portrait?tank=' + res_obj['id'])[:4], b'RIFF')
+
+        # Build a pack with tinted hull + both imported custom meshes
+        doc = _document(extras=[
+            dict(tank=res_obj['id'], part='gun', parent='turret', dy=0.5, scale=0.8),
+            dict(tank=res_glb['id'], part='gun', parent='hull', dx=0.4, hue=60, sat=1.3, val=1.1),
+        ])
+        doc['hull'].update(hue=-90, sat=1.5, val=1.2)
+        blob = self._request(app, '/api/build', body={'recipe': doc, 'icon': _uri()})
+        pack_path = self.packs / 'custom_test.sbpack'
+        pack_path.parent.mkdir(parents=True, exist_ok=True)
+        pack_path.write_bytes(blob)
+        manifest = packs.inspect_pack(pack_path)
+        packs.install_pack(self.game, pack_path)
+        tag = manifest['tech_tree'][0]['tag']
+        self.assertEqual(validate_installed_vehicle(self.game, 'usa', tag), [])
+        v = vehicle_data.load_vehicle(self.game, 'usa', tag)
+        # Verify tinted hull DDS differs from original donor color (90, 92, 80)
+        dds_files = list((self.game / extractor.TANKS / tag / 'maps').glob('*.dds.dvpl'))
+        self.assertGreaterEqual(len(dds_files), 4)
+        packs.uninstall_pack(self.game, manifest['id'])

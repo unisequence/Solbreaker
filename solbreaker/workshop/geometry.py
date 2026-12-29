@@ -46,7 +46,11 @@ class Frame:
     def child(self, spec, anchor=ZERO):
         rot = rotation(spec['yaw'], spec['pitch'], spec['roll'])
         offset = np.array([spec[k] for k in ('dx', 'dy', 'dz')])
-        return Frame(self.linear @ rot * spec['scale'], self.apply(anchor + offset))
+        s = spec['scale']
+        sx = spec.get('sx', 1.0) * s
+        sy = spec.get('sy', 1.0) * s
+        sz = spec.get('sz', 1.0) * s
+        return Frame(self.linear @ rot @ np.diag((sx, sy, sz)), self.apply(anchor + offset))
 
     def dava(self, node, pivot, *, collision=False):
         """Baked render vertices are assembled, collision vertices remain joint-local."""
