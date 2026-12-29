@@ -334,7 +334,7 @@ def resource_response(request_id, value):
     return command_response(request_id, 1) + header + fragment
 
 
-def balance_update(previous_revision, progress, *, garage=None):
+def balance_update(previous_revision, progress, *, garage=None, journal=None, previous_journal=None):
     # AccountGameLogic::update (0x173bb50) unpickles method 40. A present
     # prevRev selects a delta; unrelated cache/inventory fields stay intact.
     delta = dict(prevRev=previous_revision,rev=progress['revision'],
@@ -343,7 +343,9 @@ def balance_update(previous_revision, progress, *, garage=None):
         delta['stats'].update(freeXP=garage['free_xp'],
                              vehTypeXP={v['type_cd']:v['xp']
                                         for v in garage.get('type_xp',garage['vehicles'])})
-    return account_method(40,packed_blob(pickle_document(delta)))
+    if journal is not None:
+        journal.add_to(delta, previous_journal)
+    return account_update(delta)
 
 
 def local_http_response(operation):

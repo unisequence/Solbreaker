@@ -101,6 +101,27 @@ class LocalAccounts:
         session = collection.get(token)
         return session is not None and session.expires > time.time()
 
+    def touch_game_token(self, token):
+        """Extend a live game token's expiry on each successful login."""
+        if not isinstance(token, str):
+            return False
+        session = self.game.get(token)
+        if session is None:
+            return False
+        now = time.time()
+        if session.expires <= now:
+            return False
+        new_expires = now + self.SAVED_LOGIN_LIFETIME
+        if new_expires <= session.expires:
+            return True
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE tokens SET expires=? WHERE token=? AND kind='game'",
+                (new_expires, token),
+            )
+        self.game[token] = Session(session.account_id, new_expires)
+        return True
+
     async def _password_hash(self, password, salt):
         if len(self._password_jobs) >= self.PASSWORD_JOB_LIMIT:
             raise PasswordQueueFull('Local password queue is full')

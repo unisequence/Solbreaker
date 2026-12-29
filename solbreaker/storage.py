@@ -1,6 +1,6 @@
 """Persistent local identities, inventories and exactly-once battle results."""
 from dataclasses import asdict, dataclass, replace
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -425,7 +425,18 @@ class AccountStore:
             self.db.execute('UPDATE accounts SET progress=? WHERE id=?',
                             (json.dumps(progress), account_id))
 
-    def record(self, battle, *, report=None, inventory_id=None, vehicle_xp=0, free_xp=0, ammo=None):
+    @contextmanager
+    def battle_settlement(self, battle, *, report, **rewards):
+        """Extend record's exactly-once transaction to the caller's quest writes."""
+        staged = dict(report) if report is not None else None
+        with self.db:
+            saved = self.record(battle, report=staged, **rewards, _commit=False)
+            yield saved
+        if saved is not None and staged is not None and 'auto_load_cost' in staged:
+            report['auto_load_cost'] = staged['auto_load_cost']
+
+    def record(self, battle, *, report=None, inventory_id=None, vehicle_xp=0, free_xp=0, ammo=None,
+               _commit=True):
         """Record one battle result exactly once; None if it was already recorded.
 
         `ammo` (see garage.battle_ammo_settlement) settles the vehicle's ammunition in the
@@ -469,7 +480,7 @@ class AccountStore:
             result['economy'] = asdict(earned)
         if inventory_id is not None:
             result.update(inventory_id=inventory_id, vehicle_xp=vehicle_xp, free_xp=free_xp)
-        with self.db:
+        with self.db if _commit else nullcontext():
             inserted = self.db.execute('INSERT OR IGNORE INTO results VALUES (?,?,?)',
                 (battle.result_id, battle.account_id, json.dumps(result))).rowcount
             if not inserted:

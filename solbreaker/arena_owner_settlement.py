@@ -3,10 +3,11 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 from .arena_owner import SettlementData, SettlementRecord
-from .battle_rewards import BattleReward, apply_boosters, booster_gold
+from .battle_rewards import BattleReward, apply_boosters, apply_premium, battle_gold, booster_gold
 from .connection import atomic_write
 from .entities import BattleResult
 
@@ -94,9 +95,13 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
             if record.loadout_shells is None or getattr(endpoint, 'progression', None) is None:
                 raise ValueError('owner settlement needs ammunition snapshot and progression')
             try:
+                progress = endpoint.server.accounts.store.get(result.account_id).progress
+                has_premium = int(progress.get('premium_expiry', 0) or 0) > int(time.time())
                 active_boosters = endpoint.progression.active_boosters(result.account_id)
-                if active_boosters and result.reward is not None:
-                    boosted = apply_boosters(result.reward, active_boosters, won=result.won)
+                if (has_premium or active_boosters) and result.reward is not None:
+                    boosted = apply_premium(result.reward) if has_premium else result.reward
+                    if active_boosters:
+                        boosted = apply_boosters(boosted, active_boosters, won=result.won)
                     result = replace(result, reward=boosted)
                     report['credits'] = boosted.credits
                     report['vehicle_xp'] = boosted.vehicle_xp
@@ -123,7 +128,11 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
     store = endpoint.server.accounts.store
     reports = {}
     for result, report, rewards, active_boosters in prepared:
-        saved = store.record(result, report=report, **rewards)
+        with store.battle_settlement(result, report=report, **rewards) as saved:
+            if saved is not None and result.inventory_id is not None:
+                quests = getattr(endpoint.progression, 'quests', None)
+                if quests is not None:
+                    quests.record_battle(result.account_id, saved, report)
         if saved is None:
             # battle_report is indexed by account/unique_id, not arena_id. A
             # mismatched retry must not accidentally return another arena's
@@ -135,15 +144,22 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
             report = store.battle_report(result.account_id, report['unique_id'])
             if report is None:
                 raise ValueError('settled result has no matching report')
-        elif active_boosters and getattr(endpoint, 'progression', None) is not None:
-            consumed = endpoint.progression.consume_battle_boosters(result.account_id, active_boosters)
+        elif getattr(endpoint, 'progression', None) is not None:
+            consumed = (endpoint.progression.consume_battle_boosters(result.account_id, active_boosters)
+                        if active_boosters else ())
             bonus_gold = booster_gold(consumed, won=result.won)
-            if bonus_gold:
-                endpoint.progression.garage.grant_resources(result.account_id, gold=bonus_gold)
-            if consumed:
+            skill_gold = (battle_gold(
+                won=result.won, damage=result.damage,
+                tier=int(report.get('tier') or 1), kills=int(report.get('kills') or 0))
+                if result.inventory_id is not None else 0)
+            total_gold = bonus_gold + skill_gold
+            if total_gold:
+                endpoint.progression.garage.grant_resources(result.account_id, gold=total_gold)
+            if consumed or skill_gold:
                 endpoint.server.event(
                     'boosters_applied', account_id=result.account_id,
                     boosters=list(consumed), bonus_gold=bonus_gold,
+                    skill_gold=skill_gold,
                     credits=result.reward.credits, vehicle_xp=result.reward.vehicle_xp,
                     free_xp=result.reward.free_xp,
                 )

@@ -14,7 +14,7 @@ from .garage import InsufficientGold
 from .mystery import MYSTERY_DRAWS, MYSTIC_CERTIFICATES, MYSTIC_XP_COUNT, prize_chances
 
 _ART_ROOT = "/market/art/v5"
-_ART_PATH = re.compile(rf"{_ART_ROOT}/(100[12]|200[123]|300[1-9])(-detail|-icon(?:-[0-9a-f]{{16}})?)?\.png")
+_ART_PATH = re.compile(rf"{_ART_ROOT}/(100[123]|200[123]|210[123]|300[1-9])(-detail|-icon(?:-[0-9a-f]{{16}})?)?\.png")
 _CHARM_PATH = re.compile(rf"{_ART_ROOT}/charm-([0-9]{{1,5}})\.png")
 _REWARD_PATH = re.compile(rf"{_ART_ROOT}/reward-([0-9]{{1,5}})\.png")
 _OVERRIDE_IDS = {item.id for item in (*TANK_CERTIFICATES.values(), *CHARMS.values())} | REWARD_ART
@@ -48,7 +48,8 @@ def _currencies(**amounts):
 
 
 _TOP_UP = dict(gold=100_000, credits=50_000_000, free_xp=5_000_000)
-_STARTER = dict(gold=100_000, credits=10_000_000)
+_STARTER = dict(gold=500, credits=50_000)
+_STARTER_PREMIUM_SECONDS = 86_400
 _DEFINITIONS = (
     # Section 1001: Null's Brawl-style Quick Start
     {
@@ -79,10 +80,44 @@ _DEFINITIONS = (
         "action": "reset_account",
         "price_gold": 1,
         "color": "#af354e",
-        "sprite": "~res:/Gfx/UI/BigTankIcons/ussr-MS-1",
-        "ru": ("Сбросить в «нулёвку»", "Сбросит технику, исследования, опыт, контейнеры, сертификаты и талисманы. Останутся танк I уровня, 100 000 золота и 10 000 000 кредитов. Отменить сброс нельзя."),
-        "en": ("Reset to Tier I", "Resets vehicles, research, XP, containers, certificates and charms. You keep one Tier I tank, 100,000 gold and 10,000,000 credits. This cannot be undone."),
+        "sprite": "~res:/Gfx/UI/BigTankIcons/ussr-T-26",
+        "ru": ("Начать «нулёвку»", "Сбросит технику, исследования, опыт, контейнеры, сертификаты, талисманы и прогресс задач за день и неделю. Останутся 3 стартовых танка I уровня (Т-26, Pz. II, M2 Light), 500 золота, 50 000 кредитов и 1 день премиум-аккаунта. Отменить сброс нельзя."),
+        "en": ("Start Zero-Start", "Resets vehicles, research, XP, containers, certificates, charms and daily and weekly mission progress. You keep 3 Tier I starter tanks (T-26, Pz. II, M2 Light), 500 gold, 50,000 credits and 1 day of Premium Account. This cannot be undone."),
         "add_preview": _STARTER,
+    },
+    # Section 1003: Premium Account (+50% battle XP & credits)
+    {
+        "id": 2101,
+        "section": 1003,
+        "action": "premium:1",
+        "price_gold": 250,
+        "color": "#c9962b",
+        "sprite": "~res:/Gfx/Lobby/icons/icon_premium_account_colored_m",
+        "ru": ("Премиум аккаунт · 1 день", "Даёт +50% к опыту и кредитам за каждый бой в течение 24 часов. Суммируется с уже активным временем."),
+        "en": ("Premium Account · 1 Day", "Grants +50% XP and credits per battle for 24 hours. Stacks with active time."),
+        "add_preview": {},
+    },
+    {
+        "id": 2102,
+        "section": 1003,
+        "action": "premium:7",
+        "price_gold": 1250,
+        "color": "#d69e2e",
+        "sprite": "~res:/Gfx/Lobby/icons/icon_premium_account_colored_m",
+        "ru": ("Премиум аккаунт · 7 дней", "Даёт +50% к опыту и кредитам за каждый бой на 7 дней. Суммируется с уже активным временем."),
+        "en": ("Premium Account · 7 Days", "Grants +50% XP and credits per battle for 7 days. Stacks with active time."),
+        "add_preview": {},
+    },
+    {
+        "id": 2103,
+        "section": 1003,
+        "action": "premium:30",
+        "price_gold": 2500,
+        "color": "#e0a82e",
+        "sprite": "~res:/Gfx/Lobby/icons/icon_premium_account_colored_m",
+        "ru": ("Премиум аккаунт · 30 дней", "Даёт +50% к опыту и кредитам за каждый бой на 30 дней. Суммируется с уже активным временем."),
+        "en": ("Premium Account · 30 Days", "Grants +50% XP and credits per battle for 30 days. Stacks with active time."),
+        "add_preview": {},
     },
     # Section 1002: Containers (order is shared with the native grid).
     {
@@ -243,7 +278,7 @@ _SHOP_BASES = tuple(p for p in _DEFINITIONS if 'price_gold' in p)
 CONTAINER_OFFERS = {p['id']: _container_offers(p) for p in _SHOP_BASES if p['section'] == 1002}
 _SLIDERS = {1100 + base_id - 3000: base_id for base_id in CONTAINER_OFFERS}
 _CATALOG_PRODUCTS = (
-    *(p for p in _SHOP_BASES if p['section'] == 1001),
+    *(p for p in _SHOP_BASES if p['section'] in (1001, 1003)),
     *(dict(_ART_BY_ID[art_id], id=sku, quantity=n, price_gold=price, art_id=art_id)
       for art_id, offers in CONTAINER_OFFERS.items() for sku, n, price in offers),
 )
@@ -398,16 +433,19 @@ def _localization(product, lang, charms):
     return {'name': name, 'full_description': description}
 
 
-def build_batch_payload(lang='ru', origin='', *, game=None, charms=None):
+def build_batch_payload(lang='ru', origin='', *, game=None, charms=None, starter_mode=False):
     lang = 'ru' if str(lang).lower().startswith(('ru', 'uk', 'be')) else 'en'
+    hidden_ids = {2002} if starter_mode else set()
     sections = (
         (1001, 'Solbreaker · Быстрый старт' if lang == 'ru' else 'Solbreaker · Quick Start'),
+        (1003, 'Премиум аккаунт' if lang == 'ru' else 'Premium Account'),
         (1002, 'Контейнеры' if lang == 'ru' else 'Containers'),
     )
     categories = []
     for sec_id, sec_name in sections:
-        if sec_id == 1001:
-            children = [dict(type='product', id=p['id']) for p in _SHOP_BASES if p['section'] == sec_id]
+        if sec_id in (1001, 1003):
+            children = [dict(type='product', id=p['id']) for p in _SHOP_BASES
+                        if p['section'] == sec_id and p['id'] not in hidden_ids]
         else:
             children = [dict(type='category', id=slider_id) for slider_id in _SLIDERS]
         categories.append({
@@ -438,6 +476,8 @@ def build_batch_payload(lang='ru', origin='', *, game=None, charms=None):
     }
     products = []
     for p in _CATALOG_PRODUCTS:
+        if p['id'] in hidden_ids:
+            continue
         art_id = p.get('art_id', p['id'])
         quantity = p.get('quantity', 1)
         ru_loc, en_loc, content = details[art_id]
@@ -507,19 +547,30 @@ def _purchase(progression, account_id, product, lang):
             summary = ('Все танки уже в ангаре. Золото возвращено.' if lang == 'ru'
                        else 'All tanks already in the garage. Gold refunded.')
     elif action == 'grant_resources':
+        if progression.garage.is_starter_mode(account_id):
+            raise ValueError('Resource top-up is disabled in Zero-Start mode')
         progression.grant_resources(account_id, price_gold=price, **_TOP_UP)
         reward = dict(_TOP_UP)
         reward['freeXP'] = reward.pop('free_xp')
         summary = product[lang][1]
     elif action == 'reset_account':
         before = progression.garage.snapshot(account_id)
-        snapshot = progression.reset_account(account_id, price_gold=price, **_STARTER)
-        starter, = snapshot['vehicles']
-        removed = tuple(v for v in before['vehicles'] if v['id'] != starter['id'])
+        snapshot = progression.reset_account(
+            account_id, price_gold=price, premium_seconds=_STARTER_PREMIUM_SECONDS, **_STARTER)
+        starters = snapshot['vehicles']
+        kept_ids = {v['id'] for v in starters}
+        removed = tuple(v for v in before['vehicles'] if v['id'] not in kept_ids)
         full = True
-        reward = dict(_STARTER, vehicles={starter['type_cd']: starter['type_cd']})
-        summary = ('Аккаунт сброшен. В ангаре один танк I уровня, 100 000 золота и 10 000 000 кредитов.'
-                   if lang == 'ru' else 'Reset to a Tier I tank, 100,000 gold and 10,000,000 credits.')
+        reward = dict(_STARTER, premium=_STARTER_PREMIUM_SECONDS,
+                      vehicles={v['type_cd']: v['type_cd'] for v in starters})
+        summary = ('Аккаунт сброшен. В ангаре 3 танка I уровня (Т-26, Pz. II, M2 Light), 500 золота, 50 000 кредитов и 1 день премиума.'
+                   if lang == 'ru' else 'Reset to 3 Tier I tanks (T-26, Pz. II, M2 Light), 500 gold, 50,000 credits and 1 day of Premium.')
+    elif action.startswith('premium:'):
+        days = int(action.split(':', 1)[1])
+        _, seconds = progression.buy_premium(account_id, days=days, price_gold=price)
+        reward = dict(premium=seconds)
+        summary = (f'Премиум аккаунт продлён на {days} дн. (+50% к опыту и кредитам).'
+                   if lang == 'ru' else f'Premium Account extended by {days} day(s) (+50% XP and credits).')
     elif action.startswith('container:'):
         kind = action.split(':', 1)[1]
         item = CHESTS[kind]
@@ -630,7 +681,7 @@ def market_response(accounts, method, path, body, headers, *, query=None, base=N
     if method in ("GET", "HEAD") and (match := _ART_PATH.fullmatch(path)):
         item_id = int(match[1])
         product = _ART_BY_ID.get(item_id)
-        if not product and (match[2] or item_id not in (1001, 1002)):
+        if not product and (match[2] or item_id not in (1001, 1002, 1003)):
             return 404, {"error": "art_not_found"}
         from .market_art import container_icon, market_art, override_icon
         if match[2] and match[2].startswith("-icon"):
@@ -664,7 +715,9 @@ def market_response(accounts, method, path, body, headers, *, query=None, base=N
     notes = accounts.market_notifications.get(account_id, [])
     if method == "GET" and path == "/market/api/v1/batch/":
         charms = progression.garage.container_charms(account_id) if progression else {}
-        payload = build_batch_payload(lang, accounts.origin, game=game, charms=charms)
+        starter_mode = bool(progression and progression.garage.is_starter_mode(account_id))
+        payload = build_batch_payload(lang, accounts.origin, game=game, charms=charms,
+                                      starter_mode=starter_mode)
         payload["data"]["notifications"] = list(notes)
         return 200, payload
     if method == "GET" and path == "/market/api/v1/notifications/":

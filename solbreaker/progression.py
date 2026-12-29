@@ -21,6 +21,7 @@ from .containers import (BLACK_BOXES, CERTIFICATE_TITLES, CHARMS, CHARM_REWARDS,
 from .daily_chests import DAILY_CHESTS, daily_tables
 from .dvpl import read
 from .garage import GarageReward, GarageStore
+from .quests import QuestService
 from .mystery import (DAY, MYSTERY_DRAWS, MYSTIC_CERTIFICATES, MYSTIC_XP_COUNT, PROJEKT_CAMO,
                       PROJEKT_CD, certificate_pools, prize_chances, prize_table)
 from .tech_tree import (_price, _resolve, load_ammo_layout, load_inventory_catalog, load_inventory_vehicle,
@@ -605,6 +606,7 @@ class ProgressionService:
         self._reconciled_accounts = set()
         self._provisioned_accounts = set()
         self.garage = GarageStore(store)
+        self.quests = QuestService(self.garage, self._catalog_with_meta)
 
     # -- catalog helpers -----------------------------------------------
     def nation_name(self, nation_id):
@@ -737,7 +739,7 @@ class ProgressionService:
     # -- state ---------------------------------------------------------
     def _load_catalog(self):
         if self._catalog_entries is None:
-            self._catalog_entries = tuple(dict(type_cd=v.type_cd, inventory=v.inventory,
+            self._catalog_entries = tuple(dict(type_cd=v.type_cd, key=v.key, inventory=v.inventory,
                 configuration=asdict(v.configuration), researched=v.researched)
                 for v in load_inventory_catalog(self.game))
         return self._catalog_entries
@@ -757,13 +759,45 @@ class ProgressionService:
                     sell_gold = int(sell) if sell.isdigit() and tank.find('sellPrice/gold') is not None else None
                     types[cd] = dict(tier=int(tank.findtext('level')), key=f'{nation}/{tank.tag}',
                                      premium=gold is not None, collectible='collectible' in tags,
-                                     sell_gold=sell_gold)
+                                     secret='secret' in tags, sell_gold=sell_gold)
             self._catalog_meta = tuple(dict(entry, **types[entry['type_cd']]) for entry in self._load_catalog())
         return self._catalog_meta
 
+    _STARTER_KEYS = ('ussr/T-26', 'germany/PzII', 'usa/M2_lt')
+
+    def _playable_catalog(self):
+        """Exclude tutorial bot clones (*_tutorial_bot / *_tutorial_bot2) from player garage grants."""
+        return tuple(e for e in self._load_catalog() if 'tutorial_bot' not in str(e.get('key', '')).lower())
+
+    def _starter_vehicles(self):
+        """Current 11.22 major-nation Tier I starters (T-26, Pz. II, M2 Light), with test-client fallback."""
+        meta = [e for e in self._catalog_with_meta()
+                if e['tier'] == 1 and 'tutorial_bot' not in e['key'].lower()
+                and not e.get('premium') and not e.get('collectible')]
+        by_key = {e['key']: e for e in meta}
+        major = [by_key[k] for k in self._STARTER_KEYS if k in by_key]
+        if major:
+            return major
+        active = [e for e in meta if not e.get('secret')]
+        if active:
+            return [active[0]]
+        all_t1 = [e for e in self._catalog_with_meta()
+                  if e['tier'] == 1 and 'tutorial_bot' not in e['key'].lower()]
+        return [all_t1[0]] if all_t1 else []
+
+    def _starter_tier1_researched(self):
+        active_t1 = [e for e in self._catalog_with_meta()
+                     if e['tier'] == 1 and 'tutorial_bot' not in e['key'].lower()
+                     and not e.get('secret') and not e.get('premium') and not e.get('collectible')]
+        if not active_t1:
+            active_t1 = self._starter_vehicles()
+        return tuple(sorted({
+            cd for e in active_t1 for cd in (e['type_cd'], *e.get('researched', ()))
+        }))
+
     def unlock_all_vehicles(self, account_id, *, price_gold=0):
         """Restore the installed catalog, including tanks sold before this purchase."""
-        snapshot = self.garage.provision_catalog(account_id, self._load_catalog(),
+        snapshot = self.garage.provision_catalog(account_id, self._playable_catalog(),
                                                  restore=True, price_gold=price_gold)
         self._provisioned_accounts.add(account_id)
         return snapshot
@@ -787,21 +821,30 @@ class ProgressionService:
     def consume_battle_boosters(self, account_id, booster_keys):
         return self.garage.consume_boosters(account_id, booster_keys)
 
-    def reset_account(self, account_id, *, gold=100_000, credits=10_000_000, free_xp=0, price_gold=0):
-        """Start with one Tier I tank. Never treat missing vehicle data as Tier I."""
-        starters = [e for e in self._catalog_with_meta() if e['tier'] == 1]
+    def reset_account(self, account_id, *, gold=100_000, credits=10_000_000, free_xp=0,
+                      price_gold=0, premium_seconds=0):
+        """Start with the 3 current major-nation Tier I tanks (T-26, Pz. II, M2 Light)."""
+        starters = self._starter_vehicles()
         if not starters:
             raise ValueError('No Tier I starter in the vehicle catalog')
-        starter = next((e for e in starters if e['key'] == 'ussr/MS-1'), starters[0])
-        tech_tier1 = [e for e in starters if not e.get('premium') and not e.get('collectible')]
-        extra_researched = tuple(sorted({
-            cd for e in tech_tier1 for cd in (e['type_cd'], *e.get('researched', ()))
-        }))
+        starter, *extra_vehicles = starters
+        extra_researched = self._starter_tier1_researched()
         snapshot = self.garage.reset_to_starter(
             account_id, starter, gold=gold, credits=credits, free_xp=free_xp,
-            price_gold=price_gold, extra_researched=extra_researched)
+            price_gold=price_gold, extra_researched=extra_researched,
+            extra_vehicles=extra_vehicles, premium_seconds=premium_seconds)
         self._provisioned_accounts.discard(account_id)
         return snapshot
+
+    def buy_premium(self, account_id, *, days, price_gold):
+        """Extend Premium Account (+50% battle XP and credits) for gold."""
+        if type(days) is not int or days < 1 or days > 365:
+            raise ValueError('Invalid premium duration')
+        from .garage import GarageReward
+        seconds = days * 86400
+        snapshot, _ = self.garage.grant_bundle(
+            account_id, lambda _advance: GarageReward(premium_seconds=seconds), price_gold=price_gold)
+        return snapshot, seconds
 
     def buy_container(self, account_id, container_kind, *, price_gold, quantity=1):
         """Reject unavailable prizes before taking payment, without drawing a reward."""
@@ -834,6 +877,32 @@ class ProgressionService:
         roll = _ContainerRoll(kind, pools, rng if rng is not None else random.SystemRandom())
         snapshot, added = self.garage.grant_bundle(account_id, roll.daily_prize, daily=(kind, free))
         return roll.result(snapshot, added)
+
+    def claim_journal_chest(self, account_id, period, *, rng=None):
+        """Open a daily/weekly TaskJournal milestone directly (single 3D opening, no nested box)."""
+        from .quests import _load as _load_journal, _save as _save_journal
+        pools = _container_pools(self._catalog_with_meta())
+        source = rng if rng is not None else random.SystemRandom()
+        holder = {}
+
+        def build(advance_charm):
+            db = self.garage.db
+            board = _load_journal(db, account_id)
+            if board is None or board.expired:
+                raise ValueError('The daily missions have refreshed')
+            changed, direct, chest_kind = board.claim_milestone(period)
+            _save_journal(db, account_id, changed)
+            if direct is not None:
+                roll = _ContainerRoll('daily_small', pools, source)
+                roll.reward = direct
+                holder['roll'] = roll
+                return direct
+            roll = _ContainerRoll(chest_kind, pools, source)
+            holder['roll'] = roll
+            return roll.build(advance_charm)
+
+        snapshot, added = self.garage.grant_bundle(account_id, build)
+        return holder['roll'].result(snapshot, added)
 
     def roll_container(self, account_id, container_kind, *, rng=None):
         """Consume one stored item. Commit unopened boxes without rolling their contents."""
@@ -947,9 +1016,21 @@ class ProgressionService:
             inventory = self.store.get(account_id).inventory
             definition = self._decode(inventory['descriptor'], inventory['shells'])
             self.garage.ensure(account_id, researched=_installed_cds(definition))
+            if not self.grant_all:
+                starters = self._starter_vehicles()
+                if starters:
+                    primary, *others = starters
+                    self.garage.reset_to_starter(
+                        account_id, primary,
+                        gold=500,
+                        credits=50_000,
+                        free_xp=0,
+                        extra_researched=self._starter_tier1_researched(),
+                        extra_vehicles=others,
+                        premium_seconds=86400)
         if (self.grant_all and not self.garage.is_starter_mode(account_id)
                 and account_id not in self._provisioned_accounts):
-            snapshot = self.garage.provision_catalog(account_id, self._load_catalog())
+            snapshot = self.garage.provision_catalog(account_id, self._playable_catalog())
             self._provisioned_accounts.add(account_id)
         else:
             snapshot = self.garage.snapshot(account_id)
@@ -1370,17 +1451,24 @@ class ProgressionService:
             configuration = replace(configuration, **{paired.slot: paired.tag})
             modules = (paired, module)
             request['paired_cd'] = paired_cd
-        elif slot == 'gun' and research_modules and not shells(configuration):
+        elif slot in ('gun', 'turret') and not shells(configuration):
             candidates = []
+            owned = set(snapshot['researched'])
             for companion in research.modules:
                 if companion.slot != opposite or companion.credits is None:
                     continue
                 candidate = replace(configuration, **{opposite: companion.tag})
                 if not shells(candidate):
                     continue
+                comp_cd = item_cd(companion.slot, companion.ident, research.nation_id)
+                if not research_modules:
+                    if comp_cd not in owned:
+                        continue
+                    candidates.append((0, companion.credits, companion.ident, candidate, (companion, module)))
+                    continue
                 pair = (companion, module)
                 try:
-                    steps = self._module_steps(research, pair, snapshot['researched'])
+                    steps = self._module_steps(research, pair, owned)
                 except ValueError:
                     continue
                 candidates.append((sum(step[1] for step in steps), companion.credits,

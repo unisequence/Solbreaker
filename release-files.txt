@@ -18,6 +18,7 @@ docs/AGENTS.md
 docs/BLITZ_ENGINE_NOTES.ru.md
 docs/CLIENT_PATCHES.md
 docs/CLIENT_PATCHES.ru.md
+docs/DAILY_QUESTS.ru.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
 docs/NATIVE_PHYSICS.md
@@ -602,6 +603,7 @@ solbreaker/proving_ground_layout.py
 solbreaker/proving_ground_map.py
 solbreaker/proving_ground_rules.py
 solbreaker/proving_ground_signs.py
+solbreaker/quests.py
 solbreaker/recon.py
 solbreaker/recon_binding.py
 solbreaker/recon_catalog.py
@@ -790,6 +792,7 @@ tests/test_proving_ground_foliage.py
 tests/test_proving_ground_hangar.py
 tests/test_proving_ground_map.py
 tests/test_proving_ground_rules.py
+tests/test_quests.py
 tests/test_registration.py
 tests/test_rotors.py
 tests/test_runtime_flags.py

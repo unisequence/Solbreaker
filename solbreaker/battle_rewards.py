@@ -10,16 +10,17 @@ spotting, capture, costs or AFK penalties.
 from dataclasses import dataclass
 
 INT32_MAX = 2**31 - 1
-POLICY = 'solbreaker-rewards-v1'
+POLICY = 'solbreaker-rewards-v2'
 
-CREDITS_PER_TIER = 500
-CREDITS_PER_DAMAGE = 10
+CREDITS_PER_TIER = 1_000
+CREDITS_PER_DAMAGE = 20
 VICTORY_CREDITS_MULTIPLIER = 3
-XP_PER_TIER = 10
-XP_PER_KILL = 50
-XP_SURVIVED = 25
-DAMAGE_XP_NUMERATOR = 3
-DAMAGE_XP_TIER_OFFSET = 2
+XP_PER_TIER = 20
+XP_PER_KILL = 70
+XP_SURVIVED = 35
+DAMAGE_XP_NUMERATOR = 5
+DAMAGE_XP_TIER_OFFSET = 4
+FREE_XP_DIVISOR = 12
 MIN_TIER = 1
 MAX_TIER = 10
 
@@ -53,9 +54,10 @@ def _bool_field(name, value):
     return value
 
 
-def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False):
+def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False, premium=False):
     won = _bool_field('won', won)
     survived = _bool_field('survived', survived)
+    premium = _bool_field('premium', premium)
     tier = _int_field('tier', tier, MIN_TIER)
     if tier > MAX_TIER:
         raise ValueError(f'tier must be <= {MAX_TIER}')
@@ -78,13 +80,18 @@ def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False):
         xp = total_base
         damage_xp = damage_base
 
+    if premium:
+        credits = min(INT32_MAX, credits * 3 // 2)
+        xp = min(INT32_MAX, xp * 3 // 2)
+        damage_xp = min(xp, damage_xp * 3 // 2)
+
     xp = min(xp, INT32_MAX)
     damage_xp = min(damage_xp, xp)
     other_xp = xp - damage_xp
     return BattleReward(
         credits=min(credits, INT32_MAX),
         vehicle_xp=xp,
-        free_xp=xp // 20,
+        free_xp=xp // FREE_XP_DIVISOR,
         damage_xp=damage_xp,
         other_xp=other_xp,
         base_xp=min(total_base, xp),
@@ -92,6 +99,49 @@ def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False):
         other_base_xp=min(total_base, xp)-min(damage_base, total_base, xp),
         victory_xp=xp-min(total_base, xp),
     )
+
+
+def apply_premium(reward):
+    """Apply +50% Premium Account bonus to a BattleReward while keeping XP invariants."""
+    credits = min(INT32_MAX, reward.credits * 3 // 2)
+    xp = min(INT32_MAX, reward.vehicle_xp * 3 // 2)
+    damage_xp = min(xp, reward.damage_xp * 3 // 2)
+    base = min(xp, reward.base_xp)
+    damage_base = min(base, reward.damage_base_xp)
+    return BattleReward(
+        credits=credits,
+        vehicle_xp=xp,
+        free_xp=xp // FREE_XP_DIVISOR,
+        damage_xp=damage_xp,
+        other_xp=xp - damage_xp,
+        policy=reward.policy,
+        base_xp=base,
+        damage_base_xp=damage_base,
+        other_base_xp=base - damage_base,
+        victory_xp=xp - base,
+    )
+
+
+def battle_gold(*, won, damage, tier=1, kills=0):
+    """Skill-based gold reward per battle so Zero-Start players earn gold organically."""
+    won = _bool_field('won', won)
+    tier = _int_field('tier', tier, MIN_TIER)
+    if tier > MAX_TIER:
+        raise ValueError(f'tier must be <= {MAX_TIER}')
+    damage = _int_field('damage', damage, 0)
+    kills = _int_field('kills', kills, 0)
+    if damage <= 0:
+        return 0
+    gold = 10 if won else 0
+    if kills >= 6:
+        gold += 60
+    elif kills >= 4:
+        gold += 35
+    elif kills >= 3:
+        gold += 15
+    if damage >= tier * 350:
+        gold += 25
+    return gold
 
 
 _XP_BOOSTER_NUMERATORS = {
@@ -143,7 +193,7 @@ def apply_boosters(reward, boosters, *, won):
             damage_xp = min(xp, damage_xp * num // den)
         elif key in _FREE_XP_BOOSTER_NUMERATORS:
             num, den = _FREE_XP_BOOSTER_NUMERATORS[key]
-            free_xp = min(INT32_MAX, max(free_xp, xp // 20) * num // den)
+            free_xp = min(INT32_MAX, max(free_xp, xp // FREE_XP_DIVISOR) * num // den)
         elif key in _CREDIT_BOOSTER_BONUS:
             lo, hi = _CREDIT_BOOSTER_BONUS[key]
             credits = min(INT32_MAX, credits + (hi if won else lo))

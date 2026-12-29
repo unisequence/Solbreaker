@@ -8,7 +8,9 @@ import unittest
 from solbreaker.connection import regions_config
 from solbreaker.control_preferences import restore_mouse_sensitivity
 from solbreaker.dava_scene import Archive
-from solbreaker.login_preferences import automatic_login_archive, configure_automatic_login
+from solbreaker.login_preferences import (
+    automatic_login_archive, capture_saved_login, configure_automatic_login,
+)
 from solbreaker.management import Settings, command
 
 
@@ -106,3 +108,53 @@ class LoginPreferencesTests(unittest.TestCase):
         self.assertEqual(region['communityUrls']['http'], {
             **urls, 'viber': 'https://github.com/unisequence/Solbreaker'})
         self.assertNotIn('viber', urls)
+
+    def test_saved_login_vault_restores_after_crash_respects_logout_and_isolates_servers(self):
+        def make_archive(auto, token=None, login=None):
+            entries = [(string('UseAutoLogin'), b'\x01' + bytes([auto])),
+                       (string('Region'), string('Local PoC'))]
+            if token is not None:
+                entries.append((string('WGNtoken2'), string(token)))
+            if login is not None:
+                entries.append((string('WGNlogin'), string(login)))
+            return b'KA\x01\x00' + struct.pack('<I', len(entries)) + b''.join(k + v for k, v in entries)
+
+        with TemporaryDirectory() as temporary:
+            docs = Path(temporary)
+            cache = docs / 'DAVAProject/cache'
+            cache.mkdir(parents=True)
+            primary = cache / 'device_data.dat'
+            backup = cache / 'device_data.dat.bk'
+
+            # 1. Normal login captured on exit.
+            primary.write_bytes(make_archive(1, token='tok-A', login='a@local'))
+            backup.write_bytes(primary.read_bytes())
+            self.assertTrue(capture_saved_login(docs, server_id='srv-A'))
+
+            # 2. Crash wipes WGNtoken2 while UseAutoLogin stays 1 -> restored on next launch.
+            primary.write_bytes(make_archive(1, token=''))
+            backup.write_bytes(primary.read_bytes())
+            configure_automatic_login(docs, True, server_id='srv-A')
+            loaded = Archive(primary.read_bytes()).load()
+            self.assertEqual(loaded['WGNtoken2'], 'tok-A')
+            self.assertEqual(loaded['WGNlogin'], 'a@local')
+            self.assertEqual(loaded['UseAutoLogin'], 1)
+
+            # 3. Switching to srv-B and back preserves both tokens.
+            configure_automatic_login(docs, True, server_id='srv-B')
+            primary.write_bytes(make_archive(1, token='tok-B', login='b@remote'))
+            backup.write_bytes(primary.read_bytes())
+            capture_saved_login(docs, server_id='srv-B')
+
+            configure_automatic_login(docs, True, server_id='srv-A')
+            self.assertEqual(Archive(primary.read_bytes()).load()['WGNtoken2'], 'tok-A')
+            configure_automatic_login(docs, True, server_id='srv-B')
+            self.assertEqual(Archive(primary.read_bytes()).load()['WGNtoken2'], 'tok-B')
+
+            # 4. Explicit in-game logout (UseAutoLogin=0 and empty WGNtoken2) is respected.
+            primary.write_bytes(make_archive(0, token=''))
+            backup.write_bytes(primary.read_bytes())
+            configure_automatic_login(docs, True, server_id='srv-B')
+            loaded = Archive(primary.read_bytes()).load()
+            self.assertEqual(loaded['WGNtoken2'], '')
+            self.assertEqual(loaded['UseAutoLogin'], 1)

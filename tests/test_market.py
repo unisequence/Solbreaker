@@ -1034,8 +1034,9 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.assertEqual([cats_ru[i]['children'][0]['id'] for i in sliders], [3001, *containers])
         offers = [3001, 3105, 3110, 3120, 3125, 3135]
         self.assertEqual([c['id'] for c in cats_ru[1101]['children']], offers)
-        product_ids = [child['id'] for i in [1001, *sliders] for child in cats_ru[i]['children']]
-        self.assertEqual(len(product_ids), 44)
+        product_ids = [child['id'] for i in [1001, 1003, *sliders] for child in cats_ru[i]['children']]
+        self.assertEqual(len(product_ids), 47)
+        self.assertEqual([c['id'] for c in cats_ru[1003]['children']], [2101, 2102, 2103])
         self.assertEqual(len(set(product_ids)), len(product_ids))
         self.assertCountEqual([p['id'] for p in ru['data']['products']], product_ids)
         prices = {p['id']: p['stuff']['deduct']['gold']['amount'] for p in ru['data']['products']}
@@ -1084,7 +1085,7 @@ class MarketAndProgressionTests(unittest.TestCase):
                 for key, entry in bundle.items():
                     kind = 'stuff' if operation == 'add' and item['id'] >= 3000 else 'currency'
                     self.assertEqual((entry['type'], entry['name']), (kind, key))
-        self.assertEqual(len(set(urls)), 26)
+        self.assertEqual(len(set(urls)), 33)
         for url in set(urls):
             self.assertTrue(url.startswith(self.accounts.origin + '/market/art/'))
             status, data = market_response(self.accounts, 'GET', urlsplit(url).path, b'', {})
@@ -1432,9 +1433,11 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.assertEqual(len(snap['vehicles']), 1)
         self.assertEqual(snap['vehicles'][0]['type_cd'], self.catalog[0]['type_cd'])
         self.assertEqual(snap['selected_id'], starter_id)
+        import time
         prog = self._progress()
-        self.assertEqual(prog['gold'], 100_000)
-        self.assertEqual(prog['credits'], 10_000_000)
+        self.assertEqual(prog['gold'], 500)
+        self.assertEqual(prog['credits'], 50_000)
+        self.assertGreater(prog.get('premium_expiry', 0), int(time.time()) + 80_000)
         push = self.push_calls[-1][1]
         self.assertEqual(set(push['removed']), {v['id'] for v in original} - {starter_id})
         with patch('solbreaker.loadouts.native_inventory', return_value=({}, {})):
@@ -1447,6 +1450,25 @@ class MarketAndProgressionTests(unittest.TestCase):
         for cd in push['removed_types']:
             self.assertEqual(delta['stats']['optDeviceSlots'][cd], {})
             self.assertEqual(delta['stats']['vehTypeXP'][cd], 0)
+
+        # Buying 1 day of Premium Account (2101) stacks +86400s for 250 gold.
+        before_prem = prog['premium_expiry']
+        prem_status, _ = self.buy(2101)
+        self.assertEqual(prem_status, 202)
+        self.assertEqual(self._progress()['gold'], 250)
+        self.assertEqual(self._progress()['premium_expiry'], before_prem + 86_400)
+
+        # Top-up offer 2002 is hidden from the shop and rejected while in starter_mode.
+        b_status, b_payload = market_response(
+            self.accounts, 'GET', '/market/api/v1/batch/', b'',
+            self.auth_headers, query={'lang': ['ru']}, base=self.base,
+        )
+        self.assertEqual(b_status, 200)
+        sec1001 = next(c for c in b_payload['data']['categories'] if c['id'] == 1001)
+        self.assertEqual([c['id'] for c in sec1001['children']], [2001, 2003])
+        self.assertNotIn(2002, {p['id'] for p in b_payload['data']['products']})
+        topup_status, _ = self.buy(2002)
+        self.assertEqual(topup_status, 400)
 
         # Re-login step must NOT auto-provision all vehicles while in starter_mode
         self.progression._provisioned_accounts.discard(self.account_id)
@@ -1466,7 +1488,16 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.assertFalse(self.garage.is_starter_mode(self.account_id))
         self.assertEqual(len(self.garage.snapshot(self.account_id)['vehicles']), len(self.catalog))
         self.assertEqual(self.events[-1][1]['vehicles'], len(self.catalog) - 1)
-        self.assertEqual(self._progress()['gold'], 99_999)
+        self.assertEqual(self._progress()['gold'], 249)
+
+        # Top-up offer 2002 reappears after leaving starter_mode.
+        b_status2, b_payload2 = market_response(
+            self.accounts, 'GET', '/market/api/v1/batch/', b'',
+            self.auth_headers, query={'lang': ['ru']}, base=self.base,
+        )
+        self.assertEqual(b_status2, 200)
+        sec1001_after = next(c for c in b_payload2['data']['categories'] if c['id'] == 1001)
+        self.assertEqual([c['id'] for c in sec1001_after['children']], [2001, 2002, 2003])
 
     def _buy_roll(self, sku, *draws, last=False):
         status, body = self.buy(sku)
@@ -2382,7 +2413,18 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.assertEqual(client_ui.patched_resource(dvpl_path, client_ui.CHEST_CONTENT), patched)
 
     def test_boosters_install_consume_and_scale_battle_rewards(self):
-        from solbreaker.battle_rewards import apply_boosters, booster_gold, calculate_rewards
+        from solbreaker.battle_rewards import apply_boosters, apply_premium, battle_gold, booster_gold, calculate_rewards
+        self.assertEqual(battle_gold(won=True, damage=0, tier=5, kills=0), 0)
+        self.assertEqual(battle_gold(won=True, damage=600, tier=5, kills=1), 10)
+        self.assertEqual(battle_gold(won=True, damage=2000, tier=5, kills=4), 70)
+        self.assertEqual(battle_gold(won=False, damage=2000, tier=5, kills=3), 40)
+        std_r = calculate_rewards(won=True, damage=1200, tier=6, kills=2, survived=True, premium=False)
+        prem_r = calculate_rewards(won=True, damage=1200, tier=6, kills=2, survived=True, premium=True)
+        self.assertEqual(prem_r.credits, std_r.credits * 3 // 2)
+        self.assertEqual(prem_r.vehicle_xp, std_r.vehicle_xp * 3 // 2)
+        self.assertEqual(prem_r.damage_base_xp + prem_r.other_base_xp, prem_r.base_xp)
+        self.assertEqual(prem_r.base_xp + prem_r.victory_xp, prem_r.vehicle_xp)
+        self.assertEqual(apply_premium(std_r), prem_r)
         from solbreaker.containers import MYSTERY_ITEMS
 
         # Grant 2 gold boosters and 1 unique XP/credit/free-XP booster

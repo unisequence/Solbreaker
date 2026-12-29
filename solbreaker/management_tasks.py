@@ -218,9 +218,10 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             from .control_preferences import restore_mouse_sensitivity
             if documents := manifest.get('documents'):
                 restore_mouse_sensitivity(documents)
+        server_id = manifest.get('server_id')
         if auto_login is not None:
             from .login_preferences import configure_automatic_login
-            configure_automatic_login(manifest['documents'], auto_login)
+            configure_automatic_login(manifest['documents'], auto_login, server_id=server_id)
         from .client_tls import configure_environment
         from .client_dll import configure_wine_environment
         environment = dict(os.environ)
@@ -230,33 +231,38 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             environment['SOLBREAKER_KEY_PRESET'] = 'laptop'
         configure_environment(environment, lab, manifest)
         configure_wine_environment(environment, lab)
-        if sys.platform == 'win32':
-            environment.update(SteamAppId='444200', SteamGameId='444200')
-            args = [str(executable)]
+        try:
+            if sys.platform == 'win32':
+                environment.update(SteamAppId='444200', SteamGameId='444200')
+                args = [str(executable)]
+                if replay is not None:
+                    args.append(str(replay))
+                return subprocess.call(args, cwd=executable.parent, env=environment)
+            from .client_setup import upgrade_proton_script
+            script = lab/'start-client.sh'
+            upgrade_proton_script(script, manifest.get('proton'))
+            args = ['bash', str(script)]
             if replay is not None:
-                args.append(str(replay))
-            return subprocess.call(args, cwd=executable.parent, env=environment)
-        from .client_setup import upgrade_proton_script
-        script = lab/'start-client.sh'
-        upgrade_proton_script(script, manifest.get('proton'))
-        args = ['bash', str(script)]
-        if replay is not None:
-            _forward_replay_arguments(script)
-        from .client_x11_input import preload
-        with preload(environment, lab, executable) as environment:
-            if replay is None:
-                return _launch_proton(args, lab, manifest, environment)
-            # The pinned client's command-line parser can drop Unicode or
-            # whitespace in a replay path. Give it an ASCII, unquoted path.
-            with tempfile.TemporaryDirectory(prefix='solbreaker-replay-', dir='/tmp') as directory:
-                with replay.open('rb') as source:
-                    digest = hashlib.file_digest(source, 'sha256').hexdigest()
-                    source.seek(0)
-                    staged = Path(directory)/f'{digest[:20]}.wotbreplay'
-                    with staged.open('wb') as output:
-                        shutil.copyfileobj(source, output)
-                return _launch_proton([*args, 'Z:' + str(staged).replace('/', '\\')],
-                                      lab, manifest, environment)
+                _forward_replay_arguments(script)
+            from .client_x11_input import preload
+            with preload(environment, lab, executable) as environment:
+                if replay is None:
+                    return _launch_proton(args, lab, manifest, environment)
+                # The pinned client's command-line parser can drop Unicode or
+                # whitespace in a replay path. Give it an ASCII, unquoted path.
+                with tempfile.TemporaryDirectory(prefix='solbreaker-replay-', dir='/tmp') as directory:
+                    with replay.open('rb') as source:
+                        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+                        source.seek(0)
+                        staged = Path(directory)/f'{digest[:20]}.wotbreplay'
+                        with staged.open('wb') as output:
+                            shutil.copyfileobj(source, output)
+                    return _launch_proton([*args, 'Z:' + str(staged).replace('/', '\\')],
+                                          lab, manifest, environment)
+        finally:
+            if auto_login:
+                from .login_preferences import capture_saved_login
+                capture_saved_login(manifest.get('documents'), server_id=server_id)
 
 
 class _ProfileRedirectHandler(HTTPRedirectHandler):

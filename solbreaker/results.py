@@ -44,7 +44,9 @@ def snapshot(arena, account_id, credits=None):
             custom_set=getattr(v, 'custom_set', 0),
             life_time=max(0,int((v.death_at or arena.finished_at)-arena.started))))
         participant = arena.players.get(v.account_id)
-        if (participant is not None and participant.inventory_id is not None
+        if participant is None:
+            vehicles[-1]['xp'] = reward.vehicle_xp
+        elif (participant.inventory_id is not None
                 and v.account_id not in getattr(arena, 'training_swappers', ())):
             vehicles[-1].update(xp=reward.vehicle_xp, free_xp=reward.free_xp)
     report = dict(unique_id=arena.unique_id, account_id=account_id,
@@ -82,8 +84,10 @@ def _public(v, credits=0, *, participant_id):
         7:v['piercings'], 8:v['damage'], 11:v['damage_received'],
         12:v['hits_received'], 13:max(0,v['hits_received']-v['piercings_received']),
         15:v['piercings_received'], 18:v['kills'], 23:v.get('mileage',0),24:v.get('life_time',0),
-        25:v['killer'], 101:participant_id, 102:v['team'],
+        101:participant_id, 102:v['team'],
         103:v['vehicle_type'], 125:v['max_health']}
+    if v.get('killer'):
+        fields[25] = v['killer']
     if v.get('capture_points'):
         fields[21] = v['capture_points']
     if v.get('defense_points'):

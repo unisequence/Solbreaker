@@ -37,6 +37,13 @@ def _icon(section):
         tip = .7 - .83*abs(y)
         ink = (abs(y) < .7) & (((x < tip) & (x > tip-.33))
                                | ((x < tip-.58) & (x > tip-.91)))
+    elif section == 1003:
+        # Premium Account: 5-point star.
+        r = np.hypot(x, y)
+        a = np.arctan2(y, x) + np.pi / 2
+        sector = ((a % (2 * np.pi / 5)) - np.pi / 5)
+        edge = .78 * np.cos(np.pi / 5) / np.maximum(.15, np.cos(sector) * 1.95 - .95)
+        ink = r < np.minimum(.78, edge)
     else:
         # Isometric crate
         u = np.abs(x)
@@ -209,7 +216,7 @@ def daily_card(ident, color):
 
 @lru_cache(maxsize=32)
 def market_art(item_id, color, detail=False):
-    if item_id in (1001, 1002):
+    if item_id in (1001, 1002, 1003):
         return _icon(item_id)
 
     # Align the vignette with the left panel of the 1200x662 detail overlay

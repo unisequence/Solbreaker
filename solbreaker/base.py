@@ -29,6 +29,7 @@ from .containers import (STORAGE_CHESTS, XP_CERTIFICATES, opening_details, openi
                          storage_catalog, storage_commands)
 from .camouflage import ALL_MAPS_SLOT, ATTACHMENT_SLOT, battle_paint, compatible_paints
 from .garage import CAMOUFLAGE_SLOTS
+from .quests import CLAIM_COMMAND, JOURNAL_CHESTS, Journal, journal_catalog
 from .battle_chat import ACTION_KIND, MARKER_KIND, BattleChat, channels as battle_chat_channels
 from .social_chat import server_configuration
 from .battle import (initial_messages, spawn_batches, reconnect_batches, motion_messages, event_messages,
@@ -93,6 +94,7 @@ class ClientSession:
     account_sync_task: asyncio.Task | None = None
     account_sync_requests: dict[int, int] = field(default_factory=dict)
     chest_receipts: dict[int, tuple[bytes, bytes]] = field(default_factory=dict)
+    journal: Journal | None = None
     report_scan_at: float = 0.
     report_ack: dict[int,tuple[int,...]] = field(default_factory=dict)
     smoothed_rtt: float | None = None
@@ -452,8 +454,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             self.progression_catalog = research_prices(game)
             # Replace the three inert non-progression slots, never register
             # two descriptions for the same daily chest.
-            self.progression_catalog['stuffDiff'] = storage_catalog(
-                server.accounts.origin, game, self.progression._catalog_with_meta())
+            storage = storage_catalog(server.accounts.origin, game, self.progression._catalog_with_meta())
+            self.progression_catalog['stuffDiff'] = storage | journal_catalog(storage)
         for row in server.accounts.store.db.execute('SELECT inventory FROM accounts'):
             inventory = json.loads(row[0])
             if self.progression is None and inventory and (inventory['descriptor'] != self.definition.descriptor.hex()
@@ -1267,38 +1269,59 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 continue
             try:
                 from .results import snapshot
-                from .battle_rewards import booster_gold
+                from .battle_rewards import battle_gold, booster_gold
                 active_boosters = ()
                 vehicle = arena.vehicle_for(result.account_id)
-                if result.inventory_id is not None and getattr(self, 'progression', None) is not None:
-                    active_boosters = self.progression.active_boosters(result.account_id)
+                progression = getattr(self, 'progression', None)
+                if result.inventory_id is not None and progression is not None:
+                    progress = self.server.accounts.store.get(result.account_id).progress
+                    has_premium = int(progress.get('premium_expiry', 0) or 0) > int(time.time())
+                    active_boosters = progression.active_boosters(result.account_id)
+                    changed_reward = False
+                    if has_premium and not vehicle.premium_account:
+                        vehicle.premium_account = True
+                        changed_reward = True
                     if active_boosters and not vehicle.active_boosters:
                         vehicle.active_boosters = active_boosters
+                        changed_reward = True
+                    if changed_reward:
                         result = replace(result, reward=vehicle.battle_reward(result.won))
                 report = snapshot(arena,result.account_id)
                 rewards = {}
                 if result.inventory_id is not None:
                     rewards = dict(inventory_id=result.inventory_id,
                                    vehicle_xp=report['vehicle_xp'], free_xp=report['free_xp'])
-                    if getattr(self, 'progression', None) is not None:
-                        rewards['ammo'] = self.progression.battle_ammunition(vehicle)
-                saved = self.server.accounts.store.record(result,report=report,**rewards)
+                    if progression is not None:
+                        rewards['ammo'] = progression.battle_ammunition(vehicle)
+                store = self.server.accounts.store
+                with store.battle_settlement(result, report=report, **rewards) as saved:
+                    if saved is not None and result.inventory_id is not None:
+                        quests = getattr(progression, 'quests', None)
+                        if quests is not None:
+                            quests.record_battle(result.account_id, saved, report)
                 if saved is not None:
                     arena.reports[result.account_id] = report
-                    if active_boosters and getattr(self, 'progression', None) is not None:
-                        consumed = self.progression.consume_battle_boosters(result.account_id, active_boosters)
+                    if progression is not None:
+                        consumed = (progression.consume_battle_boosters(result.account_id, active_boosters)
+                                    if active_boosters else ())
                         bonus_gold = booster_gold(consumed, won=result.won)
-                        if bonus_gold:
-                            self.progression.garage.grant_resources(result.account_id, gold=bonus_gold)
-                        if consumed:
+                        skill_gold = (battle_gold(
+                            won=result.won, damage=vehicle.damage,
+                            tier=getattr(vehicle.definition, 'tier', 1), kills=vehicle.kills)
+                            if result.inventory_id is not None and vehicle is not None else 0)
+                        total_gold = bonus_gold + skill_gold
+                        if total_gold:
+                            progression.garage.grant_resources(result.account_id, gold=total_gold)
+                        if consumed or skill_gold:
                             self.server.event(
                                 'boosters_applied', account_id=result.account_id,
                                 boosters=list(consumed), bonus_gold=bonus_gold,
+                                skill_gold=skill_gold,
                                 credits=result.reward.credits, vehicle_xp=result.reward.vehicle_xp,
                                 free_xp=result.reward.free_xp,
                             )
                 else:
-                    existing = self.server.accounts.store.battle_report(result.account_id,arena.unique_id)
+                    existing = store.battle_report(result.account_id, arena.unique_id)
                     if existing is not None:
                         arena.reports[result.account_id] = existing
                 arena.recorded_accounts.add(result.account_id)
@@ -1484,6 +1507,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if messages:
             self.send(addr, client, bytes(messages),reliable=reliable)
 
+    def _journal(self, client, *, check_level=False):
+        progression = getattr(self, 'progression', None)
+        service = getattr(progression, 'quests', None)
+        if service is not None:
+            return service.current(client.account_id, check_level=check_level)
+
     def sync_reports(self, addr, client, now):
         store = None
         for unique_id,sequences in list(client.report_ack.items()):
@@ -1501,23 +1530,34 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         client.report_scan_at = now+1
         store = store or self.server.accounts.store
         notification = store.pending_notification(client.account_id)
-        if notification is None:
+        previous = getattr(client, 'journal', None)
+        if notification is None and (previous is None or not previous.expired):
             return
-        from .account import balance_update
-        from .results import account_notification
-        report,created = notification
+        # An idle hangar can cross midnight without a new battle or login.
+        journal = self._journal(client)
         progress = store.get(client.account_id).progress
         body = b'\x13'
-        if client.account_revision!=progress['revision']:
+        if client.account_revision != progress['revision'] or journal != previous:
+            from .account import balance_update
             garage = (self.progression.prepare(client.account_id)
                       if getattr(self, 'progression', None) is not None else None)
-            body += balance_update(client.account_revision,progress,garage=garage)
+            body += balance_update(client.account_revision, progress, garage=garage,
+                                   journal=journal, previous_journal=previous)
+        if notification is None:
+            if len(body) > 1:
+                self.send(addr, client, body)
+                client.account_revision = progress['revision']
+                client.journal = journal
+            return
+        from .results import account_notification
+        report, created = notification
         body += account_notification(report,created)
         first = client.sequence
         self.send(addr,client,body)
         client.report_ack[report['unique_id']] = tuple((first+i)&0x0fffffff
             for i in range((len(body)+899)//900))
         client.account_revision = progress['revision']
+        client.journal = journal
         self.server.event('result_notification_sent',account_id=client.account_id,unique_id=report['unique_id'])
 
     def retry_pending(self, addr, client, now):
@@ -2162,7 +2202,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 encoded = self.progression_update(
                     client, inventory=full, removed=removed, removed_types=removed_types,
                     vehicle_ids=(state['selected_id'],) if removed else None,
-                    include_unlocks=bool(removed), state=state, include_storage=bool(removed or reward.get('stuff')),
+                    include_unlocks=bool(removed), state=state,
+                    include_storage=bool(removed or reward.get('stuff') or reward.get('premium')),
                 )
                 self.send(addr, client, b'\x13' + encoded)
                 progress = self.server.accounts.get(account_id).progress
@@ -2198,45 +2239,58 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                            vehicle_ids=None, include_unlocks=False, state=None, include_storage=False):
         if state is None:
             state = self.progression.prepare(client.account_id)
+        # Keep ordinary module, ammo and camouflage deltas small.
+        partial = client.account_revision is not None and (
+            vehicle_ids is not None or not inventory or removed or removed_types)
+        journal = None
+        if not partial or include_storage or include_unlocks or removed:
+            journal = self._journal(client, check_level=include_unlocks or not partial)
         progress = self.server.accounts.get(client.account_id).progress
-        if client.account_revision is not None and (
-                vehicle_ids is not None or not inventory or removed or removed_types):
+        if partial:
             update = account_vehicle_delta(
                 client.account_revision, self.server.manifest['game'], progress, state,
                 vehicle_ids=() if vehicle_ids is None else vehicle_ids,
                 removed=removed, removed_types=removed_types,
                 include_unlocks=include_unlocks, inventory=inventory, include_storage=include_storage)
-            encoded = account_update(update)
-            client.account_revision = progress['revision']
-            return encoded
-        locks = self.locked_vehicle_ids(client.account_id)
-        update = account_snapshot(client.account_revision,self.server.manifest['game'],
-                                  progress, garage=state,
-                                  training_return=self.choosing_training_tank(client.account_id),
-                                  bot_rules=self.garage_bot_rules(client.account_id),
-                                  proving_ground=self.proving_ground_available,
-                                  vehicle_locks=locks,
-                                  cleared_vehicle_locks=(client.vehicle_locks-locks
-                                                         if client.account_revision is not None else ()))
-        client.vehicle_locks = locks
+        else:
+            locks = self.locked_vehicle_ids(client.account_id)
+            update = account_snapshot(
+                client.account_revision, self.server.manifest['game'], progress, garage=state,
+                training_return=self.choosing_training_tank(client.account_id),
+                bot_rules=self.garage_bot_rules(client.account_id),
+                proving_ground=self.proving_ground_available,
+                vehicle_locks=locks,
+                cleared_vehicle_locks=client.vehicle_locks - locks if client.account_revision is not None else ())
+            client.vehicle_locks = locks
+        if journal is not None:
+            previous = getattr(client, 'journal', None) if client.account_revision is not None else None
+            journal.add_to(update, previous)
         encoded = account_update(update)
+        if journal is not None:
+            client.journal = journal
         client.account_revision = progress['revision']
         return encoded
 
     _storage_commands = storage_commands()
+    _journal_chests = {item.id: period for period, item in JOURNAL_CHESTS.items()}
 
     def open_container(self, client, kind, body, request_id):
-        """Native storage (126) and immediate daily chest claims (134)."""
+        """Native storage (126), chests (134) and personal missions (11151)."""
         try:
             if (client.phase != 'account' or not client.account_created or client.arena_id
                     or client.account_revision is None):
                 raise ValueError('Wait for your hangar before using storage')
             if kind == 140 and len(body) == 20 and body[:4] == struct.pack('<HH', request_id, 134):
                 flag, ident = struct.unpack_from('<qq', body, 4)
-                if flag not in (0, 1) or ident not in DAILY_IDS:
+                if flag == 0 and ident in self._journal_chests:
+                    action, key = 'milestone', self._journal_chests[ident]
+                elif flag in (0, 1) and ident in DAILY_IDS:
+                    action, key = 'daily', DAILY_IDS[ident]
+                    free = bool(flag)
+                else:
                     raise ValueError('Invalid daily chest request')
-                action, key = 'daily', DAILY_IDS[ident]
-                free = bool(flag)
+            elif kind == 149 and body[:4] == struct.pack('<HH', request_id, CLAIM_COMMAND):
+                action, key = 'quest', None
             elif (kind == 149 and body[:4] == struct.pack('<HH', request_id, 126)
                   and bytes(body[4:]) in self._storage_commands):
                 action, key = self._storage_commands[bytes(body[4:])]
@@ -2250,7 +2304,17 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 if previous[0] != args:
                     raise ValueError('Reused storage request ID')
                 return previous[1]
-            if action in ('open', 'open_bulk', 'daily'):
+            if action == 'quest':
+                state = self.progression.quests.claim(client.account_id, args=bytes(body[4:]))
+                ids = ()
+                reward = None
+            elif action == 'milestone':
+                drop = self.progression.claim_journal_chest(client.account_id, key)
+                state = dict(drop['snapshot'], opening=opening_details(drop))
+                reward = opening_reward(drop)
+                granted = set(drop['vehicle_cds'])
+                ids = tuple(v['id'] for v in state['vehicles'] if v['type_cd'] in granted)
+            elif action in ('open', 'open_bulk', 'daily'):
                 if action == 'daily':
                     drop = self.progression.open_daily(client.account_id, key, free=free)
                 elif action == 'open_bulk':
@@ -2279,6 +2343,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             del client.chest_receipts[next(iter(client.chest_receipts))]
         update = self.progression_update(client, state=state, vehicle_ids=ids,
                                          include_unlocks=bool(ids), include_storage=True)
+        if action in ('quest', 'milestone'):
+            self.server.event('quest_reward_claimed', account_id=client.account_id,
+                              request_id=request_id, period=key, revision=client.account_revision)
+            return update + response
         if action not in ('open', 'open_bulk', 'daily'):
             self.server.event('certificate_combined' if action == 'combine' else 'certificate_used',
                               account_id=client.account_id, request_id=request_id, grade=key, quantity=quantity,
@@ -2345,7 +2413,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                               source_type_cd=source,unlock_index=index)
             return self.progression_update(client,inventory=False)+command_response(request_id,0)
         except ValueError as exc:
-            self.server.event('vehicle_research_rejected',account_id=client.account_id,reason=str(exc))
+            self.server.event('vehicle_research_rejected', account_id=client.account_id,
+                              reason=str(exc), kind=kind, body_hex=bytes(body[:32]).hex())
             return command_response(request_id,-1,message=str(exc))
 
     def vehicle_ammo(self, client, kind, body, request_id):
@@ -2604,7 +2673,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             if kind != 146 or len(body) != 21 or body[20:] != b'\0':
                 raise ValueError('Unsupported vehicle purchase envelope')
             shop_revision, target, flags = struct.unpack_from('<qii',body,4)
-            if shop_revision != self.progression_catalog['rev'] or flags != 0x11:
+            if shop_revision != self.progression_catalog['rev'] or flags < 0:
                 raise ValueError('Unsupported shop revision or vehicle purchase options')
             research = self.progression.resolve_type(target)
             self.progression.prepare(client.account_id)
@@ -2627,7 +2696,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             if kind != 140 or len(body) != 20:
                 raise ValueError('Unsupported vehicle sale envelope')
             shop_revision, inventory_id, flags = struct.unpack_from('<qii',body,4)
-            if shop_revision != self.progression_catalog['rev'] or flags != 0:
+            if shop_revision != self.progression_catalog['rev'] or flags < 0:
                 raise ValueError('Unsupported shop revision or vehicle sale options')
             self.require_vehicle_available(client.account_id, inventory_id)
             old = self.progression.prepare(client.account_id)
@@ -2676,7 +2745,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                               inventory_id=inventory_id,item_cd=target,revision=client.account_revision)
             return update+command_response(request_id,0)
         except ValueError as exc:
-            self.server.event('module_purchase_rejected',account_id=client.account_id,reason=str(exc))
+            self.server.event('module_purchase_rejected', account_id=client.account_id,
+                              reason=str(exc), kind=kind, body_hex=bytes(body[:32]).hex())
             return command_response(request_id,-1,message=str(exc))
 
     def begin_load(self,arena,selected):
@@ -2995,6 +3065,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             self.handle_elements(addr, client, bundle)
 
     def _send_account_sync(self, addr, client, request_id, previous, inventory, garage):
+        journal = self._journal(client, check_level=True) if garage is not None else None
         progress = self.server.accounts.get(client.account_id).progress
         # Account is recreated after battle, but AccountSyncData retains the
         # revision sent in command 100. Omitting prevRev then makes 11.22
@@ -3016,7 +3087,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 'fullUnlocks': unlocked_paints(Path(self.server.manifest['game'])),
                 'vehUnlocks': {},
             }
+        if journal is not None:
+            journal.add_to(snapshot, None if full_sync else getattr(client, 'journal', None))
         response = account_sync_response(request_id, snapshot)
+        client.journal = journal
         client.vehicle_locks = locks
         client.account_revision = progress['revision']
         client.training_hangar_sync = False
@@ -3244,7 +3318,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             previous = struct.unpack_from("<q", body, 4)[0]
                             self._handle_account_sync(addr, client, request_id, previous)
                             continue
-                        elif command_id in (126, 134) and self.progression is not None:
+                        elif command_id in (126, 134, CLAIM_COMMAND) and self.progression is not None:
                             response = self.open_container(client, kind, body, request_id)
                         elif command_id == 127 and self.progression is not None:
                             response = self.install_booster(client, kind, body, request_id)

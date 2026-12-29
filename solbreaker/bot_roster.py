@@ -220,8 +220,23 @@ def _balanced_roster(game, humans, bot_counts, seed, *, fallback_definition=None
     used = Counter((tank.nation, tank.name) for team in TEAMS for tank in humans[team])
     fallback = next((tank for team in TEAMS for tank in humans[team]), fallback_definition)
     anchor_tiers = {tank.tier for team in TEAMS for tank in humans[team]} or {fallback.tier}
-    pool = [item for item in catalog if item.available and
-            any(abs(item.tier-tier) <= 1 for tier in anchor_tiers)]
+    # Authentic Blitz +-1 matchmaker: a single battle spans at most two adjacent tiers
+    # ([T-1, T] or [T, T+1]), never [T-1, T, T+1] together.
+    lo_anchor, hi_anchor = min(anchor_tiers), max(anchor_tiers)
+    if lo_anchor == hi_anchor:
+        t = lo_anchor
+        if t <= 1:
+            allowed_tiers = {1, 2}
+        elif t >= 10:
+            allowed_tiers = {9, 10}
+        else:
+            allowed_tiers = set(rng.choice(((t - 1, t), (t, t + 1))))
+    else:
+        allowed_tiers = set(range(lo_anchor, hi_anchor + 1))
+    pool = [item for item in catalog if item.available and item.tier in allowed_tiers]
+    if not pool:
+        pool = [item for item in catalog if item.available and
+                any(abs(item.tier-tier) <= 1 for tier in anchor_tiers)]
     rng.shuffle(pool)
     loaded = {}
     failed = set()

@@ -113,7 +113,7 @@ UI_RESOURCES = (BASE_HEADER, *SHOP_RESOURCES, BASE_LOBBY, BASE_LOBBY_ACTIONS, ST
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 96
+SANDBOX_BINDINGS_VERSION = 97
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -403,6 +403,9 @@ def _local_labels(relative):
     locale, index = ('ru', 1) if relative == STRINGS_RU else ('en', 0)
     labels = {
         **LOCAL_MODE_STRINGS[relative],
+        # These headings in the 11.22 newbie journal have no bundled translation.
+        'missionJournal/newbie/DailyHeader': ('Daily missions', 'Ежедневные задачи')[index],
+        'missionJournal/newbie/CompletedHeader': ('Completed', 'Выполненные задачи')[index],
         'Local/ShopSync': ('Synchronizing the shop…', 'Загружаем товары…')[index],
         **sense_ability_labels(locale),
         **login_error_labels(index),

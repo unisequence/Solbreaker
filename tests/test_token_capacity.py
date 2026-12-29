@@ -105,3 +105,16 @@ class TokenCapacityTests(unittest.TestCase):
         self.assertEqual(self.accounts.game, before)
         rows = self.accounts.store.db.execute("SELECT token FROM tokens WHERE kind='game'")
         self.assertEqual({row['token'] for row in rows}, set(before))
+
+    def test_touch_game_token_extends_saved_login_expiry_across_restarts(self):
+        now = time.time()
+        with patch('solbreaker.auth.time.time', return_value=now):
+            saved = self.accounts.issue(self.accounts.game, self.other)
+        with patch('solbreaker.auth.time.time', return_value=now + 20 * 24 * 3600):
+            self.assertTrue(self.accounts.touch_game_token(saved))
+        self.accounts.close()
+        with patch('solbreaker.auth.time.time', return_value=now + 40 * 24 * 3600):
+            restored = LocalAccounts(self.private, 'http://127.0.0.1', autocreate=False)
+            self.addCleanup(restored.close)
+            self.assertTrue(restored.valid(restored.game, saved))
+            self.assertEqual(restored.game[saved].account_id, self.other)

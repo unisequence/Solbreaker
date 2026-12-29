@@ -349,6 +349,7 @@ class LocalServer:
         account = self.accounts.get(self.accounts.game[token].account_id)
         if "token" in identity and identity.get("account_id") != str(account.id):
             raise ValueError("Local account ID mismatch")
+        self.accounts.touch_game_token(token)
         if not 4 <= len(blobs[2]) <= 56:
             raise ValueError("Invalid session cipher key")
         now = time.time()

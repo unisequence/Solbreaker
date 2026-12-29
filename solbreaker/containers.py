@@ -177,8 +177,7 @@ def installed_boosters_sync(garage, *, delta=False):
 # The skin is applied to a newly granted tank. It only appears as a token in the preview.
 REWARD_ART = {PROJEKT_SKIN.id, *(item.id for key, item in MYSTERY_ITEMS.items() if key not in _BOOSTERS)}
 
-# The hangar queries these two artefacts even when missions are disabled.
-# Give it valid names without granting points or adding entries to Storage.
+# Hidden progress counters shared by the two views of the personal journal.
 JOURNAL_POINTS = {
     'daily': Stuff(4, 'solbreaker_daily_points'),
     'weekly': Stuff(5, 'solbreaker_weekly_points'),

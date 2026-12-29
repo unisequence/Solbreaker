@@ -397,6 +397,11 @@ class GarageStore:
             '''CREATE TABLE IF NOT EXISTS garage_profiles (
                 account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
                 selected_id INTEGER NOT NULL, free_xp INTEGER NOT NULL DEFAULT 0)''',
+            '''CREATE TABLE IF NOT EXISTS garage_quests (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                day INTEGER NOT NULL, generation INTEGER NOT NULL, tier INTEGER NOT NULL,
+                highest_tier INTEGER NOT NULL, tasks TEXT NOT NULL, daily_claimed INTEGER NOT NULL,
+                weekly_points INTEGER NOT NULL, weekly_claimed INTEGER NOT NULL)''',
             '''CREATE TABLE IF NOT EXISTS garage_research (
                 account_id INTEGER NOT NULL REFERENCES accounts(id),
                 item_cd INTEGER NOT NULL, PRIMARY KEY(account_id,item_cd))''',
@@ -1076,10 +1081,21 @@ class GarageStore:
         return self.grant_reward(account_id, vehicle=entry)
 
     def reset_to_starter(self, account_id, starter_entry, *, gold=100_000, credits=10_000_000,
-                         free_xp=0, price_gold=0, extra_researched=()):
-        """Reset an account to a clean starter vehicle and progression mode."""
+                         free_xp=0, price_gold=0, extra_researched=(), extra_vehicles=(),
+                         premium_seconds=0):
+        """Reset an account to clean starter vehicles and progression mode."""
         type_cd = _int(starter_entry['type_cd'], 'type_cd')
-        researched = _ints((*starter_entry.get('researched', ()), *extra_researched), 'researched')
+        extra_specs = []
+        extra_cds = []
+        for entry in extra_vehicles:
+            ecd = _int(entry['type_cd'], 'type_cd')
+            if ecd == type_cd or ecd in extra_cds:
+                continue
+            edesc, eshells = self._checked(ecd, entry['inventory'])
+            econf = _config(entry.get('configuration'))
+            extra_specs.append((ecd, edesc, eshells, econf))
+            extra_cds.extend((ecd, *entry.get('researched', ())))
+        researched = _ints((*starter_entry.get('researched', ()), *extra_cds, *extra_researched), 'researched')
         descriptor, shells = self._checked(type_cd, starter_entry['inventory'])
         configuration = _config(starter_entry.get('configuration'))
         gold = _int(gold, 'gold', low=0)
@@ -1103,6 +1119,10 @@ class GarageStore:
                 self.db.execute(f'DELETE FROM {table} WHERE account_id=?', (account_id,))
             self.db.execute('INSERT INTO garage_vehicles VALUES (?,?,?,?,?,?,0)',
                             (account_id, next_id, type_cd, descriptor, _dump(shells), _dump(configuration)))
+            for ecd, edesc, eshells, econf in extra_specs:
+                eid = self._allocate_inventory_id(account_id)
+                self.db.execute('INSERT INTO garage_vehicles VALUES (?,?,?,?,?,?,0)',
+                                (account_id, eid, ecd, edesc, _dump(eshells), _dump(econf)))
             self.db.execute(
                 'INSERT INTO garage_profiles VALUES (?,?,?) '
                 'ON CONFLICT(account_id) DO UPDATE SET selected_id=excluded.selected_id, free_xp=excluded.free_xp',
@@ -1118,8 +1138,13 @@ class GarageStore:
             ctx.inventory['shells'] = shells
             ctx.progress['gold'] = min(MAX_INT, gold)
             ctx.progress['credits'] = min(MAX_INT, credits)
-            if 'premium_expiry' in ctx.progress:
+            premium_sec = _int(premium_seconds, 'premium_seconds', low=0)
+            if premium_sec:
+                ctx.progress['premium_expiry'] = _int(int(time.time()) + premium_sec, 'premium_expiry')
+            elif 'premium_expiry' in ctx.progress:
                 ctx.progress['premium_expiry'] = 0
+            from .quests import reset_to_starter
+            reset_to_starter(ctx.db, account_id)
             ctx.changed = True
         return self._run(account_id, None, dict(op='reset_to_starter'), action)
 
@@ -1705,10 +1730,7 @@ class GarageStore:
                 raise ValueError('Vehicle changed since the sale was prepared')
             if ctx.progress['credits'] + credits_return > MAX_INT:
                 raise ValueError('Credits total out of range')
-            # Local restriction, not native sale policy: paid shells are never sold implicitly.
-            prefs = self._prefs(account_id, inventory_id)
-            if prefs is not None:
-                _conserve(prefs['free'], _counts(json.loads(vehicle['shells'])), {})
+            # Unload any loaded ammunition implicitly when selling the vehicle, matching native client behavior.
             self.db.execute('INSERT INTO garage_type_xp VALUES (?,?,?)',
                             (account_id, vehicle['type_cd'], vehicle['xp']))
             for table in ('garage_loadouts', 'garage_ammo_prefs'):
@@ -1886,8 +1908,12 @@ class GarageStore:
                 json.loads(vehicle['configuration'])) == (descriptor, shells, configuration):
             return
         if prefs is not None:
-            # Gun changes and capacity cuts may drop only free shells; paid ones need unloading.
-            prefs['free'] = _conserve(prefs['free'], _counts(old_shells), _counts(shells))
+            # Gun changes and capacity cuts unload incompatible shells automatically,
+            # matching the native client (which does not send a separate unload command).
+            new_counts = _counts(shells)
+            prefs['free'] = {cd: min(prefs['free'].get(cd, 0), count)
+                             for cd, count in new_counts.items()
+                             if min(prefs['free'].get(cd, 0), count) > 0}
             self._save_prefs(account_id, inventory_id, prefs)
         ctx.charge(credits_cost)
         self.db.execute('UPDATE garage_vehicles SET descriptor=?,shells=?,configuration=? '

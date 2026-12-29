@@ -26,7 +26,7 @@ SUPPLY_SELL_PRICE_FACTOR = 1.0
 # Advance whenever the local catalogue gains corrected client-visible entries.
 # Native cache invalidation is revision based: old kind-10 caches fall back to
 # INT_MAX in the ammunition editor when they lack a shell price.
-SHOP_REVISION = 34
+SHOP_REVISION = 35
 
 # Stock Blitz equipment unlock prices by vehicle tier and slot level.
 # https://wargaming.net/support/en/products/wotb/article/15975/
