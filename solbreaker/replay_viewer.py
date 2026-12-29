@@ -431,50 +431,166 @@ VIEWER_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Replay inspector v2</title>
+<title>Solbreaker — Replay Inspector</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 12px;
-         display: flex; flex-direction: column; gap: 8px; height: 100vh;
-         box-sizing: border-box; }
-  h1 { font-size: 1.1rem; margin: 0; }
-  #meta { font-size: .78rem; opacity: .75; margin: 0; white-space: pre-wrap;
-          overflow-wrap: anywhere; }
-  #diag { font-size: .78rem; margin: 0; white-space: pre-wrap; color: #c60; }
-  #controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-              font-size: .85rem; }
-  #controls label { display: flex; gap: 4px; align-items: center; }
-  #scrubber { flex: 1 1 160px; }
-  #tracks button { margin-right: 4px; border: 1px solid #8888; border-radius: 4px;
-                   background: none; color: inherit; opacity: .4; cursor: pointer; }
-  #tracks button.on { opacity: 1; }
-  #stage { position: relative; flex: 1; min-height: 260px; border: 1px solid #8884;
-           border-radius: 6px; overflow: hidden; }
-  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%;
-                  touch-action: none; }
-  #readout { font-variant-numeric: tabular-nums; font-size: .85rem; margin: 0;
-             min-height: 1.2em; }
+  :root {
+    color-scheme: dark;
+    --bg: #09090d;
+    --panel: #0f0f16;
+    --panel-2: #151520;
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(212, 196, 255, 0.28);
+    --text: #eceaf5;
+    --muted: #938fa8;
+    --accent: #d4c4ff;
+    --accent-bg: rgba(212, 196, 255, 0.14);
+    --ok: #34d399;
+    --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    margin: 0; height: 100vh; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column;
+  }
+  header.topbar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 8px 14px; min-height: 48px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; margin-right: 6px; }
+  .brand-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.55);
+  }
+  h1 { font-size: 14px; font-weight: 600; margin: 0; letter-spacing: 0.01em; }
+  #modetag {
+    font-size: 12px; color: var(--accent); background: var(--accent-bg);
+    border: 1px solid var(--border-strong); border-radius: 999px;
+    padding: 2px 9px; font-weight: 500;
+  }
+  .spacer { flex: 1; }
+  .ctrl {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--muted); font-size: 12px;
+  }
+  select, button, .file-btn {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 7px;
+    padding: 5px 10px; font-size: 12px; font-family: inherit;
+    cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  select:hover, button:hover, .file-btn:hover {
+    border-color: var(--border-strong); background: #1c1c2a;
+  }
+  select:focus, button:focus { outline: none; border-color: var(--accent); }
+  .file-btn { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 5px; }
+  .file-btn input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+  #play {
+    background: var(--accent); color: #09090d; border-color: var(--accent);
+    font-weight: 600; min-width: 72px; text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  #play:hover { background: #e6dcff; border-color: #e6dcff; }
+  #stage {
+    position: relative; flex: 1; min-height: 240px;
+    background: radial-gradient(circle at 50% 45%, #12121c 0%, #07070b 75%);
+    overflow: hidden;
+  }
+  #stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none;
+  }
+  #info-drawer {
+    position: absolute; top: 10px; right: 12px; z-index: 10;
+    width: min(380px, calc(100vw - 24px)); max-height: calc(100% - 24px); overflow: auto;
+    background: rgba(15, 15, 22, 0.92); backdrop-filter: blur(10px);
+    border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+    display: none;
+  }
+  #info-drawer.open { display: block; }
+  #meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: var(--muted); margin: 0; white-space: pre-wrap;
+    overflow-wrap: anywhere; line-height: 1.5;
+  }
+  #diag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; margin: 8px 0 0; white-space: pre-wrap; color: var(--warn);
+  }
+  #diag:empty { display: none; }
+  #tracks-wrap {
+    position: absolute; left: 12px; bottom: 12px; z-index: 6;
+    max-width: min(70vw, 680px); display: flex; flex-wrap: wrap; gap: 4px;
+    pointer-events: auto;
+  }
+  #tracks button {
+    margin: 0; padding: 2px 7px; font-size: 11px; border-radius: 5px;
+    border: 1px solid var(--border); background: rgba(15, 15, 22, 0.84);
+    color: var(--text); opacity: .35;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  #tracks button.on { opacity: 1; background: rgba(24, 24, 36, 0.92); }
+  .hint {
+    position: absolute; right: 12px; bottom: 12px; z-index: 5;
+    font-size: 11px; color: var(--muted); pointer-events: none;
+    background: rgba(15, 15, 22, 0.72); border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 8px;
+  }
+  footer.player {
+    background: var(--panel); border-top: 1px solid var(--border);
+    padding: 8px 14px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  #controls {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  }
+  #scrubber {
+    flex: 1 1 200px; accent-color: var(--accent); cursor: pointer; height: 6px;
+  }
+  #readout {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--muted);
+    margin: 0; min-height: 1.2em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 </style>
 </head>
 <body>
-<h1>Replay inspector v2 &mdash; map-aware playback <span id="modetag" style="font-weight:normal"></span></h1>
-<p id="meta"></p>
-<p id="diag"></p>
-<div id="controls">
-  <label>View <select id="view"><option value="top">top-down</option>
-    <option value="3d">3D</option></select></label>
-  <label>Entity <select id="entity"></select></label>
-  <span id="tracks"></span>
-  <button id="play" type="button">play</button>
-  <label>Speed <select id="speed"><option>0.5</option><option selected>1</option>
-    <option>2</option><option>4</option></select></label>
-  <input id="scrubber" type="range" min="0" max="0" value="0" step="any">
-  <label><input id="follow" type="checkbox"> follow</label>
-  <label>Minimap <input id="minimap" type="file" accept="image/png,image/jpeg,image/webp"></label>
-  <label><input id="flip" type="checkbox"> flip N/S</label>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot" aria-hidden="true"></span>
+    <h1>Solbreaker Replay</h1>
+    <span id="modetag"></span>
+  </div>
+  <label class="ctrl">View <select id="view"><option value="top">2D Top-Down</option>
+    <option value="3d">3D Viewport</option></select></label>
+  <label class="ctrl">Entity <select id="entity"></select></label>
+  <label class="ctrl"><input id="follow" type="checkbox"> Follow</label>
+  <span class="spacer"></span>
+  <label class="file-btn">Minimap<input id="minimap" type="file" accept="image/png,image/jpeg,image/webp"></label>
+  <label class="ctrl"><input id="flip" type="checkbox"> Flip N/S</label>
+  <button id="reset-cam" type="button" title="Reset 3D camera (R)">Reset</button>
+  <button id="toggle-info" type="button">Info</button>
+</header>
+<div id="stage">
+  <canvas id="static"></canvas>
+  <canvas id="live"></canvas>
+  <aside id="info-drawer">
+    <p id="meta"></p>
+    <p id="diag"></p>
+  </aside>
+  <div id="tracks-wrap"><span id="tracks"></span></div>
+  <div class="hint">Space: play · 1/2: 2D/3D · F: follow · R: reset · Shift/RMB: pan</div>
 </div>
-<div id="stage"><canvas id="static"></canvas><canvas id="live"></canvas></div>
-<p id="readout"></p>
+<footer class="player">
+  <div id="controls">
+    <button id="play" type="button">play</button>
+    <input id="scrubber" type="range" min="0" max="0" value="0" step="any">
+    <label class="ctrl">Speed <select id="speed"><option>0.5</option><option selected>1</option>
+      <option>2</option><option>4</option></select></label>
+  </div>
+  <p id="readout"></p>
+</footer>
 <script id="replay-data" type="application/json">__DATA__</script>
 <script>
 'use strict';
@@ -599,9 +715,22 @@ if (!ids.length) {
 }
 
 $('play').addEventListener('click', () => { playing = !playing; $('play').textContent = playing ? 'pause' : 'play'; });
+$('toggle-info').addEventListener('click', () => { $('info-drawer').classList.toggle('open'); });
+$('reset-cam').addEventListener('click', () => { camInit(); tdFit(); needStatic = true; });
+if ((D.map.diagnostics || []).length) { $('info-drawer').classList.add('open'); }
 window.addEventListener('keydown', e => {
-  if (e.code === 'Space' && !/^(BUTTON|SELECT|INPUT)$/.test(e.target.tagName)) {
-    e.preventDefault(); $('play').click();
+  if (/^(BUTTON|SELECT|INPUT)$/.test(e.target.tagName)) return;
+  if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+  else if (e.code === 'Digit1') { viewSel.value = 'top'; needStatic = true; }
+  else if (e.code === 'Digit2') { viewSel.value = '3d'; needStatic = true; }
+  else if (e.code === 'KeyF') { follow.checked = !follow.checked; needStatic = true; }
+  else if (e.code === 'KeyR' || e.code === 'Home') { camInit(); tdFit(); needStatic = true; }
+  else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    e.preventDefault();
+    const step = (e.shiftKey ? 5 : 1) * (e.code === 'ArrowRight' ? 1 : -1);
+    tCur = clamp(tCur + step, timeMin, timeMax);
+    scrubber.value = tCur;
+    playing = false; $('play').textContent = 'play';
   }
 });
 scrubber.addEventListener('input', () => { tCur = parseFloat(scrubber.value); playing = false; $('play').textContent = 'play'; });
