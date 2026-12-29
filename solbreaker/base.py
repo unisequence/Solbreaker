@@ -1271,15 +1271,25 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 from .results import snapshot
                 from .battle_rewards import battle_gold, booster_gold
                 active_boosters = ()
+                daily_x2_type_cd = None
                 vehicle = arena.vehicle_for(result.account_id)
                 progression = getattr(self, 'progression', None)
                 if result.inventory_id is not None and progression is not None:
                     progress = self.server.accounts.store.get(result.account_id).progress
                     has_premium = int(progress.get('premium_expiry', 0) or 0) > int(time.time())
                     active_boosters = progression.active_boosters(result.account_id)
+                    v_type_cd = (int.from_bytes(vehicle.descriptor[:2], 'little')
+                                 if vehicle is not None and len(getattr(vehicle, 'descriptor', b'')) >= 2 else None)
+                    has_daily_x2 = (result.won and v_type_cd is not None
+                                    and v_type_cd not in progression.garage.daily_x2_used(result.account_id))
+                    if has_daily_x2:
+                        daily_x2_type_cd = v_type_cd
                     changed_reward = False
                     if has_premium and not vehicle.premium_account:
                         vehicle.premium_account = True
+                        changed_reward = True
+                    if has_daily_x2 and not vehicle.daily_x2:
+                        vehicle.daily_x2 = True
                         changed_reward = True
                     if active_boosters and not vehicle.active_boosters:
                         vehicle.active_boosters = active_boosters
@@ -1298,10 +1308,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     if saved is not None and result.inventory_id is not None:
                         quests = getattr(progression, 'quests', None)
                         if quests is not None:
-                            quests.record_battle(result.account_id, saved, report)
+                            quests.record_battle(result.account_id, saved, report,
+                                                 daily_x2=daily_x2_type_cd is not None)
                 if saved is not None:
                     arena.reports[result.account_id] = report
                     if progression is not None:
+                        if daily_x2_type_cd is not None:
+                            progression.garage.consume_daily_x2(result.account_id, daily_x2_type_cd)
                         consumed = (progression.consume_battle_boosters(result.account_id, active_boosters)
                                     if active_boosters else ())
                         bonus_gold = booster_gold(consumed, won=result.won)

@@ -240,6 +240,7 @@ def _research_prices(game):
     return {'rev': SHOP_REVISION, 'items': items, 'stuffDiff': _market_chests(), 'setMasteryCost': mastery,
             'sellPriceModifs': {None: SELL_PRICE_FACTOR, 'shell': SELL_PRICE_FACTOR,
                                11: SUPPLY_SELL_PRICE_FACTOR, 13: SUPPLY_SELL_PRICE_FACTOR},
+            'dailyXPFactor': 2,
             'exchangeRate': AMMO_EXCHANGE_RATE,
             **supply_tables,
             # ExtractOptionalDevicesSlotsConfig (0x1aa9c10), called with

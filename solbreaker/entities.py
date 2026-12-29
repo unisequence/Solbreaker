@@ -157,11 +157,12 @@ class Vehicle:
     generation: int = 0
     active_boosters: tuple[str, ...] = ()
     premium_account: bool = False
+    daily_x2: bool = False
 
     def battle_reward(self, won):
         reward = calculate_rewards(won=won, damage=self.damage,
             tier=getattr(self.definition, 'tier', 1), kills=self.kills, survived=self.alive,
-            premium=self.premium_account)
+            premium=self.premium_account, daily_x2=self.daily_x2)
         if self.active_boosters:
             reward = apply_boosters(reward, self.active_boosters, won=won)
         return reward

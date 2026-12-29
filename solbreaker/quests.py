@@ -14,7 +14,18 @@ from .vehicle_data import MAX_VEHICLE_TIER
 # The claim button sends only a slot path and a server-issued quest ID.
 # 11.22 wotblitz.exe 0x1b30cd0, 0x1b30dfe and Account base method 14.
 CLAIM_COMMAND = 11151
-KINDS = ('damage', 'kills', 'wins', 'survive', 'single_damage')
+BASE_KINDS = (
+    'damage', 'kills', 'wins', 'survive', 'single_damage',
+    'single_kills', 'xp_total', 'xp_battle', 'win_streak', 'bonus_x2', 'play_battles',
+)
+CLASS_KIND_FOR = {
+    'lightTank': 'win_light',
+    'mediumTank': 'win_medium',
+    'heavyTank': 'win_heavy',
+    'AT-SPG': 'win_td',
+}
+CLASS_KINDS = tuple(CLASS_KIND_FOR.values())
+KINDS = (*BASE_KINDS, *CLASS_KINDS)
 # UI resources, text parameters and icon variants from the 11.22 client.
 _TITLES = {
     'damage': ('battlePass/causeDamageTotal', 'progress', 1),
@@ -22,6 +33,16 @@ _TITLES = {
     'wins': ('missionsList/winBattles', 'wins', 2),
     'survive': ('missionsList/winAndSurvive', 'wins', 2),
     'single_damage': ('missionsList/causeDamageInBattle', 'damageDealt', 3),
+    'single_kills': ('missionsList/destroyVehiclesInBattle', 'kills', 3),
+    'xp_total': ('battlePass/getXP', 'progress', 2),
+    'xp_battle': ('missionsList/getXPInBattle', 'xp', 2),
+    'win_streak': ('missionsList/winInSeries', 'wins', 2),
+    'bonus_x2': ('battlePass/bonusXP', 'progress', 2),
+    'play_battles': ('battlePass/playBattles_2_4', 'progress', 1),
+    'win_light': ('missionsList/winInLightTank', 'wins', 2),
+    'win_medium': ('missionsList/winInMediumTank', 'wins', 2),
+    'win_heavy': ('missionsList/winInHeavyTank', 'wins', 2),
+    'win_td': ('missionsList/winInTankDestroyer', 'wins', 2),
 }
 
 
@@ -68,14 +89,25 @@ def _week(day):
 
 
 def targets(tier):
-    """Three columns in order of difficulty. Scale damage with owned tanks."""
+    """Three columns in order of difficulty. Scale damage/XP with owned tanks."""
     damage = (100, 150, 200, 300, 400, 500, 600, 700, 800, 900, 1000)[tier - 1]
+    base_xp = (250, 350, 450, 550, 650, 750, 850, 950, 1050, 1150, 1250)[tier - 1]
     return {
         'damage': (2 * damage, 5 * damage, 9 * damage),
         'kills': (1, 2 + tier // 5, 3 + tier // 3),
         'wins': (1, 2, 3 + tier // 8),
         'survive': (1, 2, 3),
         'single_damage': (damage, damage * 3 // 2, damage * 5 // 2),
+        'single_kills': (1, 2, 3 + (tier >= 6)),
+        'xp_total': (base_xp * 2, base_xp * 4, base_xp * 7),
+        'xp_battle': (base_xp, base_xp * 4 // 3, base_xp * 5 // 3),
+        'win_streak': (2, 3, 4),
+        'bonus_x2': (1, 2, 3),
+        'play_battles': (2, 3, 5),
+        'win_light': (1, 2, 3),
+        'win_medium': (1, 2, 3),
+        'win_heavy': (1, 2, 3),
+        'win_td': (1, 2, 3),
     }
 
 
@@ -111,14 +143,30 @@ class Quest:
         return self.progress >= self.target
 
     def advance(self, values):
-        value = values[self.kind]
-        total = max(self.progress, value) if self.kind == 'single_damage' else self.progress + value
+        if self.complete:
+            return self
+        value = values.get(self.kind, 0)
+        if self.kind in ('single_damage', 'single_kills', 'xp_battle'):
+            total = max(self.progress, value)
+        elif self.kind == 'win_streak':
+            total = self.progress + 1 if value else 0
+        else:
+            total = self.progress + value
         return replace(self, progress=min(self.target, total))
 
     def declaration(self, ident, reward):
         name, param, icon = _TITLES[self.kind]
         if self.target == 1 and self.kind in ('wins', 'survive'):
             name, param = 'battlePass/' + name.split('/')[1] + '_end_1', 'progress'
+        elif self.kind == 'bonus_x2' and self.target == 1:
+            name, param = 'battlePass/bonusXP_end_1', 'progress'
+        elif self.kind == 'play_battles':
+            if self.target == 1:
+                name = 'battlePass/playBattles_end_1'
+            elif self.target >= 5:
+                name = 'battlePass/playBattles_5_10'
+            else:
+                name = 'battlePass/playBattles_2_4'
         title = 'missionJournal/' + name
         # QuestsParser::UnpackQuestDecl (0x1b590c0, 0x1b5e050) takes a
         # flat reward map. Stuff names are keys, unlike command 134's receipt.
@@ -154,14 +202,28 @@ class Journal:
     def completed(self):
         return sum(t.complete for t in self.tasks)
 
-    def advance(self, saved, report):
+    def advance(self, saved, report, *, vehicle_class=None, daily_x2=False):
         # The report also includes bots and both teams. Only the player's
         # entity contributes kills or a survived victory.
         own = next((v for v in report.get('vehicles', ())
                     if v['entity_id'] == report.get('vehicle_id')), {})
         damage = max(0, saved['damage'])
-        values = dict(damage=damage, single_damage=damage, kills=max(0, own.get('kills', 0)),
-                      wins=int(saved['won']), survive=int(saved['won'] and own.get('health', 0) > 0))
+        kills = max(0, own.get('kills', 0))
+        won = int(bool(saved['won']))
+        economy = own.get('economy') or {}
+        base_xp = max(0, int(economy.get('base_xp', own.get('xp', 0)) or 0))
+        values = dict(
+            damage=damage, single_damage=damage,
+            kills=kills, single_kills=kills,
+            wins=won, survive=int(bool(won and own.get('health', 0) > 0)),
+            xp_total=base_xp, xp_battle=base_xp,
+            win_streak=won, bonus_x2=int(bool(daily_x2 and won)),
+            play_battles=1,
+            win_light=int(bool(won and vehicle_class == 'lightTank')),
+            win_medium=int(bool(won and vehicle_class == 'mediumTank')),
+            win_heavy=int(bool(won and vehicle_class == 'heavyTank')),
+            win_td=int(bool(won and vehicle_class == 'AT-SPG')),
+        )
         tasks = tuple(t.advance(values) for t in self.tasks)
         newly_done = sum(t.complete for t in tasks) - self.completed
         points = min(JOURNAL_CHESTS['weekly'].target, self.weekly_points + newly_done)
@@ -270,11 +332,28 @@ def _save(db, account_id, board):
          board.daily_claimed, board.weekly_points, board.weekly_claimed))
 
 
-def _generate(account_id, day, tier, previous, *, reset=False):
+def _generate(account_id, day, tier, previous, *, reset=False, owned_classes=()):
     generation = previous.generation + 1 if previous else 1
     rng = random.Random(f'{account_id}/{day}/{generation}')
     levels = targets(tier)
-    tasks = tuple(Quest(kind, levels[kind][i]) for i, kind in enumerate(rng.sample(KINDS, 3)))
+    prev_kinds = {t.kind for t in previous.tasks} if previous and not reset else set()
+    class_pool = [CLASS_KIND_FOR[c] for c in sorted(set(owned_classes)) if c in CLASS_KIND_FOR]
+    # Avoid repeating yesterday's kinds whenever enough fresh kinds exist.
+    fresh_base = [k for k in BASE_KINDS if k not in prev_kinds]
+    base_pool = fresh_base if len(fresh_base) >= 3 else list(BASE_KINDS)
+    fresh_class = [k for k in class_pool if k not in prev_kinds]
+    chosen = []
+    # Include at most one class-specific mission when the player owns at least two classes.
+    if len(class_pool) >= 2 and fresh_class and rng.random() < 0.45:
+        chosen.append(rng.choice(fresh_class))
+    rng.shuffle(base_pool)
+    for kind in base_pool:
+        if len(chosen) >= 3:
+            break
+        if kind not in chosen:
+            chosen.append(kind)
+    rng.shuffle(chosen)
+    tasks = tuple(Quest(kind, levels[kind][i]) for i, kind in enumerate(chosen))
     same_week = not reset and previous and _week(day) == _week(previous.day)
     highest = max(tier, previous.highest_tier) if previous and not reset else tier
     return Journal(day, generation, tier, highest, tasks,
@@ -299,10 +378,25 @@ class QuestService:
         tier = max((e['tier'] for e in self.catalog() if e['type_cd'] in owned), default=1)
         return min(MAX_VEHICLE_TIER, max(1, tier))
 
+    def _owned_classes(self, account_id):
+        owned = {r[0] for r in self.garage.db.execute(
+            'SELECT type_cd FROM garage_vehicles WHERE account_id=?', (account_id,))}
+        return tuple(sorted({
+            e['vehicle_class'] for e in self.catalog()
+            if e['type_cd'] in owned and e.get('vehicle_class') in CLASS_KIND_FOR
+        }))
+
+    def _vehicle_class(self, type_cd):
+        for entry in self.catalog():
+            if entry['type_cd'] == type_cd:
+                return entry.get('vehicle_class')
+        return None
+
     def _current(self, account_id, day, check_level):
         board = _load(self.garage.db, account_id)
         if board is None or board.day != day:
-            return _generate(account_id, day, self._tier(account_id), board)
+            return _generate(account_id, day, self._tier(account_id), board,
+                             owned_classes=self._owned_classes(account_id))
         if check_level:
             # Buying tier V unlocks the standard tab without rerolling today's
             # objectives or changing the rewards already shown to the player.
@@ -325,14 +419,17 @@ class QuestService:
         self.garage._run(account_id, None, dict(op='daily_quests'), ensure)
         return _load(self.garage.db, account_id)
 
-    def record_battle(self, account_id, saved, report):
+    def record_battle(self, account_id, saved, report, *, daily_x2=False):
         # The result insert owns the transaction and its revision. No separate
         # commit: a failed insert or a retry can never award quest progress.
         db = self.garage.db
         if not db.in_transaction:
             raise RuntimeError('Quest progress requires the battle transaction')
+        own = next((v for v in report.get('vehicles', ())
+                    if v['entity_id'] == report.get('vehicle_id')), {})
+        vclass = self._vehicle_class(own.get('vehicle_type')) if own.get('vehicle_type') else None
         board = self._current(account_id, utc_day(), False)
-        _save(db, account_id, board.advance(saved, report))
+        _save(db, account_id, board.advance(saved, report, vehicle_class=vclass, daily_x2=daily_x2))
 
     def claim(self, account_id, *, args=None, period=None):
         """Eligibility, the receipt and every item/balance share BEGIN IMMEDIATE."""

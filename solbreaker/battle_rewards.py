@@ -54,10 +54,11 @@ def _bool_field(name, value):
     return value
 
 
-def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False, premium=False):
+def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False, premium=False, daily_x2=False):
     won = _bool_field('won', won)
     survived = _bool_field('survived', survived)
     premium = _bool_field('premium', premium)
+    daily_x2 = _bool_field('daily_x2', daily_x2)
     tier = _int_field('tier', tier, MIN_TIER)
     if tier > MAX_TIER:
         raise ValueError(f'tier must be <= {MAX_TIER}')
@@ -85,6 +86,10 @@ def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False, premium=F
         xp = min(INT32_MAX, xp * 3 // 2)
         damage_xp = min(xp, damage_xp * 3 // 2)
 
+    if daily_x2 and won:
+        xp = min(INT32_MAX, xp * 2)
+        damage_xp = min(xp, damage_xp * 2)
+
     xp = min(xp, INT32_MAX)
     damage_xp = min(damage_xp, xp)
     other_xp = xp - damage_xp
@@ -98,6 +103,26 @@ def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False, premium=F
         damage_base_xp=min(damage_base, total_base, xp),
         other_base_xp=min(total_base, xp)-min(damage_base, total_base, xp),
         victory_xp=xp-min(total_base, xp),
+    )
+
+
+def apply_daily_x2(reward):
+    """Apply x2 daily first-victory XP multiplier while keeping XP invariants."""
+    xp = min(INT32_MAX, reward.vehicle_xp * 2)
+    damage_xp = min(xp, reward.damage_xp * 2)
+    base = min(xp, reward.base_xp)
+    damage_base = min(base, reward.damage_base_xp)
+    return BattleReward(
+        credits=reward.credits,
+        vehicle_xp=xp,
+        free_xp=xp // FREE_XP_DIVISOR,
+        damage_xp=damage_xp,
+        other_xp=xp - damage_xp,
+        policy=reward.policy,
+        base_xp=base,
+        damage_base_xp=damage_base,
+        other_base_xp=base - damage_base,
+        victory_xp=xp - base,
     )
 
 

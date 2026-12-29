@@ -7,7 +7,7 @@ import time
 from types import SimpleNamespace
 
 from .arena_owner import SettlementData, SettlementRecord
-from .battle_rewards import BattleReward, apply_boosters, apply_premium, battle_gold, booster_gold
+from .battle_rewards import BattleReward, apply_boosters, apply_daily_x2, apply_premium, battle_gold, booster_gold
 from .connection import atomic_write
 from .entities import BattleResult
 
@@ -91,15 +91,24 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
         report_id = unique_id
         rewards = {}
         active_boosters = ()
+        daily_x2_type_cd = None
         if result.inventory_id is not None:
             if record.loadout_shells is None or getattr(endpoint, 'progression', None) is None:
                 raise ValueError('owner settlement needs ammunition snapshot and progression')
             try:
                 progress = endpoint.server.accounts.store.get(result.account_id).progress
                 has_premium = int(progress.get('premium_expiry', 0) or 0) > int(time.time())
+                v_type_cd = (int.from_bytes(record.descriptor[:2], 'little')
+                             if len(getattr(record, 'descriptor', b'')) >= 2 else None)
+                has_daily_x2 = (result.won and v_type_cd is not None
+                                and v_type_cd not in endpoint.progression.garage.daily_x2_used(result.account_id))
+                if has_daily_x2:
+                    daily_x2_type_cd = v_type_cd
                 active_boosters = endpoint.progression.active_boosters(result.account_id)
-                if (has_premium or active_boosters) and result.reward is not None:
+                if (has_premium or has_daily_x2 or active_boosters) and result.reward is not None:
                     boosted = apply_premium(result.reward) if has_premium else result.reward
+                    if has_daily_x2:
+                        boosted = apply_daily_x2(boosted)
                     if active_boosters:
                         boosted = apply_boosters(boosted, active_boosters, won=result.won)
                     result = replace(result, reward=boosted)
@@ -121,18 +130,19 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
                                ammo=endpoint.progression.battle_ammunition(vehicle))
             except (KeyError, TypeError) as exc:
                 raise ValueError('invalid owner ammunition or report') from exc
-        prepared.append((result, report, rewards, active_boosters))
+        prepared.append((result, report, rewards, active_boosters, daily_x2_type_cd))
     if seen != set(results):
         raise ValueError('owner results are missing records')
 
     store = endpoint.server.accounts.store
     reports = {}
-    for result, report, rewards, active_boosters in prepared:
+    for result, report, rewards, active_boosters, daily_x2_type_cd in prepared:
         with store.battle_settlement(result, report=report, **rewards) as saved:
             if saved is not None and result.inventory_id is not None:
                 quests = getattr(endpoint.progression, 'quests', None)
                 if quests is not None:
-                    quests.record_battle(result.account_id, saved, report)
+                    quests.record_battle(result.account_id, saved, report,
+                                         daily_x2=daily_x2_type_cd is not None)
         if saved is None:
             # battle_report is indexed by account/unique_id, not arena_id. A
             # mismatched retry must not accidentally return another arena's
@@ -145,6 +155,8 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
             if report is None:
                 raise ValueError('settled result has no matching report')
         elif getattr(endpoint, 'progression', None) is not None:
+            if daily_x2_type_cd is not None:
+                endpoint.progression.garage.consume_daily_x2(result.account_id, daily_x2_type_cd)
             consumed = (endpoint.progression.consume_battle_boosters(result.account_id, active_boosters)
                         if active_boosters else ())
             bonus_gold = booster_gold(consumed, won=result.won)

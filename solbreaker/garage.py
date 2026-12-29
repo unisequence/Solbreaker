@@ -479,7 +479,12 @@ class GarageStore:
                 PRIMARY KEY(account_id, slot_key))''',
             '''CREATE TABLE IF NOT EXISTS garage_account_modes (
                 account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
-                starter_mode INTEGER NOT NULL DEFAULT 0)'''):
+                starter_mode INTEGER NOT NULL DEFAULT 0)''',
+            '''CREATE TABLE IF NOT EXISTS garage_daily_x2 (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                day INTEGER NOT NULL,
+                type_cd INTEGER NOT NULL,
+                PRIMARY KEY(account_id, day, type_cd))'''):
             self.db.execute(statement)
         # Legacy garages have vehicles but no counter; seed it before any sale can delete the highest ID.
         with self.db:
@@ -579,6 +584,7 @@ class GarageStore:
                     xp_certificates=self.xp_certificates(account_id),
                     mystery_items=self.mystery_items(account_id),
                     active_boosters=self.active_boosters(account_id),
+                    daily_x2_used=self.daily_x2_used(account_id),
                     researched=research, vehicles=vehicles,
                     type_xp=[dict(type_cd=k, xp=type_xp[k]) for k in sorted(type_xp)])
 
@@ -798,6 +804,22 @@ class GarageStore:
             (account_id,),
         ).fetchone()
         return bool(row and row[0])
+
+    def daily_x2_used(self, account_id, day=None):
+        today = int(time.time() // 86400) if day is None else int(day)
+        rows = self.db.execute(
+            'SELECT type_cd FROM garage_daily_x2 WHERE account_id=? AND day=? ORDER BY type_cd',
+            (account_id, today)).fetchall()
+        return tuple(row[0] for row in rows)
+
+    def consume_daily_x2(self, account_id, type_cd, day=None):
+        today = int(time.time() // 86400) if day is None else int(day)
+        cd = _int(type_cd, 'type_cd')
+        with self.db:
+            self.db.execute('DELETE FROM garage_daily_x2 WHERE account_id=? AND day<?',
+                            (account_id, today))
+            self.db.execute('INSERT OR IGNORE INTO garage_daily_x2 VALUES (?,?,?)',
+                            (account_id, today, cd))
 
     def set_starter_mode(self, account_id, enabled):
         def action(ctx):
@@ -1114,7 +1136,7 @@ class GarageStore:
                 'garage_loadouts', 'garage_ammo_prefs', 'garage_vehicles',
                 'garage_research', 'garage_catalog_grants', 'garage_type_xp', 'garage_container_charms',
                 'garage_containers', 'garage_xp_certificates', 'garage_mystery_items',
-                'garage_active_boosters',
+                'garage_active_boosters', 'garage_daily_x2',
             ):
                 self.db.execute(f'DELETE FROM {table} WHERE account_id=?', (account_id,))
             self.db.execute('INSERT INTO garage_vehicles VALUES (?,?,?,?,?,?,0)',

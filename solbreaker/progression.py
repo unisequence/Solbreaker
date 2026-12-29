@@ -757,7 +757,9 @@ class ProgressionService:
                     _, gold = _price(tank)
                     sell = (tank.findtext('sellPrice') or '').strip()
                     sell_gold = int(sell) if sell.isdigit() and tank.find('sellPrice/gold') is not None else None
+                    vclass = next((t for t in tags if t in ('lightTank', 'mediumTank', 'heavyTank', 'AT-SPG')), None)
                     types[cd] = dict(tier=int(tank.findtext('level')), key=f'{nation}/{tank.tag}',
+                                     vehicle_class=vclass,
                                      premium=gold is not None, collectible='collectible' in tags,
                                      secret='secret' in tags, sell_gold=sell_gold)
             self._catalog_meta = tuple(dict(entry, **types[entry['type_cd']]) for entry in self._load_catalog())

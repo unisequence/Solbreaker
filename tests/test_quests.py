@@ -453,6 +453,39 @@ class QuestTests(unittest.TestCase):
         self.assertIn('subSystem', delta['questSystem'])
         self.assertEqual(self.client.journal, self.board())
 
+    def test_expanded_quest_kinds_streak_class_and_antirepeat(self):
+        board = self.board(
+            Quest('win_streak', 2),
+            Quest('bonus_x2', 1),
+            Quest('win_heavy', 1),
+        )
+        # 1st win on a medium tank with daily x2: streak=1, bonus_x2=1 (done), win_heavy=0.
+        rep = dict(vehicle_id=2, vehicles=[dict(entity_id=2, kills=3, health=100, economy={'base_xp': 600})])
+        board = board.advance(dict(won=True, damage=500), rep, vehicle_class='mediumTank', daily_x2=True)
+        self.assertEqual([t.progress for t in board.tasks], [1, 1, 0])
+        # Loss resets incomplete win_streak to 0, keeps completed bonus_x2.
+        board = board.advance(dict(won=False, damage=400), rep, vehicle_class='heavyTank', daily_x2=False)
+        self.assertEqual([t.progress for t in board.tasks], [0, 1, 0])
+        # Two consecutive wins on heavyTank complete both win_streak and win_heavy.
+        board = board.advance(dict(won=True, damage=700), rep, vehicle_class='heavyTank', daily_x2=False)
+        board = board.advance(dict(won=True, damage=700), rep, vehicle_class='heavyTank', daily_x2=False)
+        self.assertEqual([t.progress for t in board.tasks], [2, 1, 1])
+        # Subsequent loss never un-completes win_streak.
+        board = board.advance(dict(won=False, damage=100), rep, vehicle_class='heavyTank', daily_x2=False)
+        self.assertTrue(board.tasks[0].complete)
+
+        # Single-battle kills, XP, and play_battles all produce valid native declarations.
+        for kind in quests.KINDS:
+            q = Quest(kind, quests.targets(5)[kind][0])
+            decl = q.declaration(f'sb_test_{kind}', quests.reward_for(1, 5))
+            self.assertTrue(decl['name_key'].startswith('missionJournal/'))
+            self.assertEqual(len(decl['requirements']), 1)
+
+        # Anti-repeat: next day avoids repeating yesterday's kinds.
+        day1 = quests._generate(1, 20010, 5, None, owned_classes=('lightTank', 'heavyTank'))
+        day2 = quests._generate(1, 20011, 5, day1, owned_classes=('lightTank', 'heavyTank'))
+        self.assertFalse({t.kind for t in day1.tasks} & {t.kind for t in day2.tasks})
+
 
 if __name__ == '__main__':
     unittest.main()

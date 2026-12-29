@@ -79,3 +79,31 @@ class ModuleDeltaTests(unittest.TestCase):
         # Field 25 wire tag is (25 << 3) | 0 = 200 -> varint 0xc8 0x01.
         self.assertNotIn(b'\xc8\x01', alive_pb)
         self.assertIn(b'\xc8\x01', dead_pb)
+
+    def test_daily_x2_doubles_xp_preserves_invariants_and_resets_next_day(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from solbreaker.battle_rewards import apply_daily_x2, calculate_rewards
+        from solbreaker.garage import GarageStore
+        from solbreaker.storage import AccountStore
+
+        base = calculate_rewards(won=True, damage=800, tier=5, kills=2, survived=True)
+        x2 = calculate_rewards(won=True, damage=800, tier=5, kills=2, survived=True, daily_x2=True)
+        self.assertEqual(x2.credits, base.credits)
+        self.assertEqual(x2.vehicle_xp, base.vehicle_xp * 2)
+        self.assertEqual(x2.damage_base_xp + x2.other_base_xp, x2.base_xp)
+        self.assertEqual(x2.base_xp + x2.victory_xp, x2.vehicle_xp)
+        self.assertEqual(apply_daily_x2(base), x2)
+        # Defeats never get daily x2.
+        loss_base = calculate_rewards(won=False, damage=800, tier=5, kills=2, survived=False)
+        loss_x2 = calculate_rewards(won=False, damage=800, tier=5, kills=2, survived=False, daily_x2=True)
+        self.assertEqual(loss_x2, loss_base)
+
+        with TemporaryDirectory() as tmp:
+            store = AccountStore(Path(tmp))
+            self.addCleanup(store.close)
+            garage = GarageStore(store)
+            self.assertEqual(garage.daily_x2_used(1, day=20000), ())
+            garage.consume_daily_x2(1, 4609, day=20000)
+            self.assertEqual(garage.daily_x2_used(1, day=20000), (4609,))
+            self.assertEqual(garage.daily_x2_used(1, day=20001), ())
