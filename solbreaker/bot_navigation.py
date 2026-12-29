@@ -125,6 +125,10 @@ class Navigation:
         self._shared_landmarks = False
         self._landmark_builder = None
         self._edges = np.zeros(self.nx*self.nz,dtype=np.uint8)
+        self._edges_mv = memoryview(self._edges)
+        self._walkable_mv = memoryview(self.walkable.ravel())
+        self._inv_cell = 1.0 / self.cell
+        self._slope_limit = math.tan(self.slope) * self.cell
         self._component = np.zeros(self.nx*self.nz,dtype=np.int32)
         self._component_sizes = {}
         self._main_component = 0
@@ -737,59 +741,99 @@ class Navigation:
                 self.bounds[1]+(z+.5)*self.cell)
 
     def node(self, position):
-        x=math.floor((position[0]-self.bounds[0])/self.cell)
-        z=math.floor((position[2]-self.bounds[1])/self.cell)
-        return z*self.nx+x if 0<=x<self.nx and 0<=z<self.nz else None
+        x = math.floor((position[0] - self.bounds[0]) * self._inv_cell)
+        z = math.floor((position[2] - self.bounds[1]) * self._inv_cell)
+        return z * self.nx + x if 0 <= x < self.nx and 0 <= z < self.nz else None
 
     def nearest(self, position, rings=6, *, blocked=(), component=0):
-        node=self.node(position)
-        if node is None:return None
-        z,x=divmod(node,self.nx)
-        edges = self._edges
+        node = self.node(position)
+        if node is None:
+            return None
+        nx, nz = self.nx, self.nz
+        z, x = divmod(node, nx)
+        edges_mv = self._edges_mv
+        walkable_mv = self._walkable_mv
         comp = self._component
         prefer_multi = self._component_sizes.get(self._main_component, 0) >= 1000
+        bx0, bz0 = self.bounds[0], self.bounds[1]
+        cell = self.cell
+        px, pz = position[0], position[2]
+        has_blocked = bool(blocked)
         fallback = None
-        for r in range(rings+1):
-            best=None
-            for dz in range(-r,r+1):
-                for dx in range(-r,r+1):
-                    if max(abs(dx),abs(dz))!=r:continue
-                    xx,zz=x+dx,z+dz
-                    if 0<=xx<self.nx and 0<=zz<self.nz and self.walkable[zz,xx]:
-                        candidate=zz*self.nx+xx
-                        if candidate in blocked:continue
-                        mask = int(edges[candidate])
-                        rank=((self.point(candidate)[0]-position[0])**2+(self.point(candidate)[2]-position[2])**2,candidate)
+        for r in range(rings + 1):
+            best = None
+            for dz in range(-r, r + 1):
+                zz = z + dz
+                if not (0 <= zz < nz):
+                    continue
+                row_off = zz * nx
+                abs_dz = -dz if dz < 0 else dz
+                cz = bz0 + (zz + .5) * cell
+                dz_sq = (cz - pz) ** 2
+                for dx in range(-r, r + 1):
+                    if (dx if dx >= 0 else -dx) != r and abs_dz != r:
+                        continue
+                    xx = x + dx
+                    if 0 <= xx < nx:
+                        candidate = row_off + xx
+                        if not walkable_mv[candidate]:
+                            continue
+                        if has_blocked and candidate in blocked:
+                            continue
+                        mask = edges_mv[candidate]
+                        cx = bx0 + (xx + .5) * cell
+                        rank = ((cx - px) ** 2 + dz_sq, candidate)
                         if component:
                             if int(comp[candidate]) == component:
-                                if best is None or rank<best:best=rank
-                            elif fallback is None or rank<fallback:
+                                if best is None or rank < best:
+                                    best = rank
+                            elif fallback is None or rank < fallback:
                                 fallback = rank
                         elif (not prefer_multi) or (mask & (mask - 1)):
-                            if best is None or rank<best:best=rank
-                        elif mask and (fallback is None or rank<fallback):
+                            if best is None or rank < best:
+                                best = rank
+                        elif mask and (fallback is None or rank < fallback):
                             fallback = rank
                         elif fallback is None:
                             fallback = (math.inf, candidate)
-            if best is not None:return best[1]
+            if best is not None:
+                return best[1]
         return fallback[1] if fallback is not None else None
 
     def traversable(self, a, b, *, blocked=(), climb_edges=None):
-        az,ax=divmod(a,self.nx);bz,bx=divmod(b,self.nx)
-        if a in blocked or b in blocked or not self.walkable[bz,bx]:return False
-        dx,dz=abs(bx-ax),abs(bz-az)
-        if max(dx,dz)!=1:return False
-        if climb_edges is not None and not int(climb_edges[a])&self._DIRECTION_BITS[(bx-ax,bz-az)]:
+        nx = self.nx
+        az, ax = divmod(a, nx)
+        bz, bx = divmod(b, nx)
+        ddx, ddz = bx - ax, bz - az
+        if ddx < -1 or ddx > 1 or ddz < -1 or ddz > 1 or (ddx == 0 and ddz == 0):
             return False
-        if dx and dz:
-            if az*self.nx+bx in blocked or bz*self.nx+ax in blocked:return False
-            if not self.walkable[az,bx] or not self.walkable[bz,ax]:return False
-            limit=math.tan(self.slope)*self.cell
-            if (abs(self.heights[az,bx]-self.heights[az,ax])>limit or
-                    abs(self.heights[bz,ax]-self.heights[az,ax])>limit or
-                    abs(self.heights[bz,bx]-self.heights[az,bx])>limit or
-                    abs(self.heights[bz,bx]-self.heights[bz,ax])>limit):return False
-        return abs(self.heights[bz,bx]-self.heights[az,ax]) <= math.tan(self.slope)*self.cell*math.hypot(dx,dz)
+        if blocked:
+            if a in blocked or b in blocked:
+                return False
+            if ddx and ddz and (az * nx + bx in blocked or bz * nx + ax in blocked):
+                return False
+        if not self._walkable_mv[b]:
+            return False
+        if ddx and ddz and (not self._walkable_mv[az * nx + bx] or not self._walkable_mv[bz * nx + ax]):
+            return False
+        bit = self._DIRECTION_BITS[(ddx, ddz)]
+        if climb_edges is not None and not (int(climb_edges[a]) & bit):
+            return False
+        if self._walkable_mv[a]:
+            return bool(self._edges_mv[a] & bit)
+        limit = self._slope_limit
+        if ddx and ddz:
+            if not self._walkable_mv[az * nx + bx] or not self._walkable_mv[bz * nx + ax]:
+                return False
+            h_aa = float(self.heights[az, ax])
+            h_ab = float(self.heights[az, bx])
+            h_ba = float(self.heights[bz, ax])
+            h_bb = float(self.heights[bz, bx])
+            if (abs(h_ab - h_aa) > limit or abs(h_ba - h_aa) > limit or
+                    abs(h_bb - h_ab) > limit or abs(h_bb - h_ba) > limit):
+                return False
+            return abs(h_bb - h_aa) <= limit * math.SQRT2
+        return abs(float(self.heights[bz, bx]) - float(self.heights[az, ax])) <= limit
 
     def clear(self, start, end, *, blocked=(), climb_edges=None, launch_costs=None):
         """Supercover via adjacent grid transitions, including corner gates."""
@@ -799,44 +843,82 @@ class Navigation:
     def _segment_effort(self, start, end, *, blocked=(), climb_edges=None, climb_costs=None,
                         allow_blocked_start=False, launch_costs=None):
         """Validate one short corridor and optionally count its tabled effort."""
-        distance=math.hypot(end[0]-start[0],end[2]-start[2])
-        count=max(1,math.ceil(distance/(self.cell*.25)))
-        previous=self.node(start)
-        if previous is None or not self.walkable.ravel()[previous]:return None
-        escaping=allow_blocked_start and previous in blocked
-        if previous in blocked and not escaping:return None
+        sx, sz = start[0], start[2]
+        ex, ez = end[0], end[2]
+        ddx_total = ex - sx
+        ddz_total = ez - sz
+        distance = math.hypot(ddx_total, ddz_total)
+        count = max(1, math.ceil(distance / (self.cell * .25)))
+        nx = self.nx
+        nz = self.nz
+        bx0, bz0 = self.bounds[0], self.bounds[1]
+        inv_cell = self._inv_cell
+        floor = math.floor
+        walkable_mv = self._walkable_mv
+        edges_mv = self._edges_mv
+        px = floor((sx - bx0) * inv_cell)
+        pz = floor((sz - bz0) * inv_cell)
+        if not (0 <= px < nx and 0 <= pz < nz):
+            return None
+        previous = pz * nx + px
+        if not walkable_mv[previous]:
+            return None
+        has_blocked = bool(blocked)
+        escaping = allow_blocked_start and has_blocked and previous in blocked
+        if has_blocked and previous in blocked and not escaping:
+            return None
         if escaping:
-            target=self.node(end)
-            if target is None or target in blocked:return None
-        effort=0.
+            tx = floor((ex - bx0) * inv_cell)
+            tz = floor((ez - bz0) * inv_cell)
+            if not (0 <= tx < nx and 0 <= tz < nz):
+                return None
+            if tz * nx + tx in blocked:
+                return None
+        effort = 0.
         if climb_costs is not None:
-            dx,dz=end[0]-start[0],end[2]-start[2]
-            direction=(1 if dx>0 else -1 if dx<0 else 0,
-                       1 if dz>0 else -1 if dz<0 else 0)
-            bit=self._DIRECTION_INDEX[direction] if distance else 0
-            sample=distance/count/self.COST_SCALE
-        for i in range(1,count+1):
-            p=(start[0]+(end[0]-start[0])*i/count,0.,start[2]+(end[2]-start[2])*i/count)
-            node=self.node(p)
-            if node is None:return None
-            if node!=previous:
-                # A learned ban may cover the chassis itself. Permit only its
-                # contiguous exit; static cells, slopes and hard masks remain.
-                if not self.traversable(previous,node,blocked=() if escaping else blocked,
-                                        climb_edges=climb_edges):return None
-                if launch_costs is not None:
-                    # A stop/start manoeuvre cannot count on momentum uphill.
-                    # Only veto saturated traction costs on the actual edges.
-                    # Through routes keep the finite weighted A* policy.
-                    az, ax = divmod(previous, self.nx)
-                    bz, bx = divmod(node, self.nx)
-                    edge = self._DIRECTION_INDEX[bx - ax, bz - az]
-                    if launch_costs[previous * 8 + edge] == 255:
+            direction = (1 if ddx_total > 0 else -1 if ddx_total < 0 else 0,
+                         1 if ddz_total > 0 else -1 if ddz_total < 0 else 0)
+            bit_idx = self._DIRECTION_INDEX[direction] if distance else 0
+            sample = distance / count / self.COST_SCALE
+        dir_bits = self._DIRECTION_BITS
+        dir_idx = self._DIRECTION_INDEX
+        step_x = ddx_total / count
+        step_z = ddz_total / count
+        prev_x, prev_z = px, pz
+        for i in range(1, count + 1):
+            cx = floor((sx + step_x * i - bx0) * inv_cell)
+            cz = floor((sz + step_z * i - bz0) * inv_cell)
+            if not (0 <= cx < nx and 0 <= cz < nz):
+                return None
+            node = cz * nx + cx
+            if node != previous:
+                dx = cx - prev_x
+                dz = cz - prev_z
+                if dx < -1 or dx > 1 or dz < -1 or dz > 1:
+                    return None
+                if has_blocked and not escaping:
+                    if previous in blocked or node in blocked:
                         return None
-                if escaping and node not in blocked:escaping=False
+                    if dx and dz and (prev_z * nx + cx in blocked or cz * nx + prev_x in blocked):
+                        return None
+                if not walkable_mv[node]:
+                    return None
+                if dx and dz and (not walkable_mv[prev_z * nx + cx] or not walkable_mv[cz * nx + prev_x]):
+                    return None
+                bit = dir_bits[(dx, dz)]
+                if not (edges_mv[previous] & bit):
+                    return None
+                if climb_edges is not None and not (int(climb_edges[previous]) & bit):
+                    return None
+                if launch_costs is not None:
+                    if launch_costs[previous * 8 + dir_idx[(dx, dz)]] == 255:
+                        return None
+                if escaping and node not in blocked:
+                    escaping = False
+                prev_x, prev_z = cx, cz
             if climb_costs is not None:
-                effort+=sample*climb_costs[previous*8+bit]
-            previous=node
+                effort += sample * climb_costs[previous * 8 + bit_idx]
+            previous = node
         return effort
 
     def _blocked_snapshot(self, nodes):

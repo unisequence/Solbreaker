@@ -9,6 +9,7 @@ import yaml
 
 from .dvpl import read
 from .consumables import ConsumableSpec, ConsumableState
+from .vehicle_data import MAX_VEHICLE_TIER
 
 MODE = 'mad_games'
 CLIENT_GAME_MODE = 8
@@ -148,7 +149,7 @@ def install_ability(vehicle, vehicle_class, game=None, *, cooldown_limit=None):
     # The stock arcade catalog assigns roles even below the shared V–X
     # vehicle filter in the Mad Games consumables and provisions.
     tier = getattr(vehicle.definition, 'tier', None)
-    if tier is not None and not 5 <= tier <= 10:
+    if tier is not None and not 5 <= tier <= MAX_VEHICLE_TIER:
         vehicle.consumables = slots
         vehicle.mad_passive = None
         return

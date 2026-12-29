@@ -3195,7 +3195,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                           token_type=token_type, available=token is not None)
                         continue
                     command = command_header(kind - 135, body)
-                    if command is not None:
+                    if command is None:
+                        self.server.event("unknown_account_method", account_id=client.account_id,
+                                          method=kind - 135, kind=kind, size=len(body),
+                                          payload_preview=body[:64].hex())
+                    else:
                         request_id, command_id = command
                         self.server.event("account_command", request_id=request_id, command_id=command_id)
                         if command_id not in (107,109):
@@ -3316,7 +3320,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             # Locale and input mode updates have no payload response.
                             response = command_response(request_id, 0)
                         else:
-                            response = self.research_response(request_id, command_id)
+                            response = self.research_response(request_id, command_id, kind=kind,
+                                                              body=body, account_id=client.account_id)
                         self.send(addr, client, b"\x13" + response)
                         # The map-download report follows native hangar initialization.
                         # Fullsync100 alone is too early to replace this Account.
@@ -3383,7 +3388,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                         self.native_rooms.attach(client, room)
                     self.server.event("account_creation_sent")
 
-    def research_response(self, request_id, command_id):
+    def research_response(self, request_id, command_id, *, kind=None, body=b'', account_id=None):
         if command_id == 312 and getattr(self, 'progression_catalog', None) is not None:
             return resource_response(request_id, self.progression_catalog['stuffDiff'])
         if command_id == 300 and getattr(self, 'progression_catalog', None) is not None:
@@ -3406,5 +3411,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         catalog = synchronized_catalog(command_id)
         if catalog is not None:
             return resource_response(request_id, catalog)
+        self.server.event("unknown_account_command", account_id=account_id,
+                          command_id=command_id, kind=kind, request_id=request_id,
+                          size=len(body), payload_preview=body[:64].hex())
         return command_response(request_id, -1,
                                 message=f"Local PoC: command {command_id} is not implemented")

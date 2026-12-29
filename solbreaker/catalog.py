@@ -13,6 +13,7 @@ from .dvpl import read
 from .loadouts import CONSUMABLE, PROVISION, load_catalog
 from .progression import item_cd
 from .tech_tree import _price, load_tech_tree
+from .vehicle_data import MAX_VEHICLE_TIER
 
 # Local sandbox rule, not an imported official economy configuration.
 SELL_PRICE_FACTOR = 0.5
@@ -67,6 +68,7 @@ _SUPPLY_CATEGORY_CREDITS = {
     },
 }
 _TIER_KEYS = tuple(f'level{tier}' for tier in range(1, 11))
+_ALL_TIER_KEYS = tuple(f'level{tier}' for tier in range(1, MAX_VEHICLE_TIER + 1))
 
 
 def _supply_override(item):
@@ -75,7 +77,8 @@ def _supply_override(item):
     if not fields:
         return {}
     prices = dict(fields)
-    if (len(fields) != len(_TIER_KEYS) or prices.keys() != set(_TIER_KEYS)
+    valid_keys = (set(_TIER_KEYS), set(_ALL_TIER_KEYS))
+    if (len(fields) != len(prices) or prices.keys() not in valid_keys
             or any(not 0 <= value <= 0x7fffffff for value in prices.values())):
         raise ValueError(f'Invalid supply tier prices: {item.tag}')
     return prices
@@ -85,13 +88,15 @@ def supply_credits(item, tier):
     """Credits for an installed supply, using the same tables as the client."""
     if item is None:
         return 0
-    if type(tier) is not int or not 1 <= tier <= len(_TIER_KEYS):
+    if type(tier) is not int or not 1 <= tier <= MAX_VEHICLE_TIER:
         raise ValueError('Invalid vehicle tier for supply pricing')
     override = _supply_override(item)
     if override:
-        return override[_TIER_KEYS[tier - 1]]
+        key = f'level{tier}'
+        return override[key] if key in override else override[_TIER_KEYS[-1]]
     try:
-        return _SUPPLY_CATEGORY_CREDITS[item.kind][item.category][tier - 1]
+        table = _SUPPLY_CATEGORY_CREDITS[item.kind][item.category]
+        return table[min(tier, len(table)) - 1]
     except KeyError:
         raise ValueError(f'Unknown supply price category: {item.tag}') from None
 
@@ -147,7 +152,7 @@ def maps_configuration(map_name="rudniki"):
         output.append(value)
         return bytes(output)
 
-    levels = bytes(range(1, 11))
+    levels = bytes(range(1, MAX_VEHICLE_TIER + 1))
     entries = []
     for map_name in names:
         name = map_name.encode("ascii")

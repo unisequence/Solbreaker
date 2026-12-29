@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 
 from .consumables import GRAVITY_JUMP_SPEC, ConsumableSpec, ConsumableState
 from .mad_games import active, vehicle_abilities
+from .vehicle_data import MAX_VEHICLE_TIER
 
 MODE = 'uprising'
 GRAVITIZING = 'gravitizing'
@@ -103,7 +104,7 @@ def install_ability(vehicle, game, *, mode=MODE, cooldown_limit=None):
     slots = tuple(slot for slot in vehicle.consumables
                   if slot is None or (slot.spec not in ALL_ACTIVE_ABILITIES and slot.spec is not GRAVITY_JUMP_SPEC))
     tier = getattr(vehicle.definition, 'tier', None)
-    if tier is None or not 5 <= tier <= 10:
+    if tier is None or not 5 <= tier <= MAX_VEHICLE_TIER:
         vehicle.consumables = slots
         return
     catalog = GRAVITIZING if mode == GRAVITIZING else 'hellgames'
@@ -310,7 +311,7 @@ class BattleState:
         for upgrade in self.catalog:
             if upgrade is LAST_GASP and self.remaining(entity) != 1:
                 continue
-            if not upgrade.minimum_tier <= tier <= 10:
+            if not upgrade.minimum_tier <= tier <= MAX_VEHICLE_TIER:
                 continue
             previous = owned.get(upgrade.family)
             if previous is None or previous.grade < upgrade.grade:

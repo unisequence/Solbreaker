@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .garage import SINGLE_CAMO_MODE
 from .training_config import BATTLE_MODES, FOOTBALL_QUEUE, PROVING_GROUND_MODE, SENSE_QUEUE
+from .vehicle_data import MAX_VEHICLE_TIER
 from .vehicles import stock_m2, stock_ammo
 
 TRAINING_RETURN = 'Local/BattleSettings/ReturnToBattle'
@@ -60,7 +61,7 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         slots.append((PROVING_GROUND_MODE, "arcade"))
         slots.append((SENSE_QUEUE, "hellgames"))
         slots.append((FOOTBALL_QUEUE, "gravitizing"))
-    modes = {mode: {"name": name, "allowLevels": list(range(1, 11)),
+    modes = {mode: {"name": name, "allowLevels": list(range(1, MAX_VEHICLE_TIER + 1)),
                     "allowSquads": False, "squadCapacity": 1,
                     "activeStartTime": 0, "activeFinishTime": 4102444800,
                     "visibleStartTime": 0, "visibleFinishTime": 4102444800}

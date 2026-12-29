@@ -104,7 +104,7 @@ class BodyState:
     pitch: float = 0.
     # A dynamic body may not have a stable Euler representation through a
     # flip.  Keep the original unit quaternion beside the legacy Pose.
-    orientation: tuple | None = None
+    orientation: tuple | None = field(default_factory=lambda: None)
     # An immutable, complete observation of a movable-armor controller.  It
     # belongs to the physics frame rather than the mutable Vehicle so a shell
     # cannot accidentally query a later armor configuration.
@@ -112,11 +112,12 @@ class BodyState:
     _defer_orientation: InitVar[bool] = False
 
     def __post_init__(self, defer_orientation):
-        orientation = object.__getattribute__(self, 'orientation')
+        orientation = self.orientation
         if orientation is None and defer_orientation:
             if not all(math.isfinite(value) for value in
                        (self.pose.yaw, self.pose.pitch, self.pose.roll)):
                 raise ValueError('Invalid rigid-body orientation')
+            object.__delattr__(self, 'orientation')
         else:
             if orientation is None:
                 orientation = quaternion(self.pose.yaw,self.pose.pitch,self.pose.roll)
@@ -124,13 +125,13 @@ class BodyState:
         if self.armor_state is not None and not isinstance(self.armor_state,MovableArmorStateSnapshot):
             raise ValueError('Invalid movable armor state')
 
-    def __getattribute__(self, name):
-        value = object.__getattribute__(self, name)
-        if name == 'orientation' and value is None:
-            pose = object.__getattribute__(self, 'pose')
+    def __getattr__(self, name):
+        if name == 'orientation':
+            pose = self.pose
             value = _normalized_quaternion(quaternion(pose.yaw,pose.pitch,pose.roll))
             object.__setattr__(self,'orientation',value)
-        return value
+            return value
+        raise AttributeError(f'{type(self).__name__!r} object has no attribute {name!r}')
 
     @property
     def rotation(self):

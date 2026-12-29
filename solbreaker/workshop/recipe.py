@@ -6,13 +6,15 @@ import math
 import re
 import unicodedata
 
+from ..vehicle_data import MAX_VEHICLE_TIER
+
 PARTS = ('chassis', 'hull', 'turret', 'gun')
 NATIONS = ('ussr', 'germany', 'usa', 'china', 'france', 'uk', 'japan', 'european', 'other')
 TANK = re.compile(r'(?:' + '|'.join(NATIONS) + r')/[a-zA-Z_][a-zA-Z0-9_-]{0,95}')
 # (minimum, maximum, integer-only). Exposed to the editor as well.
 STATS = {
     'hp': (50, 30000, True), 'armorScale': (.1, 10, False), 'viewRange': (50, 600, True),
-    'tier': (1, 10, True),
+    'tier': (1, MAX_VEHICLE_TIER, True),
     'damage': (1, 20000, True), 'moduleDamage': (1, 5000, True),
     'penetration': (1, 2000, True), 'caliber': (10, 500, True),
     'reload': (.2, 180, False), 'clipCount': (1, 20, True), 'clipInterval': (.1, 30, False),

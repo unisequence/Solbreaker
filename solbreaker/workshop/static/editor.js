@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const roles = ['chassis','hull','turret','gun'];
 const transformKeys = ['dx','dy','dz','yaw','pitch','roll','scale'];
-const tiers = ['','I','II','III','IV','V','VI','VII','VIII','IX','X'];
+const tiers = ['','I','II','III','IV','V','VI','VII','VIII','IX','X','XI'];
 const strings = {
     app:['3D-мастерская','3D workshop'], open:['Открыть рецепт','Open recipe'],
     save:['Сохранить рецепт','Save recipe'], download:['Скачать .sbpack','Download .sbpack'],

@@ -5016,12 +5016,54 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._consumables(vehicle, at)
 
     def _consumables(self, vehicle, now, *, sync_movable=True, refresh_cooldowns=False):
+        # Fast path for standard battles when no consumables are active/cooling
+        # and no special mode modifiers or pending pump refills are in play.
+        clock = vehicle.consumable_clock
+        if (not refresh_cooldowns
+                and self.hell_effects is None and self.big_boss is None
+                and self.boss_effects is None and not self.sense_equipment
+                and not self.sense_match and self.uprising is None
+                and not vehicle.mad_coordinator_allies and not self.time_stop
+                and not vehicle.pump_at and vehicle.reload_speed_factor == 1.
+                and vehicle.interval_factor == 1.
+                and vehicle.rotation_factor == 1.
+                and vehicle.forward_speed_bias == 0.
+                and vehicle.reverse_speed_bias == 0.
+                and vehicle.consumable_aiming_time_factor == 1.
+                and vehicle.consumable_dispersion_factor == 1.
+                and not getattr(vehicle, 'sandbox_stats', None)
+                and vehicle.consumable_status):
+            idle = True
+            for s in vehicle.consumables:
+                if s is None:
+                    continue
+                if s.uses and (clock < s.active_until or now < s.active_until):
+                    idle = False
+                    break
+                if s._status(now) != vehicle.consumable_status.get(s.spec.ident):
+                    idle = False
+                    break
+            if idle:
+                eid = vehicle.entity_id
+                rack = self.ammo_racks.get(eid)
+                new_ammo = rack.reload_speed_factor if rack is not None else 1.
+                new_crew = self._crew_role_factor(vehicle, 'loader')
+                engine = self.engines.get(eid)
+                want_eng = engine.power_factor if engine is not None else 1.
+                if (new_ammo == self.applied_ammo_reload_factors.get(eid, 1.)
+                        and new_crew == self.applied_crew_reload_factors.get(eid, 1.)
+                        and vehicle.engine_factor == want_eng
+                        and vehicle.gun.yaw_factor == self._crew_role_factor(vehicle, 'gunner')
+                        and vehicle.gun.pitch_factor == 1.):
+                    if sync_movable:
+                        self._sync_movable_armor(vehicle, now)
+                    vehicle.consumable_clock = now
+                    return
         # Fixed steps cross expiry by at most STEP. Split the rate change at
         # the exact simulation timestamp, preserving completed reload work.
         # The interval factor only rescales an intershot (or its ready total);
         # a magazine reload keeps its timer through NewAutoloader changes.
         expiries = None
-        clock = vehicle.consumable_clock
         for s in vehicle.consumables:
             if s and s.uses and clock < s.active_until <= now:
                 if expiries is None:

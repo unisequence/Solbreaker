@@ -6,6 +6,7 @@ import yaml
 
 from . import dvpl, practice_catalog
 from .connection import atomic_write
+from .vehicle_data import MAX_VEHICLE_TIER
 
 INDEX = 'solbreaker-targets.bin'
 INDEX_MAGIC = b'SBT4'
@@ -146,7 +147,7 @@ def search_index(game):
         raise ValueError('Polygon catalogue exceeds the pinned client capacity')
     records, options = bytearray(), bytearray()
     for target, key in rows:
-        tier = target.tier if target.tier is not None and 1 <= target.tier <= 10 else 0
+        tier = target.tier if target.tier is not None and 1 <= target.tier <= MAX_VEHICLE_TIER else 0
         vehicle_class = (practice_catalog.CLASSES.index(target.vehicle_class)+1
                          if target.vehicle_class else 0)
         nation = ((target.compact_id >> 4) & 15)+1

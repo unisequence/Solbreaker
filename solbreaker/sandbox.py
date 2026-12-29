@@ -153,16 +153,21 @@ BOOST_SPEED = 1.75
 def boost_factor(vehicle, maximum):
     strength = getattr(vehicle, 'sandbox_boost_strength', None)
     if strength is None:
-        strength = 100 if getattr(vehicle, 'sandbox_boost', False) else 0
-    return 1. + (maximum-1.) * strength/100.
+        return maximum if getattr(vehicle, 'sandbox_boost', False) else 1.
+    return 1. + (maximum - 1.) * strength / 100. if strength else 1.
 
 
 def stat_percent(vehicle, stat):
-    return getattr(vehicle, 'sandbox_stats', {}).get(stat, 0)
+    stats = getattr(vehicle, 'sandbox_stats', None)
+    return stats.get(stat, 0) if stats else 0
 
 
 def stat_bonus(vehicle, stat, maximum=2.):
-    return 1. + (maximum-1.)*stat_percent(vehicle, stat)/100.
+    stats = getattr(vehicle, 'sandbox_stats', None)
+    if not stats:
+        return 1.
+    percent = stats.get(stat, 0)
+    return 1. + (maximum - 1.) * percent / 100. if percent else 1.
 
 
 def brake_assist(percent, speed, forward, target, acceleration, slope, dt):

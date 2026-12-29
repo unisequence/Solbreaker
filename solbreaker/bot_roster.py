@@ -14,6 +14,8 @@ import random
 import re
 import xml.etree.ElementTree as ET
 
+from .vehicle_data import MAX_VEHICLE_TIER
+
 from .dvpl import read
 from .roster import LARGE_TEAM_SIZE, TEAMS, TEAM_SIZE, validate_teams
 from .vehicle_data import VehicleConfiguration, VehicleDefinition, load_vehicle
@@ -80,7 +82,7 @@ def _catalog(game):
             level = (item.findtext('level') or '').strip()
             key = nation.tag, item.tag
             if (not _NAME.fullmatch(item.tag) or len(kinds) != 1 or tags & _EXCLUDED
-                    or not level.isdecimal() or not 1 <= int(level) <= 10):
+                    or not level.isdecimal() or not 1 <= int(level) <= MAX_VEHICLE_TIER):
                 continue
             if key in seen:
                 raise ValueError('Duplicate bot vehicle listing')

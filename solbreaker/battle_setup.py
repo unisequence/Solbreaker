@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import struct
 
+from .vehicle_data import MAX_VEHICLE_TIER
 from .sandbox import TANK_STAT_NAMES
 from .roster import LARGE_TEAM_SIZE
 
@@ -97,7 +98,7 @@ def validate_slots(slots):
         if slot in (EMPTY, AUTOMATIC) or slot & 15 == 1:
             continue
         tier, kind = random_filter(slot)
-        if slot & 0xfffff00f != 2 or tier > 10 or kind > len(CLASSES):
+        if slot & 0xfffff00f != 2 or tier > MAX_VEHICLE_TIER or kind > len(CLASSES):
             raise ValueError('Invalid random tank filter')
 
 

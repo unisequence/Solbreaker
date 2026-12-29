@@ -17,6 +17,8 @@ import yaml
 from .dvpl import read
 from .modules import GunSpec, ModuleProtection, TrackSpec
 
+MAX_VEHICLE_TIER = 11
+
 _ASSET_PATH = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_. -]*(?:/[A-Za-z0-9_-][A-Za-z0-9_. -]*)+\.sc2')
 
 
@@ -394,7 +396,7 @@ class VehicleDefinition:
     equipment_duration_factor: float = 1.0
 
     def __post_init__(self):
-        if type(self.tier) is not int or not 1 <= self.tier <= 10:
+        if type(self.tier) is not int or not 1 <= self.tier <= MAX_VEHICLE_TIER:
             raise ValueError('Invalid vehicle tier')
         if not isinstance(self.module_protection, ModuleProtection):
             raise ValueError('Invalid module protection')

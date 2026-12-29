@@ -814,6 +814,7 @@ tests/test_staging.py
 tests/test_static_visibility.py
 tests/test_steam_depot.py
 tests/test_terminal.py
+tests/test_tier_xi_and_protocol_compat.py
 tests/test_time_stop.py
 tests/test_titans.py
 tests/test_token_capacity.py
