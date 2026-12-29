@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.2
+
+- **3D Tank Workshop freedom upgrade** (`solbreaker/workshop/`):
+  - Raised decorative attachments limit from `6` to `24` (and recipe JSON limit to `64 KB`), added **Duplicate** and **Mirror X** attachment actions, and added **per-axis scaling (`sx`, `sy`, `sz`)** in both the inspector and the 3D gizmo (`S` + `X/Y/Z`).
+  - Added **custom `.glb` / `.obj` 3D model import** (`solbreaker/workshop/custom_mesh.py`, zero external dependencies): upload custom geometry and embedded textures directly in the browser, preview in WebGL, and bake into native Blitz 11.22 `SC2/SCG` + `DDS` inside `.sbpack`.
+  - Added **real-time HSV color tinting & DDS baking** (`hue`, `sat`, `val`, quick color presets, and apply-to-all): previews live in WebGL and bakes into albedo `.dx11.dds.dvpl` without touching normal/roughness maps.
+  - Overhauled the **Armament UI**: firing-system mode switcher (`Single` / `Clip` / `Burst` / `Autoreloader`), live visual magazine with per-round reload times and `▶ Test` salvo simulation, **3D barrel recoil + hull rock + muzzle flash** (via `▶ Test` or `Space`), live **pitch/traverse arc radar**, per-shell kind selector (`AP` / `APCR` / `HEAT` / `HE` / `ATGM` with auto-raised missile `maxSpeed`), per-shell `explosionRadius`, and negative gun depression (`-89°..60°`) for vertical-launch setups.
+  - Added manual **Nation**, **Vehicle Class**, **Gun Sound**, and **Engine Sound** overrides (with full cross-nation component/icon/collision registration) and **draggable column splitters** with `localStorage` persistence.
+- **Server performance & 1 GB VPS mode** (`solbreaker/arena_owner.py`, `solbreaker/owner_channel.py`, `solbreaker/bot_navigation.py`, `solbreaker/ballistics.py`, `solbreaker/terminal.py`, `examples/solbreaker-server.service`):
+  - Added `SOLBREAKER_OWNER_IPC=inline` to run the arena owner inside the main server process, cutting RAM usage by ~66–95 MB per arena so a 1-core / 1 GB RAM VPS comfortably hosts battles.
+  - Optimized bot navigation, consumables, and `BodyState` hot paths, lifted vehicle tier caps to `MAX_VEHICLE_TIER = 11`, and added unknown Account RPC hex-preview logging.
+  - Modernized the **TUI launcher** (`solbreaker/terminal.py`) with the Solbreaker obsidian/lavender theme, live PID/RSS telemetry, 1 GB VPS preset, `.sbpack` Mods tab, and bug report export.
+- **Replay Viewer restyle** (`solbreaker/replay_viewer.py`): refreshed the HTML replay viewer in the Solbreaker theme with a collapsible info drawer, bottom playback bar, and layout-independent hotkeys (`Space`, `1/2`, `F`, `R`, `←/→`).
+
+### Русский
+
+- **Крупный апгрейд 3D-мастерской танков** (`solbreaker/workshop/`):
+  - Лимит декоративных деталей поднят с `6` до `24` (а лимит `.json` рецепта до `64 КБ`), добавлены кнопки **Дублировать** и **Отразить по X**, а также **раздельный масштаб по осям (`sx`, `sy`, `sz`)** в инспекторе и в 3D-гизмо (`S` + `X/Y/Z`).
+  - Добавлен **импорт своих 3D-моделей `.glb` / `.obj`** (`solbreaker/workshop/custom_mesh.py`, без внешних зависимостей): модель с текстурой сразу видна в WebGL и при сборке `.sbpack` запекается в нативный `SC2/SCG` + `DDS` под Blitz 11.22.
+  - Добавлена **покраска / тонировка деталей** (`hue`, `sat`, `val`, 6 быстрых пресетов и кнопка «На весь танк»): работает в реальном времени в 3D-вьюпорте и запекается в albedo `.dx11.dds.dvpl` при сборке пака.
+  - Переделан раздел **Вооружение**: переключатель режимов огня (`Цикл` / `Барабан` / `Очередь` / `Дозарядка`), живая схема обоймы с временами дозарядки и кнопкой `▶ Залп`, **откат ствола + раскачка корпуса + дульная вспышка в 3D** (по `▶ Залп` или `Пробелу`), **мини-радар УВН / УГН**, выбор типа снаряда на каждый слот (`ББ / БП / КС / ОФ / ПТУР` с авто-поднятием `maxSpeed` для ПТУР), радиус осколков и отрицательное склонение (`-89°..60°`) для вертикальных пусковых установок.
+  - Добавлен ручной выбор **нации**, **класса техники**, **звука орудия** и **звука двигателя**, а также **перетаскиваемые границы колонок** (с сохранением ширины в браузере и сбросом по двойному клику).
+- **Оптимизация сервера и режим для VPS на 1 ГБ ОЗУ** (`solbreaker/arena_owner.py`, `solbreaker/owner_channel.py`, `solbreaker/bot_navigation.py`, `solbreaker/ballistics.py`, `solbreaker/terminal.py`, `examples/solbreaker-server.service`):
+  - Добавлен режим `SOLBREAKER_OWNER_IPC=inline`, экономящий ~66–95 МБ ОЗУ на арену, чтобы сервер спокойно крутился даже на VPS с 1 ядром и 1 ГБ ОЗУ.
+  - Ускорены горячие пути навигации ботов, расходников и `BodyState`, потолок уровней техники поднят до `MAX_VEHICLE_TIER = 11`, добавлено логирование неизвестных RPC-методов аккаунта.
+  - Обновлён **TUI-лаунчер** (`solbreaker/terminal.py`): тема Solbreaker, живая телеметрия PID/RSS, пресет 1 ГБ VPS, вкладка модов `.sbpack` и экспорт багрепорта.
+- **Обновлённый просмотрщик реплеев** (`solbreaker/replay_viewer.py`): оформление в стиле Solbreaker, сворачиваемая панель информации, нижняя полоса плеера и хоткеи, не зависящие от раскладки (`Space`, `1/2`, `F`, `R`, `←/→`).
+
 ## 0.9.1
 
 - Added the built-in **3D Tank Workshop** (`solbreaker/workshop/`, `solbreaker/cli.py`, `solbreaker/desktop.py`, `docs/WORKSHOP.md`): assemble custom tanks from any Blitz 11.22 donor hull, chassis, turret, and gun in a local WebGL viewport with Blender-style controls (`G`/`R`/`S` + axis/plane locks + numeric input, layout-independent hotkeys), interactive turret/gun/track preview (`V` mode), DoF rendering, TD/oscillating-turret-aware randomizer, full stat & 3-shell editing with proportional mass scaling, native-angle 3D icons, and one-click `.sbpack` export/install directly from the launcher (`3D workshop`).
