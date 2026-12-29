@@ -126,25 +126,29 @@ def validate_installed_vehicle(client_dir: Path, nation: str, tag: str) -> list[
         tur_root = ET.fromstring(dvpl.read(comp_dir / 'turrets.xml.dvpl'))
         rad_root = ET.fromstring(dvpl.read(comp_dir / 'radios.xml.dvpl'))
 
-        for c_el in (vroot.find('chassis') or ()):
+        def _children(parent, name):
+            node = parent.find(name)
+            return () if node is None else node
+
+        for c_el in _children(vroot, 'chassis'):
             if ch_root.find(f'ids/{c_el.tag}') is None:
                 err('MISSING_CHASSIS_ID', f'Chassis {c_el.tag} not in components/chassis.xml')
-        for t_el in (vroot.find('turrets0') or ()):
+        for t_el in _children(vroot, 'turrets0'):
             if tur_root.find(f'ids/{t_el.tag}') is None:
                 err('MISSING_TURRET_ID', f'Turret {t_el.tag} not in components/turrets.xml')
-            for g_el in (t_el.find('guns') or ()):
+            for g_el in _children(t_el, 'guns'):
                 sg = guns_root.find(f'shared/{g_el.tag}')
                 if sg is None:
                     err('MISSING_SHARED_GUN', f'Gun {g_el.tag} missing from components/guns.xml/shared')
                 else:
-                    v_shots = [s.tag for s in (g_el.find('shots') or ())]
-                    s_shots = [s.tag for s in (sg.find('shots') or ())]
+                    v_shots = [s.tag for s in _children(g_el, 'shots')]
+                    s_shots = [s.tag for s in _children(sg, 'shots')]
                     if v_shots != s_shots:
                         err('GUN_SHOTS_MISMATCH', f'Gun {g_el.tag} shots {v_shots} != shared {s_shots}')
-        for e_el in (vroot.find('engines') or ()):
+        for e_el in _children(vroot, 'engines'):
             if eng_root.find(f'ids/{e_el.tag}') is None:
                 err('MISSING_ENGINE_ID', f'Engine {e_el.tag} not in components/engines.xml')
-        for r_el in (vroot.find('radios') or ()):
+        for r_el in _children(vroot, 'radios'):
             if rad_root.find(f'ids/{r_el.tag}') is None:
                 err('MISSING_RADIO_ID', f'Radio {r_el.tag} not in components/radios.xml')
 

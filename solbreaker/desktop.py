@@ -2172,7 +2172,6 @@ class Window(QMainWindow):
         tools = QHBoxLayout()
         tools.setSpacing(8)
         tools.addWidget(button(tr('Создать резервную копию'), lambda: self.execute('backup')))
-        tools.addWidget(button(tr('Собрать репорт'), self.export_bugreport))
         tools.addStretch()
         maint.addLayout(tools)
         column.addWidget(maint_card)

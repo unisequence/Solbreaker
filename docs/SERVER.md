@@ -63,3 +63,16 @@ The server only needs the server-side subset of 11.22 assets (~1.06 GB via
 selective Steam depot download instead of the full 21 GB client). The initial
 account credentials are saved in `data/private/initial-login.txt`; players can
 also create accounts directly on the in-game login screen.
+
+### Low-RAM VPS (1 GB) & systemd
+
+On small Linux VPS hosts (1 vCPU / 1 GB RAM), run arenas in-process and cap the
+map cache:
+
+```sh
+SOLBREAKER_OWNER_IPC=inline SOLBREAKER_MAP_CACHE_MIB=128 SOLBREAKER_MAP_PREWARM=0 \
+  ./start-server.sh --state data --log-file data/server.log
+```
+
+The same preset is available as a checkbox in `./launch-tui.sh`. A ready-to-use
+systemd unit is provided in [examples/solbreaker-server.service](../examples/solbreaker-server.service).

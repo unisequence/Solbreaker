@@ -1,0 +1,24 @@
+[Unit]
+Description=Solbreaker Dedicated Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=solbreaker
+Group=solbreaker
+WorkingDirectory=/opt/solbreaker
+# Low-RAM profile for 1 GB VPS (runs arenas in-process, caps map cache to 128 MiB):
+Environment=SOLBREAKER_OWNER_IPC=inline
+Environment=SOLBREAKER_MAP_CACHE_MIB=128
+Environment=SOLBREAKER_MAP_PREWARM=0
+# Allow multiple concurrent battles on larger hosts (default is 1):
+# Environment=SOLBREAKER_MAX_ARENAS=4
+ExecStart=/opt/solbreaker/start-server.sh --state /opt/solbreaker/data --log-file /opt/solbreaker/data/server.log
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

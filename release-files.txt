@@ -35,6 +35,7 @@ docs/modding/VEHICLE_AND_PBR.md
 docs/sense-leakage-abilities.md
 docs/sense-leakage-media.md
 examples/network-public.toml
+examples/solbreaker-server.service
 launch-gui.cmd
 launch-gui.ps1
 launch-gui.sh

@@ -73,6 +73,29 @@ python3.11 tools/setup.py --game ./server-resources --skip-build
 его можно поднять через `SOLBREAKER_MAX_ARENAS`. Запас железа удобно проверить
 [бенчмарком](SERVER_BENCHMARK.ru.md).
 
+### Режим для VPS с 1 ГБ RAM и запуск через systemd
+
+На дешёвой Linux VPS (1 vCPU, 1 ГБ RAM) отдельный дочерний процесс на каждую
+арену и 1-гигабайтный кэш карт быстро упираются в память. Включай встроенный
+режим `inline` (арена в том же процессе, экономия ~65–95 МБ на каждую арену)
+и ограничивай кэш карт:
+
+```sh
+SOLBREAKER_OWNER_IPC=inline SOLBREAKER_MAP_CACHE_MIB=128 SOLBREAKER_MAP_PREWARM=0 \
+  ./start-server.sh --state data --log-file data/server.log
+```
+
+Тот же пресет можно включить одной галочкой **«Режим 1 ГБ VPS»** в TUI
+(`./launch-tui.sh` -> вкладка «Сервер»).
+
+Для фонового запуска на Linux есть готовый юнит [examples/solbreaker-server.service](../examples/solbreaker-server.service):
+
+```sh
+sudo cp examples/solbreaker-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now solbreaker-server
+```
+
 ## Подключение клиента
 
 Экспортируй публичный профиль сервера и импортируй его в лаунчере клиента.
