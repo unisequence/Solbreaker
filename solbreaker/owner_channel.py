@@ -19,8 +19,8 @@ class ChannelError(OSError):
 def configured_ipc(value=None):
     from .runtime_config import RuntimeConfig
     value = RuntimeConfig.from_env().owner_ipc if value is None else value
-    if value not in ('queue', 'socket'):
-        raise ValueError('SOLBREAKER_OWNER_IPC must be queue or socket')
+    if value not in ('queue', 'socket', 'inline'):
+        raise ValueError('SOLBREAKER_OWNER_IPC must be queue, socket, or inline')
     return value
 
 

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
+from solbreaker.arena_owner import ArenaOwner, Command, CommandRejected
 from solbreaker.base import BaseEndpoint
 from solbreaker.battle_setup import validate_slots
 from solbreaker.catalog import maps_configuration, supply_credits
@@ -66,6 +67,35 @@ class TierXIAndProtocolCompatTests(unittest.TestCase):
             self.assertEqual(fields['account_id'], 5)
             self.assertEqual(fields['size'], len(payload))
             self.assertEqual(fields['payload_preview'], payload[:64].hex())
+
+    def test_inline_owner_mode_runs_in_process_and_enforces_preflight(self):
+        closed = []
+
+        class DummyHandler:
+            startup_metrics = {'mode': 'inline-test'}
+
+            def preflight(self, command):
+                if command.op == 'fire':
+                    raise CommandRejected('blocked in preflight')
+
+            def apply(self, command):
+                return (b'state:' + command.op.encode(), ())
+
+            def close(self):
+                closed.append(True)
+
+        with ArenaOwner(DummyHandler, ipc='inline') as owner:
+            self.assertEqual(owner.ipc_backend, 'inline')
+            self.assertIsNone(owner._process)
+            self.assertEqual(owner.startup_metrics, {'mode': 'inline-test'})
+            res = owner.apply(Command('step', 1.0, 0))
+            self.assertEqual(res.sequence, 1)
+            self.assertEqual(res.state, b'state:step')
+            with self.assertRaises(CommandRejected):
+                owner.apply(Command('fire', 1.1, 1))
+            res2 = owner.apply(Command('step', 1.2, 0))
+            self.assertEqual(res2.sequence, 3)
+        self.assertEqual(closed, [True])
 
 
 if __name__ == '__main__':

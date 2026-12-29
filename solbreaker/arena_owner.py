@@ -212,6 +212,50 @@ def _requests(incoming):
             yield packet
 
 
+def _validate_and_pack(sequence: int, command: Command, output) -> Result:
+    if type(output) is HandlerOutput:
+        if type(output.arena_id) is not str or not output.arena_id:
+            raise ValueError('invalid arena identity')
+        state, events = output.state, output.events
+        if output.motion is not None and (type(output.motion) is not MotionPayload or
+                type(output.motion.account_id) is not int or output.motion.account_id <= 0 or
+                (output.motion.tick is not None and type(output.motion.tick) is not int) or
+                type(output.motion.body) is not bytes):
+            raise ValueError('invalid motion payload')
+        if (type(output.motions) is not tuple or len(output.motions) > 64
+                or any(type(item) is not MotionPayload or type(item.account_id) is not int
+                       or item.account_id <= 0 or type(item.body) is not bytes
+                       or (item.tick is not None and type(item.tick) is not int)
+                       for item in output.motions)):
+            raise ValueError('invalid motion batch')
+        if output.settlement is not None and (type(output.settlement) is not SettlementData or
+                output.settlement.arena_id != output.arena_id or type(output.settlement.results) is not tuple or
+                any(type(item) is not BattleResult or item.result_id != output.arena_id for item in output.settlement.results) or
+                type(output.settlement.records) is not tuple or
+                any(type(item) is not SettlementRecord or type(item.result) is not BattleResult or item.result.result_id != output.arena_id for item in output.settlement.records) or
+                (output.settlement.records and tuple(item.result for item in output.settlement.records) != output.settlement.results)):
+            raise ValueError('invalid settlement data')
+        if output.spawn is not None and (type(output.spawn) is not SpawnData or
+                output.spawn.arena_id != output.arena_id or type(output.spawn.account_id) is not int or
+                output.spawn.account_id != command.account_id or command.op not in ('spawn', 'reconnect') or isinstance(output.spawn.epoch, bool) or
+                not isinstance(output.spawn.epoch, (int, float)) or not math.isfinite(output.spawn.epoch) or
+                type(output.spawn.initial) is not bytes or type(output.spawn.batches) is not tuple or
+                any(type(part) is not bytes for part in output.spawn.batches)):
+            raise ValueError('invalid spawn data')
+        if output.recon is not None and type(output.recon) is not bytes:
+            raise ValueError('invalid recon payload')
+    else:
+        state, events = output
+    if type(state) is not bytes or type(events) is not tuple:
+        raise ValueError('invalid handler result')
+    for event in events:
+        if type(event) is not AddressedPayload or type(event.account_id) is not int or event.account_id <= 0 or type(event.body) is not bytes:
+            raise ValueError('invalid addressed event')
+    return (Result(sequence, state, events, output.arena_id, output.motion, output.settlement,
+                   output.spawn, output.recon, output.motions)
+            if type(output) is HandlerOutput else Result(sequence, state, events))
+
+
 def _worker(factory: Callable[[], ArenaHandler], incoming, outgoing) -> None:
     from .platform_io import high_resolution_timer
 
@@ -245,48 +289,11 @@ def _worker(factory: Callable[[], ArenaHandler], incoming, outgoing) -> None:
                     outgoing.put(_freeze(('rejected', sequence, str(exc)[:512])), timeout=1)
                     continue
             output = handler.apply(command)
-            if type(output) is HandlerOutput:
-                if type(output.arena_id) is not str or not output.arena_id:
-                    raise ValueError('invalid arena identity')
-                state, events = output.state, output.events
-                if output.motion is not None and (type(output.motion) is not MotionPayload or
-                        type(output.motion.account_id) is not int or output.motion.account_id <= 0 or
-                        (output.motion.tick is not None and type(output.motion.tick) is not int) or
-                        type(output.motion.body) is not bytes):
-                    raise ValueError('invalid motion payload')
-                if (type(output.motions) is not tuple or len(output.motions) > 64
-                        or any(type(item) is not MotionPayload or type(item.account_id) is not int
-                               or item.account_id <= 0 or type(item.body) is not bytes
-                               or (item.tick is not None and type(item.tick) is not int)
-                               for item in output.motions)):
-                    raise ValueError('invalid motion batch')
-                if output.settlement is not None and (type(output.settlement) is not SettlementData or
-                        output.settlement.arena_id != output.arena_id or type(output.settlement.results) is not tuple or
-                        any(type(item) is not BattleResult or item.result_id != output.arena_id for item in output.settlement.results) or
-                        type(output.settlement.records) is not tuple or
-                        any(type(item) is not SettlementRecord or type(item.result) is not BattleResult or item.result.result_id != output.arena_id for item in output.settlement.records) or
-                        (output.settlement.records and tuple(item.result for item in output.settlement.records) != output.settlement.results)):
-                    raise ValueError('invalid settlement data')
-                if output.spawn is not None and (type(output.spawn) is not SpawnData or
-                        output.spawn.arena_id != output.arena_id or type(output.spawn.account_id) is not int or
-                        output.spawn.account_id != command.account_id or command.op not in ('spawn', 'reconnect') or isinstance(output.spawn.epoch, bool) or
-                        not isinstance(output.spawn.epoch, (int, float)) or not math.isfinite(output.spawn.epoch) or
-                        type(output.spawn.initial) is not bytes or type(output.spawn.batches) is not tuple or
-                        any(type(part) is not bytes for part in output.spawn.batches)):
-                    raise ValueError('invalid spawn data')
-                if output.recon is not None and type(output.recon) is not bytes:
-                    raise ValueError('invalid recon payload')
-            else:
-                state, events = output
-            if type(state) is not bytes or type(events) is not tuple:
-                raise ValueError('invalid handler result')
-            for event in events:
-                if type(event) is not AddressedPayload or type(event.account_id) is not int or event.account_id <= 0 or type(event.body) is not bytes:
-                    raise ValueError('invalid addressed event')
+            result = _validate_and_pack(requested, command, output)
             sequence = requested
             if command.op in _TIMED:
                 last_at = command.at
-            outgoing.put(_freeze(('result', Result(sequence, state, events, output.arena_id, output.motion, output.settlement, output.spawn, output.recon, output.motions) if type(output) is HandlerOutput else Result(sequence, state, events))), timeout=1)
+            outgoing.put(_freeze(('result', result)), timeout=1)
     except BaseException as exc:
         try:
             outgoing.put(_freeze(('error', type(exc).__name__, str(exc)[:512])), timeout=0.2)
@@ -314,18 +321,35 @@ class ArenaOwner:
         if startup_timeout is not None and (not math.isfinite(startup_timeout) or startup_timeout <= 0):
             raise ValueError('invalid owner startup timeout')
         ipc = configured_ipc(ipc)
+        self.ipc_backend = ipc
+        self._timeout = timeout
+        self._seq = 0
+        self._last_at = None
+        self._closed = False
+        self._handler = None
+        if ipc == 'inline':
+            self._ctx = None
+            self._in = None
+            self._out = None
+            self._process = None
+            if startup_cancelled is not None and startup_cancelled.is_set():
+                self._closed = True
+                raise OwnerError('owner startup cancelled')
+            try:
+                self._handler = factory()
+                metrics = getattr(self._handler, 'startup_metrics', None)
+                self.startup_metrics = dict(metrics) if type(metrics) is dict else {}
+            except BaseException as exc:
+                self._closed = True
+                raise OwnerError(f'owner failed to initialize: {type(exc).__name__}: {str(exc)[:512]}') from exc
+            return
         _freeze(factory)  # fail synchronously before starting a child
         self._ctx = mp.get_context('spawn')
-        self.ipc_backend = ipc
         self._in = (FramedChannel(max_message=_MAX_MESSAGE) if ipc=='socket'
                     else self._ctx.Queue(maxsize=queue_size))
         self._out = (FramedChannel(max_message=_MAX_MESSAGE) if ipc=='socket'
                      else self._ctx.Queue(maxsize=queue_size))
         self._process = self._ctx.Process(target=_worker, args=(factory, self._in, self._out))
-        self._timeout = timeout
-        self._seq = 0
-        self._last_at = None
-        self._closed = False
         try:
             self._process.start()
             if ipc=='socket':
@@ -387,6 +411,23 @@ class ArenaOwner:
         if command.op in _TIMED and self._last_at is not None and command.at < self._last_at:
             raise ValueError(f'timestamp moved backwards: {command.op} {command.at} < {self._last_at}')
         sequence = self._seq + 1
+        if self._handler is not None:
+            preflight = getattr(self._handler, 'preflight', None)
+            if preflight is not None:
+                try:
+                    preflight(command)
+                except CommandRejected:
+                    self._seq = sequence
+                    raise
+            try:
+                result = _validate_and_pack(sequence, command, self._handler.apply(command))
+            except BaseException as exc:
+                self.close()
+                raise OwnerError(f'owner failed: {type(exc).__name__}: {str(exc)[:512]}') from exc
+            self._seq = sequence
+            if command.op in _TIMED:
+                self._last_at = command.at
+            return result
         raw = _freeze((sequence, command))
         try:
             self._in.put(raw, timeout=self._timeout)
@@ -410,6 +451,14 @@ class ArenaOwner:
         if self._closed:
             return
         self._closed = True
+        if self._handler is not None:
+            handler = self._handler
+            self._handler = None
+            try:
+                handler.close()
+            except BaseException:
+                pass
+            return
         try:
             self._in.put_nowait(None)
         except (queue.Full, ValueError, OSError):
