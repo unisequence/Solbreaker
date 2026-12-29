@@ -1,12 +1,12 @@
 """Journal completed owner battles and apply the ordinary account transaction."""
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 from types import SimpleNamespace
 
 from .arena_owner import SettlementData, SettlementRecord
-from .battle_rewards import BattleReward
+from .battle_rewards import BattleReward, apply_boosters, booster_gold
 from .connection import atomic_write
 from .entities import BattleResult
 
@@ -89,10 +89,25 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
             raise ValueError('owner report battle identity mismatch')
         report_id = unique_id
         rewards = {}
+        active_boosters = ()
         if result.inventory_id is not None:
             if record.loadout_shells is None or getattr(endpoint, 'progression', None) is None:
                 raise ValueError('owner settlement needs ammunition snapshot and progression')
             try:
+                active_boosters = endpoint.progression.active_boosters(result.account_id)
+                if active_boosters and result.reward is not None:
+                    boosted = apply_boosters(result.reward, active_boosters, won=result.won)
+                    result = replace(result, reward=boosted)
+                    report['credits'] = boosted.credits
+                    report['vehicle_xp'] = boosted.vehicle_xp
+                    report['free_xp'] = boosted.free_xp
+                    for entry in report.get('vehicles', ()):
+                        if entry.get('entity_id') == report.get('vehicle_id'):
+                            entry['credits'] = boosted.credits
+                            entry['xp'] = boosted.vehicle_xp
+                            entry['free_xp'] = boosted.free_xp
+                            entry['economy'] = asdict(boosted)
+                            break
                 vehicle = SimpleNamespace(descriptor=record.descriptor,
                     loadout_shells=record.loadout_shells, ammo_by_shell=dict(record.ammo_by_shell),
                     shell_id=record.shell_id, ammo=record.ammo)
@@ -101,13 +116,13 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
                                ammo=endpoint.progression.battle_ammunition(vehicle))
             except (KeyError, TypeError) as exc:
                 raise ValueError('invalid owner ammunition or report') from exc
-        prepared.append((result, report, rewards))
+        prepared.append((result, report, rewards, active_boosters))
     if seen != set(results):
         raise ValueError('owner results are missing records')
 
     store = endpoint.server.accounts.store
     reports = {}
-    for result, report, rewards in prepared:
+    for result, report, rewards, active_boosters in prepared:
         saved = store.record(result, report=report, **rewards)
         if saved is None:
             # battle_report is indexed by account/unique_id, not arena_id. A
@@ -120,5 +135,17 @@ def commit(endpoint, data: SettlementData) -> dict[int, dict]:
             report = store.battle_report(result.account_id, report['unique_id'])
             if report is None:
                 raise ValueError('settled result has no matching report')
+        elif active_boosters and getattr(endpoint, 'progression', None) is not None:
+            consumed = endpoint.progression.consume_battle_boosters(result.account_id, active_boosters)
+            bonus_gold = booster_gold(consumed, won=result.won)
+            if bonus_gold:
+                endpoint.progression.garage.grant_resources(result.account_id, gold=bonus_gold)
+            if consumed:
+                endpoint.server.event(
+                    'boosters_applied', account_id=result.account_id,
+                    boosters=list(consumed), bonus_gold=bonus_gold,
+                    credits=result.reward.credits, vehicle_xp=result.reward.vehicle_xp,
+                    free_xp=result.reward.free_xp,
+                )
         reports[result.account_id] = report
     return reports

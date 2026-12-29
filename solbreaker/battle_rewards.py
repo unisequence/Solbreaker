@@ -92,3 +92,74 @@ def calculate_rewards(*, won, damage, tier=1, kills=0, survived=False):
         other_base_xp=min(total_base, xp)-min(damage_base, total_base, xp),
         victory_xp=xp-min(total_base, xp),
     )
+
+
+_XP_BOOSTER_NUMERATORS = {
+    'common_xp_booster': (5, 4),      # x1.25
+    'rare_xp_booster': (8, 5),        # x1.60
+    'xp_booster': (19, 10),           # x1.90
+}
+_FREE_XP_BOOSTER_NUMERATORS = {
+    'common_free_xp_booster': (5, 2),  # x2.5
+    'rare_free_xp_booster': (9, 2),    # x4.5
+    'free_xp_booster': (6, 1),         # x6.0
+}
+_CREDIT_BOOSTER_BONUS = {
+    'common_credit_booster': (3_000, 14_000),
+    'rare_credit_booster': (7_500, 35_000),
+    'credit_booster': (10_000, 50_000),
+}
+_GOLD_BOOSTER_BONUS = {
+    'gold_booster': (10, 20),
+}
+
+
+def booster_gold(boosters, *, won):
+    total = 0
+    for key in boosters:
+        bounds = _GOLD_BOOSTER_BONUS.get(key)
+        if bounds is not None:
+            total += bounds[1] if won else bounds[0]
+    return total
+
+
+def apply_boosters(reward, boosters, *, won):
+    """Apply active economic boosters to a BattleReward while keeping XP invariants."""
+    if not boosters:
+        return reward
+    credits = reward.credits
+    xp = reward.vehicle_xp
+    base = reward.base_xp
+    damage_base = reward.damage_base_xp
+    damage_xp = reward.damage_xp
+    free_xp = reward.free_xp
+
+    for key in boosters:
+        if key in _XP_BOOSTER_NUMERATORS:
+            num, den = _XP_BOOSTER_NUMERATORS[key]
+            xp = min(INT32_MAX, xp * num // den)
+            base = min(xp, base * num // den)
+            damage_base = min(base, damage_base * num // den)
+            damage_xp = min(xp, damage_xp * num // den)
+        elif key in _FREE_XP_BOOSTER_NUMERATORS:
+            num, den = _FREE_XP_BOOSTER_NUMERATORS[key]
+            free_xp = min(INT32_MAX, max(free_xp, xp // 20) * num // den)
+        elif key in _CREDIT_BOOSTER_BONUS:
+            lo, hi = _CREDIT_BOOSTER_BONUS[key]
+            credits = min(INT32_MAX, credits + (hi if won else lo))
+
+    other_base = base - damage_base
+    victory_xp = xp - base
+    other_xp = xp - damage_xp
+    return BattleReward(
+        credits=credits,
+        vehicle_xp=xp,
+        free_xp=free_xp,
+        damage_xp=damage_xp,
+        other_xp=other_xp,
+        policy=reward.policy,
+        base_xp=base,
+        damage_base_xp=damage_base,
+        other_base_xp=other_base,
+        victory_xp=victory_xp,
+    )

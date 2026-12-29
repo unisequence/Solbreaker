@@ -1267,17 +1267,36 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 continue
             try:
                 from .results import snapshot
+                from .battle_rewards import booster_gold
+                active_boosters = ()
+                vehicle = arena.vehicle_for(result.account_id)
+                if result.inventory_id is not None and getattr(self, 'progression', None) is not None:
+                    active_boosters = self.progression.active_boosters(result.account_id)
+                    if active_boosters and not vehicle.active_boosters:
+                        vehicle.active_boosters = active_boosters
+                        result = replace(result, reward=vehicle.battle_reward(result.won))
                 report = snapshot(arena,result.account_id)
                 rewards = {}
                 if result.inventory_id is not None:
                     rewards = dict(inventory_id=result.inventory_id,
                                    vehicle_xp=report['vehicle_xp'], free_xp=report['free_xp'])
                     if getattr(self, 'progression', None) is not None:
-                        rewards['ammo'] = self.progression.battle_ammunition(
-                            arena.vehicle_for(result.account_id))
+                        rewards['ammo'] = self.progression.battle_ammunition(vehicle)
                 saved = self.server.accounts.store.record(result,report=report,**rewards)
                 if saved is not None:
                     arena.reports[result.account_id] = report
+                    if active_boosters and getattr(self, 'progression', None) is not None:
+                        consumed = self.progression.consume_battle_boosters(result.account_id, active_boosters)
+                        bonus_gold = booster_gold(consumed, won=result.won)
+                        if bonus_gold:
+                            self.progression.garage.grant_resources(result.account_id, gold=bonus_gold)
+                        if consumed:
+                            self.server.event(
+                                'boosters_applied', account_id=result.account_id,
+                                boosters=list(consumed), bonus_gold=bonus_gold,
+                                credits=result.reward.credits, vehicle_xp=result.reward.vehicle_xp,
+                                free_xp=result.reward.free_xp,
+                            )
                 else:
                     existing = self.server.accounts.store.battle_report(result.account_id,arena.unique_id)
                     if existing is not None:
@@ -2231,9 +2250,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 if previous[0] != args:
                     raise ValueError('Reused storage request ID')
                 return previous[1]
-            if action in ('open', 'daily'):
+            if action in ('open', 'open_bulk', 'daily'):
                 if action == 'daily':
                     drop = self.progression.open_daily(client.account_id, key, free=free)
+                elif action == 'open_bulk':
+                    drop = self.progression.roll_containers_bulk(client.account_id, key, max_count=10)
                 else:
                     drop = self.progression.roll_container(client.account_id, key)
                 state = dict(drop['snapshot'], opening=opening_details(drop))
@@ -2258,7 +2279,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             del client.chest_receipts[next(iter(client.chest_receipts))]
         update = self.progression_update(client, state=state, vehicle_ids=ids,
                                          include_unlocks=bool(ids), include_storage=True)
-        if action not in ('open', 'daily'):
+        if action not in ('open', 'open_bulk', 'daily'):
             self.server.event('certificate_combined' if action == 'combine' else 'certificate_used',
                               account_id=client.account_id, request_id=request_id, grade=key, quantity=quantity,
                               revision=client.account_revision, free_xp=state['free_xp'],
@@ -2279,6 +2300,37 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                           xp_certificates=drop['xp_certificates'], tank_certificates=drop['tank_certificates'],
                           summary=drop['reward_text_ru'])
         return update + response
+
+    def install_booster(self, client, kind, body, request_id):
+        """Native command 127 (installBooster): int64 install flag + booster name."""
+        try:
+            if len(body) < 14 or body[:4] != struct.pack('<HH', request_id, 127):
+                raise ValueError('Unsupported booster command')
+            install = bool(struct.unpack_from('<q', body, 4)[0])
+            name_bytes = None
+            for offset in (16, 12, 20):
+                if offset < len(body):
+                    try:
+                        blob, end = read_blob(body, offset)
+                        if end == len(body) and blob:
+                            name_bytes = blob
+                            break
+                    except ValueError:
+                        continue
+            if name_bytes is None:
+                raise ValueError('Malformed booster command payload')
+            booster_name = name_bytes.decode('ascii')
+            slot, key = self.progression.set_booster(client.account_id, booster_name, install=install)
+        except (ValueError, UnicodeDecodeError) as exc:
+            self.server.event('booster_rejected', account_id=client.account_id,
+                              request_id=request_id, reason=str(exc))
+            return command_response(request_id, -1, message=str(exc))
+        self.server.event('booster_installed' if install else 'booster_removed',
+                          account_id=client.account_id, request_id=request_id,
+                          slot=slot, booster=key)
+        state = self.progression.garage.snapshot(client.account_id)
+        update = self.progression_update(client, state=state, vehicle_ids=(), include_storage=True)
+        return update + command_response(request_id, 0)
 
     def vehicle_research(self, client, kind, body, request_id):
         """11.21 UnlockItemRequest: source vehicle int64, edge int32, empty tag."""
@@ -3190,6 +3242,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                             continue
                         elif command_id in (126, 134) and self.progression is not None:
                             response = self.open_container(client, kind, body, request_id)
+                        elif command_id == 127 and self.progression is not None:
+                            response = self.install_booster(client, kind, body, request_id)
                         elif command_id == 109 and self.progression is not None:
                             response = self.vehicle_ammo(client,kind,body,request_id)
                         elif command_id == 107 and self.progression is not None:

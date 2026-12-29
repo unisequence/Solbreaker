@@ -25,6 +25,7 @@ docs/NATIVE_PHYSICS.ru.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
+docs/WORKSHOP.md
 docs/modding/ENGINE_AND_FORMATS.md
 docs/modding/EXAMPLES.md
 docs/modding/SBPACK_SPEC.md
@@ -678,6 +679,20 @@ solbreaker/vehicle_data.py
 solbreaker/voidbreaker.py
 solbreaker/vehicles.py
 solbreaker/windows_shortcut.py
+solbreaker/workshop/__init__.py
+solbreaker/workshop/builder.py
+solbreaker/workshop/extractor.py
+solbreaker/workshop/geometry.py
+solbreaker/workshop/icons.py
+solbreaker/workshop/recipe.py
+solbreaker/workshop/registry.py
+solbreaker/workshop/scene.py
+solbreaker/workshop/server.py
+solbreaker/workshop/static/editor.js
+solbreaker/workshop/static/index.html
+solbreaker/workshop/static/viewer.js
+solbreaker/workshop/static/workshop.css
+solbreaker/workshop/vehicle.py
 solbreaker/wot_pc/__init__.py
 solbreaker/wot_pc/bigworld.py
 solbreaker/wot_pc/blitz_xml.py
@@ -812,6 +827,7 @@ tests/test_voidbreaker.py
 tests/test_wheeled_physics.py
 tests/test_windows_bundle.py
 tests/test_windows_python.py
+tests/test_workshop.py
 tests/test_wot_pc_import.py
 tests/test_wot_pc_validator_manifest.py
 tests/test_wwise_patcher.py

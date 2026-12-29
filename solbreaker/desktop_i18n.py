@@ -752,6 +752,8 @@ ENGLISH = {
     'Полёты, остановка времени, чит-клавиши в бою и редактор характеристик в «Бое с ботами».': 'Flying, time stop, in-battle hotkeys and tank stat editor inside “Bot Battle”.',
     'Бои 7×7 с ботами по правилам Blitz. Все танки и камуфляжи открыты.': '7×7 bot battles with Blitz rules. All tanks and camouflages unlocked.',
     'Моды': 'Mods',
+    '3D-мастерская': '3D workshop',
+    'Открой в браузере {url}': 'Open {url} in your browser',
     'С друзьями': 'Multiplayer',
     'Настройки': 'Settings',
     '1. Открой приложение Steam на телефоне.\n\n2. Внизу нажми на значок щита Steam Guard.\n\n3. Наведи камеру на QR-код и подтверди вход.': '1. Open the Steam app on your phone.\n\n2. Tap the Steam Guard shield icon at the bottom.\n\n3. Scan the QR code and confirm sign-in.',
@@ -791,6 +793,16 @@ ENGLISH = {
     'Не удалось установить классические карты.': 'Could not install classic maps.',
     'Установить': 'Install',
     'Скрыть': 'Dismiss',
+    'Собрать репорт': 'Save bug report',
+    'Собрать диагностический репорт': 'Create diagnostic report',
+    'В архив войдут версии Solbreaker и ОС, список модов и последние строки логов ({files}). Пароли, ключи и база аккаунтов не включаются. Продолжить?': (
+        'The archive will include Solbreaker and OS versions, installed mods, and recent log tails ({files}). '
+        'Passwords, keys, and the account database are excluded. Continue?'
+    ),
+    'Баг-репорт готов': 'Bug report ready',
+    'Архив сохранён: {path}': 'Archive saved: {path}',
+    'Открыть папку': 'Open folder',
+    'Открыть @solbreaker_dev': 'Open @solbreaker_dev',
 }
 
 COPY_PROGRESS = re.compile(r'Копируем ресурсы игры — (\d+) из (\d+) МиБ')

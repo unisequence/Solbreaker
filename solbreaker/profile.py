@@ -129,11 +129,13 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         if any(key in garage for key in ('containers', 'container_charms', 'xp_certificates', 'mystery_items')):
             from .daily_chests import daily_state
             snapshot['dailyBonus'] = daily_state(progress)
-            from .containers import JOURNAL_POINTS, quantities
+            from .containers import JOURNAL_POINTS, installed_boosters_sync, quantities
             snapshot[('taskJournalData', '_r')] = {
                 'currencies': {period: item.name for period, item in JOURNAL_POINTS.items()}}
             if stuff := quantities(garage, delta=previous_revision is not None):
                 snapshot['inventory'][14] = stuff
+            if 'active_boosters' in garage:
+                snapshot['boosters'] = installed_boosters_sync(garage, delta=previous_revision is not None)
     return snapshot
 
 
@@ -161,8 +163,10 @@ def account_vehicle_delta(previous_revision, game, progress, garage, *,
             update['account'] = {'premiumExpiryTime': progress['premium_expiry']}
         from .daily_chests import daily_state
         update['dailyBonus'] = daily_state(progress)
-        from .containers import quantities
+        from .containers import installed_boosters_sync, quantities
         update['inventory'] = {14: quantities(garage, delta=True)}
+        if 'active_boosters' in garage:
+            update['boosters'] = installed_boosters_sync(garage, delta=True)
     if not inventory:
         return update
 

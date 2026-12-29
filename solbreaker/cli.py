@@ -149,6 +149,13 @@ def main(argv=None):
     )
     downloading.add_argument('--dir', type=Path, default=None, help='Target directory for downloaded depot files')
     downloading.add_argument('--full', action='store_true', help='Download the full ~20.8 GB depot instead of server-only ~1 GB')
+    workshop = commands.add_parser('workshop', help='Open the local 3D tank workshop')
+    workshop.add_argument('--config', type=Path, default=Path('runtime/manager.json'))
+    workshop.add_argument('--game', type=Path, help='Blitz client directory for donor assets')
+    workshop.add_argument('--packs', type=Path, help='Output directory for .sbpack archives')
+    workshop.add_argument('--lab', type=Path, help='Also install packs into this prepared Solbreaker client')
+    workshop.add_argument('--port', type=int, default=18190, help='Loopback HTTP port (0 selects a free port)')
+    workshop.add_argument('--no-browser', action='store_true', help='Print the local URL only')
     pack_cmd = commands.add_parser('pack', help='Manage .sbpack content/mod packs on a prepared client or lab')
     pack_sub = pack_cmd.add_subparsers(dest='pack_action', required=True)
     pack_list = pack_sub.add_parser('list', help='List installed packs')
@@ -296,6 +303,12 @@ def main(argv=None):
         elif args.command == 'download-depot':
             from .steam_depot import download_depot_qr
             result = download_depot_qr(args.dir, server_only=not args.full)
+        elif args.command == 'workshop':
+            try:
+                from .workshop.server import run
+            except ImportError as error:
+                parser.exit(1, f'Install workshop dependencies with python tools/install_dependencies.py --profile gui. {error}\n')
+            return run(args)
         elif args.command == 'pack':
             from .packs import install_pack, list_packs, uninstall_pack
             if args.pack_action == 'list':

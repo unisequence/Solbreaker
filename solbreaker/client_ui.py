@@ -113,7 +113,7 @@ UI_RESOURCES = (BASE_HEADER, *SHOP_RESOURCES, BASE_LOBBY, BASE_LOBBY_ACTIONS, ST
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 95
+SANDBOX_BINDINGS_VERSION = 96
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -906,6 +906,51 @@ def _chest_subtitle(root):
     ]
 
 
+def _chest_bulk_button(document):
+    """Add a side-by-side bulk open button (up to 10 containers at once)."""
+    holder = next((slot for slot in document.get('Slots', ()) if slot.get('name') == 'OpenChestHolder'), None)
+    if holder is None:
+        return
+    children = holder.get('children', [])
+    row = next((node for node in children if node.get('name') == 'OpenButtonsRow'), None)
+    if row is not None:
+        open_btn = next(node for node in row.get('children', ()) if node.get('name') == 'OpenButton')
+        idx = children.index(row)
+    else:
+        open_btn = next(node for node in children if node.get('name') == 'OpenButton')
+        idx = children.index(open_btn)
+    open_btn.get('components', {}).pop('Anchor', None)
+    bulk_btn = {
+        'class': 'UIControl', 'name': 'OpenBulkButton', 'input': False,
+        'components': {
+            'SizePolicy': {'horizontalPolicy': 'PercentOfFirstChild',
+                           'verticalPolicy': 'PercentOfFirstChild'},
+            'UIChildComponent0': {
+                'condition': 'chestsCount >= 2',
+                'prototypePath': '~res:/UI/Screens3/Lobby/Shop/ShopSlider/ChestPurchaseButton.yaml',
+                'args': {
+                    'hideQuantity': 'false',
+                    'description': 'capitalize(localize("Chests/Open"))',
+                    'quantity': 'when chestsCount >= 10 -> 10, chestsCount',
+                    'enabled': 'isAnimationsFinished',
+                },
+                'eventActions': [['OnButtonClicked', 'OnOpenAllAutoChests', '']],
+            },
+        },
+        'bindings': [['visible', 'chestsCount >= 2']],
+    }
+    children[idx] = {
+        'class': 'UIControl', 'name': 'OpenButtonsRow', 'input': False,
+        'components': {
+            'Anchor': {'hCenterAnchorEnabled': True},
+            'LinearLayout': {'orientation': 'LeftToRight', 'spacing': 12.0},
+            'SizePolicy': {'horizontalPolicy': 'PercentOfChildrenSum',
+                           'verticalPolicy': 'PercentOfMaxChild'},
+        },
+        'children': [open_btn, bulk_btn],
+    }
+
+
 def _shop_description():
     """GGM refreshes every two minutes. Read charm counts from the live inventory."""
     from .containers import CHARMS, CHARM_TRACKS
@@ -1061,6 +1106,7 @@ def _patch_shop(document, relative):
                 progress = 'model.params.resourceProgress.progress'
                 node['text'] = (f'when {progress}.maximum > 0 and {progress}.value >= {progress}.maximum '
                                 f'-> localize("Local/Storage/Guaranteed"), {text}')
+        _chest_bulk_button(document)
         return _chest_subtitle(root)
     slots = {slot['name']: slot for slot in document['Slots']}
     if relative == SHOP_PACK_DIALOG:

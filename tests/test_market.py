@@ -2297,6 +2297,135 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.assertIn('when not isTutorialActive and showShopButton -> shopButton, null',
                       unpack_dvpl(patched_again).decode('utf-8'))
 
+    def test_bulk_container_opening_merges_rewards_caps_at_ten_and_rolls_charms(self):
+        import random
+        from solbreaker.containers import BULK_OPEN_MAX, CHARMS, CHESTS, opening_reward, storage_commands
+
+        # Verify storage_commands exposes bulk command_id 126 signatures (count=10)
+        cmds = storage_commands()
+        single_entries = [v for v in cmds.values() if v[0] == 'open']
+        bulk_entries = [v for v in cmds.values() if v[0] == 'open_bulk']
+        self.assertEqual(len(bulk_entries), len(single_entries))
+        self.assertEqual(BULK_OPEN_MAX, 10)
+
+        # Grant 12 mega containers; bulk open should consume 10 and leave 2
+        self.garage.store_container(self.account_id, 'mega', price_gold=0, quantity=12)
+        drop = self.progression.roll_containers_bulk(
+            self.account_id, 'mega', max_count=10, rng=random.Random(42),
+        )
+        self.assertEqual(drop['opened_count'], 10)
+        self.assertEqual(self.garage.containers(self.account_id).get('mega', 0), 2)
+        # 10 opens hits the 10-charm pity guarantee at least once
+        self.assertGreaterEqual(len(drop['vehicle_cds']) + len(drop['duplicates']), 1)
+
+        # Grant 4 collect_all containers (< 10); bulk open consumes all 4 and sums charms (>1)
+        self.garage.store_container(self.account_id, 'collect_all', price_gold=0, quantity=4)
+        small = self.progression.roll_containers_bulk(
+            self.account_id, 'collect_all', max_count=10, rng=random.Random(7),
+        )
+        self.assertEqual(small['opened_count'], 4)
+        self.assertEqual(self.garage.containers(self.account_id).get('collect_all', 0), 0)
+        earned_charms = small['charms'].get('collect_all', 0)
+        self.assertGreaterEqual(earned_charms, 2)
+        self.assertEqual(earned_charms + len(small['vehicle_cds']) + len(small['duplicates']), 4)
+        reward = opening_reward(small)
+        self.assertEqual(reward['stuff'][CHARMS['collect_all'].name], earned_charms)
+
+    def test_chest_content_patch_adds_bulk_open_button_idempotently(self):
+        import yaml
+        doc = {
+            'Header': {'version': 161},
+            'Prototypes': [{
+                'name': 'ChestUsageContent',
+                'components': {'UIDataLocalVarsComponent': {'data': []}},
+                'children': [{
+                    'name': 'Description',
+                    'bindings': [['UITextComponent.text', 'localize(descriptionText)']],
+                }],
+            }],
+            'Slots': [{
+                'class': 'UIControl', 'name': 'OpenChestHolder', 'input': False,
+                'children': [{
+                    'class': 'UIControl', 'name': 'OpenButton', 'input': False,
+                    'components': {
+                        'Anchor': {'hCenterAnchorEnabled': True, 'bottomAnchorEnabled': True},
+                        'SizePolicy': {'horizontalPolicy': 'PercentOfFirstChild',
+                                       'verticalPolicy': 'PercentOfFirstChild'},
+                        'UIChildComponent0': {
+                            'prototypePath': '~res:/UI/Screens3/Lobby/Shop/ShopSlider/ChestPurchaseButton.yaml',
+                            'args': {'hideQuantity': 'true', 'quantity': '1'},
+                            'eventActions': [['OnButtonClicked', 'OnOpenRequested', '']],
+                        },
+                    },
+                }],
+            }],
+        }
+        dvpl_path = self.root / 'ChestUsageContent.yaml.dvpl'
+        dvpl_path.write_bytes(pack_dvpl(yaml.safe_dump(doc).encode('utf-8')))
+
+        patched = client_ui.patched_resource(dvpl_path, client_ui.CHEST_CONTENT)
+        parsed = yaml.safe_load(unpack_dvpl(patched))
+        row = parsed['Slots'][0]['children'][0]
+        self.assertEqual(row['name'], 'OpenButtonsRow')
+        names = [c['name'] for c in row['children']]
+        self.assertEqual(names, ['OpenButton', 'OpenBulkButton'])
+        bulk_args = row['children'][1]['components']['UIChildComponent0']['args']
+        self.assertEqual(bulk_args['hideQuantity'], 'false')
+        self.assertEqual(bulk_args['quantity'], 'when chestsCount >= 10 -> 10, chestsCount')
+        self.assertEqual(
+            row['children'][1]['components']['UIChildComponent0']['eventActions'],
+            [['OnButtonClicked', 'OnOpenAllAutoChests', '']],
+        )
+
+        # Idempotent re-patch
+        dvpl_path.write_bytes(patched)
+        self.assertEqual(client_ui.patched_resource(dvpl_path, client_ui.CHEST_CONTENT), patched)
+
+    def test_boosters_install_consume_and_scale_battle_rewards(self):
+        from solbreaker.battle_rewards import apply_boosters, booster_gold, calculate_rewards
+        from solbreaker.containers import MYSTERY_ITEMS
+
+        # Grant 2 gold boosters and 1 unique XP/credit/free-XP booster
+        with self.garage.db:
+            for key, count in (
+                ('gold_booster', 2),
+                ('xp_booster', 1),
+                ('free_xp_booster', 1),
+                ('credit_booster', 1),
+            ):
+                self.garage.db.execute(
+                    'INSERT OR REPLACE INTO garage_mystery_items VALUES (?,?,?)',
+                    (self.account_id, key, count),
+                )
+
+        # Install boosters via progression.set_booster (backed by cmd 127)
+        for key in ('gold_booster', 'xp_booster', 'free_xp_booster', 'credit_booster'):
+            self.progression.set_booster(self.account_id, MYSTERY_ITEMS[key].name, install=True)
+        active = set(self.progression.active_boosters(self.account_id))
+        self.assertEqual(active, {'gold_booster', 'xp_booster', 'free_xp_booster', 'credit_booster'})
+
+        # Verify battle reward multipliers + XP invariants + gold bonus
+        base_reward = calculate_rewards(won=True, damage=1200, tier=6, kills=2, survived=True)
+        boosted = apply_boosters(base_reward, active, won=True)
+        self.assertEqual(boosted.credits, base_reward.credits + 50_000)
+        self.assertEqual(boosted.vehicle_xp, base_reward.vehicle_xp * 19 // 10)
+        self.assertGreater(boosted.free_xp, base_reward.free_xp * 5)
+        self.assertEqual(boosted.damage_base_xp + boosted.other_base_xp, boosted.base_xp)
+        self.assertEqual(boosted.base_xp + boosted.victory_xp, boosted.vehicle_xp)
+        self.assertEqual(boosted.damage_xp + boosted.other_xp, boosted.vehicle_xp)
+        self.assertEqual(booster_gold(active, won=True), 20)
+        self.assertEqual(booster_gold(active, won=False), 10)
+
+        # Consuming 1 battle decrements counts and auto-unequips depleted boosters
+        consumed = set(self.progression.consume_battle_boosters(self.account_id, tuple(active)))
+        self.assertEqual(consumed, active)
+        self.assertEqual(self.garage.mystery_items(self.account_id), {'gold_booster': 1})
+        self.assertEqual(self.progression.active_boosters(self.account_id), ('gold_booster',))
+
+        # Unequipping remaining gold booster clears the slot
+        self.progression.set_booster(self.account_id, MYSTERY_ITEMS['gold_booster'].name, install=False)
+        self.assertEqual(self.progression.active_boosters(self.account_id), ())
+
 
 if __name__ == '__main__':
     unittest.main()

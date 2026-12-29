@@ -362,3 +362,23 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updates.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
             updates.replace_release(self.root, self.stage, portable=False)
         self.assertEqual((self.root/'solbreaker/_contact_queries.abi3.so').read_bytes(), b'prebuilt-ci-so')
+
+    def test_reset_windows_acls_resets_top_dirs_and_root_files(self):
+        (self.root/'solbreaker').mkdir(parents=True, exist_ok=True)
+        (self.root/'runtime').mkdir(parents=True, exist_ok=True)
+        (self.root/'Solbreaker.exe').write_bytes(b'exe')
+        (self.root/'lab-client').mkdir(parents=True, exist_ok=True)
+        calls = []
+        with patch.object(updates.sys, 'platform', 'win32'), \
+                patch.object(updates.subprocess, 'run', side_effect=lambda cmd, **kw: calls.append(cmd)):
+            updates._reset_windows_acls(self.root, [
+                'solbreaker/updates.py',
+                'solbreaker/base.py',
+                'runtime/python',
+                'Solbreaker.exe',
+            ])
+        self.assertEqual(calls, [
+            ['icacls', str(self.root/'runtime'), '/reset', '/T', '/C', '/Q'],
+            ['icacls', str(self.root/'solbreaker'), '/reset', '/T', '/C', '/Q'],
+            ['icacls', str(self.root/'Solbreaker.exe'), '/reset', '/C', '/Q'],
+        ])

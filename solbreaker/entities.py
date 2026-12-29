@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 from . import airframe
 from .sandbox import STAT_ACCURACY, STAT_AIM, STAT_HULL, stat_bonus
-from .battle_rewards import BattleReward, calculate_rewards
+from .battle_rewards import BattleReward, apply_boosters, calculate_rewards
 from .aiming import GunAim
 from .autocannon import Barrel
 from .collision import Pose
@@ -155,10 +155,14 @@ class Vehicle:
     camouflage: int = 0
     custom_set: int = 0
     generation: int = 0
+    active_boosters: tuple[str, ...] = ()
 
     def battle_reward(self, won):
-        return calculate_rewards(won=won, damage=self.damage,
+        reward = calculate_rewards(won=won, damage=self.damage,
             tier=getattr(self.definition, 'tier', 1), kills=self.kills, survived=self.alive)
+        if self.active_boosters:
+            reward = apply_boosters(reward, self.active_boosters, won=won)
+        return reward
 
     @property
     def effective_aiming_time_factor(self):

@@ -544,6 +544,37 @@ def replace_release(root, stage, *, portable):
         transaction.unlink()
         raise
     transaction.unlink()
+    if portable:
+        _reset_windows_acls(root, incoming)
+
+
+def _reset_windows_acls(root, names):
+    """Restore inherited NTFS ACLs after moving staged files on the same volume."""
+    if sys.platform != 'win32':
+        return
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    top_dirs = set()
+    root_files = []
+    for name in names:
+        parts = PurePosixPath(name).parts
+        if len(parts) > 1:
+            top_dirs.add(root/parts[0])
+        elif parts:
+            root_files.append(root/parts[0])
+    for folder in sorted(top_dirs):
+        if folder.is_dir():
+            subprocess.run(
+                ['icacls', str(folder), '/reset', '/T', '/C', '/Q'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=flags, check=False,
+            )
+    for path in sorted(root_files):
+        if path.is_file():
+            subprocess.run(
+                ['icacls', str(path), '/reset', '/C', '/Q'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=flags, check=False,
+            )
 
 
 def install_from_checkout(root, stage):

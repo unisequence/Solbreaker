@@ -88,6 +88,12 @@ def rail_icon(kind, color='#9d94b8'):
         p.drawLine(QPointF(6.5, 18.5), QPointF(6.5, 12.5))
         p.drawLine(QPointF(12.0, 18.5), QPointF(12.0, 6.5))
         p.drawLine(QPointF(17.5, 18.5), QPointF(17.5, 10.0))
+    elif kind == 'workshop':
+        p.drawRoundedRect(QRectF(2.5, 13, 19, 6), 3, 3)
+        p.drawRoundedRect(QRectF(6, 7, 10, 5.8), 2, 2)
+        p.drawLine(QPointF(15.8, 8.8), QPointF(21, 5.5))
+        for x in (6.5, 12, 17.5):
+            p.drawEllipse(QPointF(x, 16), .75, .75)
     elif kind == 'packs':
         # Isometric box icon for .sbpack content packs
         box = QPainterPath()
@@ -1280,6 +1286,8 @@ def _bugreport_entries(settings, snap, log_entries):
                   else PROJECT/'private'/'launcher-client.log')
     for rel, candidate, limit in (
         ('logs/server.log', server_log, 1500),
+        ('logs/launcher-gui.log', PROJECT/'runtime'/'launcher-gui.log', 800),
+        ('logs/launcher-bootstrap.log', PROJECT/'runtime'/'launcher-bootstrap.log', 400),
         ('logs/launcher-client.log', client_log, 800),
         ('logs/launcher-update.log', PROJECT/'runtime'/'launcher-update.log', 400),
         ('logs/solbreaker-dx11.log', client_dir/'client'/'solbreaker-dx11.log', 800),
@@ -1405,6 +1413,8 @@ class Window(QMainWindow):
         super().__init__()
         self.config = Path(config)
         self.manager = Manager(Settings.load(config))
+        self.workshop = None
+        QApplication.instance().aboutToQuit.connect(self.close_workshop)
         self.depot_cleanup_lock = None
         self.update_kind = updates.package_kind(PROJECT)
         self.update_task = None
@@ -1518,6 +1528,8 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         btn_play = self._make_rail_button(tr('Играть'), 'play', 'nav', lambda checked=False: self.select(0), checkable=True)
         self.packs_button = self._make_rail_button(tr('Моды'), 'packs', 'benchmarkNav', self.manage_packs)
+        self.workshop_button = self._make_rail_button(
+            tr('3D-мастерская'), 'workshop', 'benchmarkNav', self.open_workshop)
         btn_replays = self._make_rail_button(tr('Реплеи'), 'replays', 'replaysNav', lambda checked=False: self.select(4), checkable=True)
         btn_server = self._make_rail_button(tr('С друзьями'), 'server', 'nav', lambda checked=False: self.select(1), checkable=True)
         btn_settings = self._make_rail_button(tr('Настройки'), 'settings', 'nav', lambda checked=False: self.select(2), checkable=True)
@@ -1527,7 +1539,7 @@ class Window(QMainWindow):
         self.nav = [btn_play, btn_server, btn_settings, btn_logs]
         self.replays_nav = btn_replays
 
-        for item in (btn_play, self.packs_button, btn_replays, btn_server, btn_settings):
+        for item in (btn_play, self.packs_button, self.workshop_button, btn_replays, btn_server, btn_settings):
             navigation.addWidget(item)
 
         navigation.addStretch()
@@ -1833,7 +1845,7 @@ class Window(QMainWindow):
             for btn, kind in (
                 (self.nav[0], 'play'), (self.nav[1], 'server'), (self.nav[2], 'settings'),
                 (self.nav[3], 'logs'), (self.replays_nav, 'replays'), (self.packs_button, 'packs'),
-                (self.env_button, 'env'),
+                (self.workshop_button, 'workshop'), (self.env_button, 'env'),
             ):
                 btn.setIcon(rail_icon(kind, ic))
         except (OSError, ValueError) as error:
@@ -2160,6 +2172,7 @@ class Window(QMainWindow):
         tools = QHBoxLayout()
         tools.setSpacing(8)
         tools.addWidget(button(tr('Создать резервную копию'), lambda: self.execute('backup')))
+        tools.addWidget(button(tr('Собрать репорт'), self.export_bugreport))
         tools.addStretch()
         maint.addLayout(tools)
         column.addWidget(maint_card)
@@ -2671,6 +2684,18 @@ class Window(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
     def export_bugreport(self):
+        entries = _bugreport_entries(self.manager.settings, self._diagnostic_snapshot(), self.log_entries)
+        names = ', '.join(sorted(entries))
+        confirm = QMessageBox.question(
+            self,
+            tr('Собрать диагностический репорт'),
+            tr('В архив войдут версии Solbreaker и ОС, список модов и последние строки логов ({files}). '
+               'Пароли, ключи и база аккаунтов не включаются. Продолжить?').format(files=names),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
         documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
         name = datetime.now().strftime('solbreaker-bugreport-%Y%m%d-%H%M%S.zip')
         path, _ = QFileDialog.getSaveFileName(
@@ -2679,7 +2704,6 @@ class Window(QMainWindow):
             return
         if not path.lower().endswith('.zip'):
             path += '.zip'
-        entries = _bugreport_entries(self.manager.settings, self._diagnostic_snapshot(), self.log_entries)
         try:
             with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
                 for rel, content in entries.items():
@@ -2687,8 +2711,20 @@ class Window(QMainWindow):
         except OSError as error:
             self.error(error)
             return
-        self.manager.notice = tr('Баг-репорт сохранён: {path}').format(path=Path(path).name)
+        saved = Path(path)
+        self.manager.notice = tr('Баг-репорт сохранён: {path}').format(path=saved.name)
         self.poll()
+        box = QMessageBox(self)
+        box.setWindowTitle(tr('Баг-репорт готов'))
+        box.setText(tr('Архив сохранён: {path}').format(path=str(saved)))
+        open_dir = box.addButton(tr('Открыть папку'), QMessageBox.ButtonRole.ActionRole)
+        open_tg = box.addButton(tr('Открыть @solbreaker_dev'), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() == open_dir:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(saved.parent)))
+        elif box.clickedButton() == open_tg:
+            QDesktopServices.openUrl(QUrl('https://t.me/solbreaker_dev'))
 
     def browse(self, key, kind):
         current = self.fields[key].text()
@@ -2874,6 +2910,30 @@ class Window(QMainWindow):
         foot.addWidget(close_btn)
         layout.addLayout(foot)
         dialog.exec()
+
+    def close_workshop(self):
+        if self.workshop is not None:
+            self.workshop.close()
+            self.workshop = None
+
+    def open_workshop(self):
+        try:
+            from .workshop.server import Workshop, locations
+            settings = self.manager.settings
+            if not prepared_client(settings) and not settings.game:
+                self.error(tr('Сначала подготовь клиент через мастер установки.'))
+                return
+            paths = locations(settings)
+            if self.workshop is not None and self.workshop.paths != paths:
+                self.close_workshop()
+            if self.workshop is None:
+                self.workshop = Workshop(*paths, language=settings.gui_language)
+            self.workshop.server.language = settings.gui_language
+            if not QDesktopServices.openUrl(QUrl(self.workshop.url)):
+                QMessageBox.information(self, tr('3D-мастерская'),
+                                        tr('Открой в браузере {url}').format(url=self.workshop.url))
+        except (OSError, ValueError, ImportError) as error:
+            self.error(error)
 
     def manage_packs(self):
         settings = self.manager.settings
@@ -3685,6 +3745,7 @@ class Window(QMainWindow):
             event.ignore()
             self.error(error)
         else:
+            self.close_workshop()
             event.accept()
 
 

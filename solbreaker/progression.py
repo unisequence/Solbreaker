@@ -772,14 +772,34 @@ class ProgressionService:
         return self.garage.grant_resources(account_id, gold=gold, credits=credits, free_xp=free_xp,
                                            price_gold=price_gold)
 
+    def active_boosters(self, account_id):
+        return tuple(self.garage.active_boosters(account_id).values())
+
+    def set_booster(self, account_id, booster_name, *, install):
+        from .containers import BOOSTER_BY_NAME, booster_slot_key
+        key = BOOSTER_BY_NAME.get(booster_name)
+        if key is None:
+            raise ValueError(f'Unknown booster: {booster_name}')
+        slot = booster_slot_key(key)
+        self.garage.set_active_booster(account_id, slot, key, install=install)
+        return slot, key
+
+    def consume_battle_boosters(self, account_id, booster_keys):
+        return self.garage.consume_boosters(account_id, booster_keys)
+
     def reset_account(self, account_id, *, gold=100_000, credits=10_000_000, free_xp=0, price_gold=0):
         """Start with one Tier I tank. Never treat missing vehicle data as Tier I."""
         starters = [e for e in self._catalog_with_meta() if e['tier'] == 1]
         if not starters:
             raise ValueError('No Tier I starter in the vehicle catalog')
         starter = next((e for e in starters if e['key'] == 'ussr/MS-1'), starters[0])
+        tech_tier1 = [e for e in starters if not e.get('premium') and not e.get('collectible')]
+        extra_researched = tuple(sorted({
+            cd for e in tech_tier1 for cd in (e['type_cd'], *e.get('researched', ()))
+        }))
         snapshot = self.garage.reset_to_starter(
-            account_id, starter, gold=gold, credits=credits, free_xp=free_xp, price_gold=price_gold)
+            account_id, starter, gold=gold, credits=credits, free_xp=free_xp,
+            price_gold=price_gold, extra_researched=extra_researched)
         self._provisioned_accounts.discard(account_id)
         return snapshot
 
@@ -821,6 +841,80 @@ class ProgressionService:
         roll = _ContainerRoll(container_kind, pools, rng if rng is not None else random.SystemRandom())
         snapshot, added = self.garage.grant_bundle(account_id, roll.build, consume=container_kind)
         return roll.result(snapshot, added)
+
+    def roll_containers_bulk(self, account_id, container_kind, *, max_count=10, rng=None):
+        """Open up to ``max_count`` stored containers of one kind and merge their rewards."""
+        limit = max(1, min(10, int(max_count)))
+        have = self.garage.snapshot(account_id).get('containers', {}).get(container_kind, 0)
+        count = min(have, limit)
+        if count <= 1:
+            return self.roll_container(account_id, container_kind, rng=rng)
+        source = rng if rng is not None else random.SystemRandom()
+        drops = [self.roll_container(account_id, container_kind, rng=source) for _ in range(count)]
+        boxes, charms, mystery_items, xp_certs, tank_certs = {}, {}, {}, {}, {}
+        duplicates = {}
+        new_ids = []
+        seen_ids = set()
+        vehicle_names = []
+        for drop in drops:
+            for dst, src in (
+                (boxes, drop['boxes']),
+                (charms, drop['charms']),
+                (mystery_items, drop['mystery_items']),
+                (xp_certs, drop['xp_certificates']),
+                (tank_certs, drop['tank_certificates']),
+            ):
+                for key, value in src.items():
+                    dst[key] = dst.get(key, 0) + value
+            for cd in drop['vehicle_cds']:
+                if cd not in seen_ids:
+                    seen_ids.add(cd)
+                    new_ids.append(cd)
+            if drop['vehicle_name']:
+                vehicle_names.append(drop['vehicle_name'])
+            for cd, comp in drop['duplicates'].items():
+                entry = duplicates.setdefault(cd, {})
+                for currency, amount in comp.items():
+                    entry[currency] = entry.get(currency, 0) + amount
+        gold = sum(d['gold'] for d in drops)
+        credits = sum(d['credits'] for d in drops)
+        free_xp = sum(d['free_xp'] for d in drops)
+        premium = sum(d['premium_seconds'] for d in drops)
+        ru_parts = [f'×{count}']
+        en_parts = [f'×{count}']
+        if gold:
+            ru_parts.append(f'+{gold:,} золота'.replace(',', ' '))
+            en_parts.append(f'+{gold:,} gold')
+        if credits:
+            ru_parts.append(f'+{credits:,} кредитов'.replace(',', ' '))
+            en_parts.append(f'+{credits:,} credits')
+        if free_xp:
+            ru_parts.append(f'+{free_xp:,} свободного опыта'.replace(',', ' '))
+            en_parts.append(f'+{free_xp:,} free XP')
+        if boxes:
+            ru_parts.append(f'ящиков: {sum(boxes.values())}')
+            en_parts.append(f'boxes: {sum(boxes.values())}')
+        return {
+            'kind': container_kind,
+            'opened_count': count,
+            'snapshot': drops[-1]['snapshot'],
+            'boxes': boxes,
+            'duplicates': duplicates,
+            'charms': charms,
+            'mystery_items': mystery_items,
+            'premium_seconds': premium,
+            'xp_certificates': xp_certs,
+            'tank_certificates': tank_certs,
+            'vehicle_name': ', '.join(vehicle_names),
+            'added_vehicle': bool(new_ids),
+            'vehicle_cd': new_ids[0] if new_ids else None,
+            'vehicle_cds': tuple(new_ids),
+            'gold': gold,
+            'credits': credits,
+            'free_xp': free_xp,
+            'reward_text_ru': ', '.join(ru_parts),
+            'reward_text_en': ', '.join(en_parts),
+        }
 
     def warm_catalog(self):
         if self.grant_all:
@@ -1194,7 +1288,8 @@ class ProgressionService:
         return self.garage.buy_vehicle(
             account_id, research.type_cd, definition.inventory, research.credits,
             configuration=asdict(definition.configuration),
-            researched=_installed_cds(definition), operation_id=operation_id)
+            researched=_installed_cds(definition), operation_id=operation_id,
+            require_researched=(research.tier != 1))
 
     def sell(self, account_id, inventory_id, operation_id=None):
         snapshot = self.prepare(account_id)

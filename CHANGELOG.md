@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.1
+
+- Added the built-in **3D Tank Workshop** (`solbreaker/workshop/`, `solbreaker/cli.py`, `solbreaker/desktop.py`, `docs/WORKSHOP.md`): assemble custom tanks from any Blitz 11.22 donor hull, chassis, turret, and gun in a local WebGL viewport with Blender-style controls (`G`/`R`/`S` + axis/plane locks + numeric input, layout-independent hotkeys), interactive turret/gun/track preview (`V` mode), DoF rendering, TD/oscillating-turret-aware randomizer, full stat & 3-shell editing with proportional mass scaling, native-angle 3D icons, and one-click `.sbpack` export/install directly from the launcher (`3D workshop`).
+- Implemented working **Boosters** (`solbreaker/containers.py`, `solbreaker/profile.py`, `solbreaker/battle_rewards.py`, `solbreaker/arena_owner_settlement.py`): fixed slot sync (`syncData['boosters']`) so installing/removing boosters highlights slots with native sound, and wired XP/credit/crew/free-XP/gold booster bonuses and battle consumption into live Rust arena settlement.
+- Added **bulk container opening (`×10` / `All`)** in Storage (`solbreaker/containers.py`, `solbreaker/base.py`, `solbreaker/native/client_dll/core_patches.c`).
+- Fixed **Zero-Start** Tier I vehicle unlocking on fresh profiles (`solbreaker/progression.py`, `solbreaker/garage.py`, `solbreaker/entities.py`).
+- Fixed scheduled news filtering (`solbreaker/news.py`), switched `server.log` to UTF-8 (`solbreaker/server.py`), added Windows NTFS ACL reset (`icacls /reset`) during update extraction (`solbreaker/updates.py`), and added a **Save bug report** button with confirmation and quick folder/@solbreaker_dev actions in the launcher (`solbreaker/desktop.py`, `solbreaker/desktop_i18n.py`).
+
+### Русский
+
+- Добавлена встроенная **3D-мастерская танков** (`solbreaker/workshop/`, `solbreaker/cli.py`, `solbreaker/desktop.py`, `docs/WORKSHOP.md`): сборка собственных танков из корпусов, ходовых, башен и орудий любых машин Blitz 11.22 в локальном WebGL-редакторе с управлением как в Blender (`G`/`R`/`S`, оси/плоскости, ввод цифр, поддержка русской раскладки), тестовым режимом наведения и хода (`V`), глубиной резкости, рандомайзером с учётом ПТ и качающихся башен, редактированием расширенных ТТХ, всех 3 типов снарядов и пропорциональной массы, генерацией иконок и прямой сборкой/установкой `.sbpack` по кнопке «3D-мастерская» в лаунчере.
+- Заработали **бустеры** (`solbreaker/containers.py`, `solbreaker/profile.py`, `solbreaker/battle_rewards.py`, `solbreaker/arena_owner_settlement.py`): поправлена синхронизация слотов (`syncData['boosters']`), установка и снятие теперь подсвечивают слот и воспроизводят звук, а бонусы (опыт, серебро, свободный опыт, опыт экипажа, золото) и списание бустеров применяются при расчёте боя на Rust-арене.
+- Добавлено **массовое открытие контейнеров (`×10` / `Все`)** в Хранилище (`solbreaker/containers.py`, `solbreaker/base.py`, `solbreaker/native/client_dll/core_patches.c`).
+- Исправлена разблокировка техники I уровня в режиме **«Нулёвка»** (`solbreaker/progression.py`, `solbreaker/garage.py`, `solbreaker/entities.py`).
+- Поправлена фильтрация отложенных новостей (`solbreaker/news.py`), переведён `server.log` на UTF-8 (`solbreaker/server.py`), добавлен сброс прав NTFS (`icacls /reset`) при обновлении на Windows (`solbreaker/updates.py`) и кнопка **«Собрать репорт»** в настройках лаунчера (`solbreaker/desktop.py`, `solbreaker/desktop_i18n.py`).
+
 ## 0.9.0
 
 Final major release for classic WoT Blitz **11.22.0.1379_7407169**:

@@ -318,6 +318,89 @@ static int enable_news_feed_startup(void) {
 }
 
 /* --------------------------------------------------------------------------
+ * 6. Bulk container opening (x10 / all remaining when < 10)
+ * --------------------------------------------------------------------------
+ * ChestUsageContent's extra button triggers OnOpenAllAutoChests, which is
+ * otherwise unused for normal containers.  Redirect that callback to set a
+ * one-shot flag and invoke the native OnOpenRequested flow, then rewrite the
+ * int64 count vector passed to Account::doCmdIntArrStrArr(cmd=126) from 1 to
+ * 10 so the server opens up to 10 containers in one native 3D animation. */
+static volatile uint32_t g_sb_bulk_open = 0;
+
+static void THISCALL sb_open_chest_single(void *ctrl) {
+    g_sb_bulk_open = 0;
+    typedef void (THISCALL *OpenFn)(void *);
+    ((OpenFn)(uintptr_t)(0x0194D630u + g_sb_game_delta))(ctrl);
+}
+
+static void THISCALL sb_open_chest_bulk(void *ctrl) {
+    g_sb_bulk_open = 1;
+    typedef void (THISCALL *OpenFn)(void *);
+    ((OpenFn)(uintptr_t)(0x0194D630u + g_sb_game_delta))(ctrl);
+}
+
+typedef struct {
+    int64_t *begin;
+    int64_t *end;
+    int64_t *cap;
+} sb_i64_vec_t;
+
+extern void *THISCALL sb_do_cmd_int_arr_str_arr_orig(
+    void *account, uint32_t req_id, uint32_t cmd_id,
+    sb_i64_vec_t *ints, uint32_t arg4, void *strs, uint32_t arg6);
+__asm__(
+    ".text\n"
+    ".globl _sb_do_cmd_int_arr_str_arr_orig\n"
+    "_sb_do_cmd_int_arr_str_arr_orig:\n"
+    "pushl %ebp\n"
+    "movl %esp, %ebp\n"
+    "subl $0x14, %esp\n"
+    "pushl $0x0145a8e6\n"
+    "pushfl\n"
+    "pushl %eax\n"
+    "movl _g_sb_game_delta, %eax\n"
+    "addl %eax, 8(%esp)\n"
+    "popl %eax\n"
+    "popfl\n"
+    "ret\n"
+);
+
+static void *THISCALL sb_open_chest_cmd126(
+    void *account, uint32_t req_id, uint32_t cmd_id,
+    sb_i64_vec_t *ints, uint32_t arg4, void *strs, uint32_t arg6)
+{
+    int64_t bulk_buf[2] = {10, 0};
+    sb_i64_vec_t bulk_vec;
+    if (g_sb_bulk_open && cmd_id == 126u && ints) {
+        g_sb_bulk_open = 0;
+        size_t n = (ints->begin && ints->end > ints->begin)
+            ? (size_t)(ints->end - ints->begin) : 0u;
+        if (n == 0u) n = 1u;
+        if (n > 2u) n = 2u;
+        for (size_t i = 1u; i < n; ++i) bulk_buf[i] = ints->begin[i];
+        bulk_vec.begin = bulk_buf;
+        bulk_vec.end = bulk_buf + n;
+        bulk_vec.cap = bulk_buf + n;
+        ints = &bulk_vec;
+    } else if (cmd_id == 126u) {
+        g_sb_bulk_open = 0;
+    }
+    return sb_do_cmd_int_arr_str_arr_orig(account, req_id, cmd_id, ints, arg4, strs, arg6);
+}
+
+static int enable_bulk_chest_open(void) {
+    static const uint8_t single_op[] = {0xc7, 0x85, 0xd0, 0xfe, 0xff, 0xff};
+    static const uint8_t bulk_op[]   = {0xc7, 0x85, 0x30, 0xfe, 0xff, 0xff};
+    static const uint8_t fn_prolog[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x14};
+    if (!sb_verify_bytes(0x0155DBAAu, single_op, sizeof(single_op))) return 0;
+    if (!sb_verify_bytes(0x0155E21Cu, bulk_op, sizeof(bulk_op))) return 0;
+    if (!sb_verify_bytes(0x0105A8E0u, fn_prolog, sizeof(fn_prolog))) return 0;
+    if (!sb_patch_u32(0x0155DBB0u, (uint32_t)(uintptr_t)&sb_open_chest_single)) return 0;
+    if (!sb_patch_u32(0x0155E222u, (uint32_t)(uintptr_t)&sb_open_chest_bulk)) return 0;
+    return sb_hook_jmp(0x0105A8E0u, (const void *)&sb_open_chest_cmd126, 6);
+}
+
+/* --------------------------------------------------------------------------
  * Master installer
  * -------------------------------------------------------------------------- */
 void sb_core_patches_install(void) {
@@ -390,6 +473,10 @@ void sb_core_patches_install(void) {
     ok += sb_patch_u32(0x1A18E7Bu, (uint32_t)(uintptr_t)&sb_replay_rewind);
     ok += sb_patch_u32(0x1A18D69u, (uint32_t)(uintptr_t)&sb_replay_speed);
     ok += sb_hook_jmp(0x0FE8D1Fu, (const void *)&sb_replay_seek_reset_stub, 6);
+
+    /* Bulk container opening (x10 / all) */
+    if (enable_bulk_chest_open()) ++ok;
+    else sb_log_str("[chests] Keeping original single-container open flow");
 
     sb_log_kv_int("[core_patches] Applied core runtime patches=", ok);
 }

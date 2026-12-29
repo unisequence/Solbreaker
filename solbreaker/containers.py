@@ -135,6 +135,45 @@ for _key in _BOOSTERS:
     if _key not in ITEM_TITLES:
         ITEM_TITLES[_key] = ITEM_TITLES[_key.split('_', 1)[1]]
 
+BOOSTER_BY_NAME = {MYSTERY_ITEMS[key].name: key for key in _BOOSTERS}
+BOOSTER_RECHARGE_FACTOR = {
+    'common_recharge_booster': 0.10,
+    'rare_recharge_booster': 0.20,
+    'unique_recharge_booster': 0.30,
+}
+
+
+def booster_slot_key(kind):
+    if kind not in _BOOSTERS:
+        raise ValueError(f'Unknown booster: {kind}')
+    group = 'battle' if kind in BOOSTER_RECHARGE_FACTOR else 'econ'
+    return f'{group}:{_BOOSTERS[kind][2]}'
+
+
+_BOOSTER_SLOT_LAYOUT = {
+    'economic': ('0', '1', '2', '3', '4'),
+    'battle': ('0',),
+}
+
+
+def installed_boosters_sync(garage, *, delta=False):
+    """Build native BoosterSlotData payload: {group: {slot_str: name_or_None}}."""
+    active = garage.get('active_boosters') or {}
+    groups = {'economic': {}, 'battle': {}}
+    if delta:
+        for group, slots in _BOOSTER_SLOT_LAYOUT.items():
+            for slot in slots:
+                groups[group][slot] = None
+    for slot_key, kind in sorted(active.items()):
+        item = MYSTERY_ITEMS.get(kind)
+        if item is None:
+            continue
+        group_raw, _, slot = slot_key.partition(':')
+        group = 'battle' if group_raw == 'battle' else 'economic'
+        if slot:
+            groups[group][slot] = item.name
+    return {group: slots for group, slots in groups.items() if slots}
+
 # The skin is applied to a newly granted tank. It only appears as a token in the preview.
 REWARD_ART = {PROJEKT_SKIN.id, *(item.id for key, item in MYSTERY_ITEMS.items() if key not in _BOOSTERS)}
 
@@ -153,20 +192,28 @@ RECEIPT = {
 }
 
 
+BULK_OPEN_MAX = 10
+
+
 def storage_commands():
     """Canonical command 126 arguments. Never take amounts or track choices from the client."""
+    import struct
     from .mercury import packed_blob
     result = {}
+    bulk_one = b'\x01' + struct.pack('<q', BULK_OPEN_MAX)
+    bulk_two = b'\x02' + struct.pack('<qq', BULK_OPEN_MAX, 0)
     for kind, item in STORAGE_CHESTS.items():
         name = packed_blob(item.name.encode('ascii'))
         # Plain chests and clients with a cached pre-progress catalog.
         result[b'\x00\x01' + name] = ('open', kind)
+        result[bulk_one + b'\x01' + name] = ('open_bulk', kind)
         if kind in CHARM_TRACKS:
             track, _ = CHARM_TRACKS[kind]
             charm = packed_blob(CHARMS[track].name.encode('ascii'))
             # back_to_school_chest sends two zero int64s and three strings.
-            args = b'\x02' + bytes(16) + b'\x03' + name + packed_blob(b'default') + charm
-            result[args] = ('open', kind)
+            tail = b'\x03' + name + packed_blob(b'default') + charm
+            result[b'\x02' + bytes(16) + tail] = ('open', kind)
+            result[bulk_two + tail] = ('open_bulk', kind)
     for grade, item in XP_CERTIFICATES.items():
         prefix = b'\x00\x02' + packed_blob(item.name.encode('ascii'))
         result[prefix + packed_blob(b'use')] = ('use', grade)
@@ -208,9 +255,17 @@ def opening_reward(drop):
     # 11.22 consumes the active chest's requiredStuff as progress. The box
     # earned on the final step is a separate, visible reward in this receipt.
     if drop['kind'] in CHARM_TRACKS:
-        track, _ = CHARM_TRACKS[drop['kind']]
-        if drop['charms'].get(track):
-            stuff[CHARMS[track].name] = 1
+        track, target = CHARM_TRACKS[drop['kind']]
+        earned = drop['charms'].get(track, 0)
+        if earned:
+            snapshot = drop.get('snapshot')
+            if isinstance(snapshot, dict):
+                after = snapshot.get('container_charms', {}).get(track, 0)
+                before = (after - earned) % target
+                if before + earned > target:
+                    earned = target - before
+            if earned > 0:
+                stuff[CHARMS[track].name] = earned
     if stuff:
         data['stuff'] = stuff
     if drop['duplicates']:

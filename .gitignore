@@ -21,6 +21,11 @@ __pycache__/
 *.exe
 *.dll
 *.dvpl
+*.sbpack
+*.sc2
+*.scg
+*.dds
+*.pvr
 *.pcap*
 solbreaker/_support_checks*.so
 solbreaker/_contact_queries*.so

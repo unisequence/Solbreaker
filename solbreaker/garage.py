@@ -468,6 +468,10 @@ class GarageStore:
                 account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                 kind TEXT NOT NULL, count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 2147483647),
                 PRIMARY KEY(account_id, kind))''',
+            '''CREATE TABLE IF NOT EXISTS garage_active_boosters (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                slot_key TEXT NOT NULL, booster_key TEXT NOT NULL,
+                PRIMARY KEY(account_id, slot_key))''',
             '''CREATE TABLE IF NOT EXISTS garage_account_modes (
                 account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
                 starter_mode INTEGER NOT NULL DEFAULT 0)'''):
@@ -569,6 +573,7 @@ class GarageStore:
                     containers=self.containers(account_id), container_charms=self.container_charms(account_id),
                     xp_certificates=self.xp_certificates(account_id),
                     mystery_items=self.mystery_items(account_id),
+                    active_boosters=self.active_boosters(account_id),
                     researched=research, vehicles=vehicles,
                     type_xp=[dict(type_cd=k, xp=type_xp[k]) for k in sorted(type_xp)])
 
@@ -811,6 +816,76 @@ class GarageStore:
         return dict(self.db.execute(
             'SELECT kind, count FROM garage_mystery_items WHERE account_id=?', (account_id,)))
 
+    def active_boosters(self, account_id):
+        """Return installed booster keys that still have >= 1 item in storage."""
+        rows = self.db.execute(
+            'SELECT a.slot_key, a.booster_key '
+            'FROM garage_active_boosters a '
+            'JOIN garage_mystery_items m '
+            '  ON m.account_id = a.account_id AND m.kind = a.booster_key '
+            'WHERE a.account_id=? AND m.count > 0',
+            (account_id,),
+        ).fetchall()
+        return dict(rows)
+
+    def set_active_booster(self, account_id, slot_key, booster_key, *, install):
+        def action(ctx):
+            self._require(ctx)
+            if install:
+                have = self.mystery_items(account_id).get(booster_key, 0)
+                if have < 1:
+                    raise ValueError('Not enough boosters')
+                self.db.execute(
+                    'INSERT INTO garage_active_boosters(account_id, slot_key, booster_key) '
+                    'VALUES (?,?,?) '
+                    'ON CONFLICT(account_id, slot_key) DO UPDATE SET booster_key=excluded.booster_key',
+                    (account_id, slot_key, booster_key),
+                )
+            else:
+                self.db.execute(
+                    'DELETE FROM garage_active_boosters WHERE account_id=? AND slot_key=?',
+                    (account_id, slot_key),
+                )
+            ctx.changed = True
+        return self._run(account_id, None, dict(op='set_active_booster', slot=slot_key,
+                                                booster=booster_key, install=bool(install)), action)
+
+    def consume_boosters(self, account_id, booster_keys):
+        """Consume 1 unit of each installed booster still available; unequip depleted slots."""
+        consumed = []
+        def action(ctx):
+            self._require(ctx)
+            have = self.mystery_items(account_id)
+            for key in booster_keys:
+                count = have.get(key, 0)
+                if count < 1:
+                    self.db.execute(
+                        'DELETE FROM garage_active_boosters WHERE account_id=? AND booster_key=?',
+                        (account_id, key),
+                    )
+                    continue
+                new_count = count - 1
+                have[key] = new_count
+                consumed.append(key)
+                if new_count:
+                    self.db.execute(
+                        'UPDATE garage_mystery_items SET count=? WHERE account_id=? AND kind=?',
+                        (new_count, account_id, key),
+                    )
+                else:
+                    self.db.execute(
+                        'DELETE FROM garage_mystery_items WHERE account_id=? AND kind=?',
+                        (account_id, key),
+                    )
+                    self.db.execute(
+                        'DELETE FROM garage_active_boosters WHERE account_id=? AND booster_key=?',
+                        (account_id, key),
+                    )
+            if consumed:
+                ctx.changed = True
+        self._run(account_id, None, dict(op='consume_boosters', boosters=list(booster_keys)), action)
+        return tuple(consumed)
+
     def xp_certificates(self, account_id):
         return dict(self.db.execute(
             'SELECT grade, count FROM garage_xp_certificates WHERE account_id=?', (account_id,)))
@@ -1001,10 +1076,10 @@ class GarageStore:
         return self.grant_reward(account_id, vehicle=entry)
 
     def reset_to_starter(self, account_id, starter_entry, *, gold=100_000, credits=10_000_000,
-                         free_xp=0, price_gold=0):
+                         free_xp=0, price_gold=0, extra_researched=()):
         """Reset an account to a clean starter vehicle and progression mode."""
         type_cd = _int(starter_entry['type_cd'], 'type_cd')
-        researched = _ints(starter_entry.get('researched', ()), 'researched')
+        researched = _ints((*starter_entry.get('researched', ()), *extra_researched), 'researched')
         descriptor, shells = self._checked(type_cd, starter_entry['inventory'])
         configuration = _config(starter_entry.get('configuration'))
         gold = _int(gold, 'gold', low=0)
@@ -1023,6 +1098,7 @@ class GarageStore:
                 'garage_loadouts', 'garage_ammo_prefs', 'garage_vehicles',
                 'garage_research', 'garage_catalog_grants', 'garage_type_xp', 'garage_container_charms',
                 'garage_containers', 'garage_xp_certificates', 'garage_mystery_items',
+                'garage_active_boosters',
             ):
                 self.db.execute(f'DELETE FROM {table} WHERE account_id=?', (account_id,))
             self.db.execute('INSERT INTO garage_vehicles VALUES (?,?,?,?,?,?,0)',
@@ -1590,7 +1666,7 @@ class GarageStore:
         self._add_research(ctx, [item_cd])
 
     def buy_vehicle(self, account_id, type_cd, inventory, credits_cost, *, configuration=None,
-                    researched=(), operation_id=None):
+                    researched=(), operation_id=None, require_researched=True):
         descriptor, shells = self._checked(type_cd, inventory)
         _int(credits_cost, 'credits_cost')
         configuration = _config(configuration)
@@ -1604,11 +1680,12 @@ class GarageStore:
                                (account_id, type_cd)).fetchone():
                 self._add_research(ctx, items)
                 return
-            if not self.db.execute('SELECT 1 FROM garage_research WHERE account_id=? AND item_cd=?',
-                                   (account_id, type_cd)).fetchone():
+            if require_researched and not self.db.execute(
+                    'SELECT 1 FROM garage_research WHERE account_id=? AND item_cd=?',
+                    (account_id, type_cd)).fetchone():
                 raise ValueError('Vehicle is not researched')
             ctx.charge(credits_cost)
-            self._grant(ctx, type_cd, descriptor, shells, configuration, items)
+            self._grant(ctx, type_cd, descriptor, shells, configuration, (*items, type_cd))
         return self._run(account_id, operation_id, request, action)
 
     def sell_vehicle(self, account_id, inventory_id, credits_return, *, expected_descriptor=None,

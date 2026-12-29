@@ -173,6 +173,9 @@ def render_rss(items: list[dict], locale: str, *, popup_only: bool = False, now:
         exp_dt = _parse_dt(entry.get('expires_at'))
         if exp_dt is not None and exp_dt <= current:
             continue
+        pub_dt = _parse_dt(entry.get('pub_date'))
+        if pub_dt is not None and pub_dt > current:
+            continue
         title = _pick_locale(entry.get('title'), locale)
         if not title:
             continue
@@ -186,8 +189,7 @@ def render_rss(items: list[dict], locale: str, *, popup_only: bool = False, now:
             ET.SubElement(item_el, 'link').text = link
         ET.SubElement(item_el, 'description').text = desc
         ET.SubElement(item_el, 'guid').text = entry['id']
-        pub_dt = _parse_dt(entry.get('pub_date')) or current
-        ET.SubElement(item_el, 'pubDate').text = format_datetime(pub_dt, usegmt=False)
+        ET.SubElement(item_el, 'pubDate').text = format_datetime(pub_dt or current, usegmt=False)
         if exp_dt is not None:
             ET.SubElement(item_el, 'expirationDate').text = format_datetime(exp_dt, usegmt=False)
         if popup_only:

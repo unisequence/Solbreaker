@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Solbreaker · 3D-мастерская</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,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">
+  <link rel="stylesheet" href="/workshop.css">
+  <script type="module" src="/editor.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="svg-folder" viewBox="0 0 24 24"><path d="M3 18V5h7l3 3h7v3M2.8 19 6 11h16l-3.1 8z"/></symbol>
+    <symbol id="svg-save" viewBox="0 0 24 24"><path d="M4 20V4h12l4 4v12zM8 4v6h7V4M8 20v-6h8v6"/></symbol>
+    <symbol id="svg-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="svg-box" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7 5l9 5"/></symbol>
+    <symbol id="svg-swap" viewBox="0 0 24 24"><path d="M4 8h16l-4-4M20 16H4l4 4"/></symbol>
+    <symbol id="svg-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="svg-fit" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M8 20H4v-4m12 4h4v-4"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="svg-grid" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM9 3v18m6-18v18M3 9h18M3 15h18"/></symbol>
+    <symbol id="svg-undo" viewBox="0 0 24 24"><path d="m9 4-5 5 5 5M4 9h10a6 6 0 0 1 0 12h-2"/></symbol>
+    <symbol id="svg-reset" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></symbol>
+    <symbol id="svg-camera" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v12H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="svg-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="svg-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="svg-mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></symbol>
+    <symbol id="svg-pencil" viewBox="0 0 24 24"><path d="m4 15 12-12 5 5L9 20l-6 1zm10-9 5 5"/></symbol>
+    <symbol id="svg-move" viewBox="0 0 24 24"><path d="M3 12h18m-4-4 4 4-4 4M7 8l-4 4 4 4M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></symbol>
+    <symbol id="svg-expand" viewBox="0 0 24 24"><path d="M8 3H3v5M3 3l7 7M16 21h5v-5m0 5-7-7"/></symbol>
+    <symbol id="svg-check" viewBox="0 0 24 24"><path d="m4 13 5 5 11-12"/></symbol>
+    <symbol id="svg-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 2 15h10l2-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="svg-rotate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 4v5h-5"/></symbol>
+    <symbol id="svg-cursor" viewBox="0 0 24 24"><path d="m5 3 14 8-6 2-3 7z"/></symbol>
+    <symbol id="svg-magnet" viewBox="0 0 24 24"><path d="M6 4v8a6 6 0 0 0 12 0V4M6 4h3v8a3 3 0 0 0 6 0V4h3M6 8h3m6 0h3"/></symbol>
+    <symbol id="svg-dice" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  </svg>
+
+  <header>
+    <div class="brand"><img class="logo" src="data:image/png;base64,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" alt=""> SOLBREAKER</div>
+    <h1 data-i="app">3D-мастерская</h1>
+    <nav>
+      <button id="open" class="quiet"><svg><use href="#svg-folder"/></svg><span data-i="open">Открыть рецепт</span></button>
+      <input id="file" type="file" accept=".json,application/json" hidden>
+      <button id="save" class="quiet"><svg><use href="#svg-save"/></svg><span data-i="save">Сохранить</span></button>
+    </nav>
+    <button id="lang" class="small" lang="en">EN</button>
+    <button id="download"><svg><use href="#svg-download"/></svg><span data-i="download">Скачать .sbpack</span></button>
+    <button id="install" class="primary"><svg><use href="#svg-box"/></svg><span data-i="install">Собрать и установить</span></button>
+  </header>
+
+  <main>
+    <aside id="parts">
+      <div class="bar"><h2 data-i="assembly">Сборка</h2></div>
+      <div class="row partActions">
+        <button id="new" class="small"><svg><use href="#svg-swap"/></svg><span data-i="wholeShort">За основу</span></button>
+        <button id="random" class="small accent"><svg><use href="#svg-dice"/></svg><span data-i="randomShort">Случайный</span></button>
+      </div>
+      <div id="modules"></div>
+      <label id="fixedRow"><input type="checkbox" id="fixed"><span data-i="fixed">Без башни</span></label>
+      <div class="bar"><h3 data-i="extras">Детали</h3><span class="counter" id="extraCount"></span></div>
+      <div id="extras"></div>
+      <button id="add"><svg><use href="#svg-plus"/></svg><span data-i="add">Добавить деталь</span></button>
+      <div class="space"></div>
+      <div class="source"><span class="lamp"></span><span id="source"></span></div>
+    </aside>
+
+    <section id="workspace">
+      <div id="stage">
+        <canvas id="view" tabindex="0" aria-label="3D"></canvas>
+        <canvas id="gizmo" aria-hidden="true"></canvas>
+        <div class="project">
+          <div class="meta" id="type"></div>
+          <button id="rename" class="quiet"><strong id="title"></strong><svg><use href="#svg-pencil"/></svg></button>
+        </div>
+        <div id="gizmoBar" role="toolbar" aria-label="3D tools">
+          <button data-gizmo="move" class="active"><svg><use href="#svg-move"/></svg><kbd>G</kbd></button>
+          <button data-gizmo="rotate"><svg><use href="#svg-rotate"/></svg><kbd>R</kbd></button>
+          <button data-gizmo="scale"><svg><use href="#svg-expand"/></svg><kbd>S</kbd></button>
+          <button data-gizmo="none"><svg><use href="#svg-cursor"/></svg><kbd>V</kbd></button>
+          <span class="sep" aria-hidden="true"></span>
+          <button id="snapToggle"><svg><use href="#svg-magnet"/></svg></button>
+        </div>
+        <div id="views" class="group">
+          <button data-view="home" class="active">3D</button>
+          <button data-view="side" data-i="side">Сбоку</button>
+          <button data-view="front" data-i="front">Спереди</button>
+          <button data-view="top" data-i="top">Сверху</button>
+          <button id="gridToggle" class="active tool"><svg><use href="#svg-grid"/></svg></button>
+          <button id="fit" class="tool"><svg><use href="#svg-fit"/></svg></button>
+        </div>
+        <div class="load" id="loading" role="status"><i></i><span id="task">Solbreaker</span></div>
+        <div id="guide"><svg><use href="#svg-mouse"/></svg><span data-i="guide">ЛКМ · вращение   ПКМ · сдвиг   Колесо · масштаб</span></div>
+        <output id="dims"></output>
+      </div>
+      <div id="proof">
+        <div id="thumbs">
+          <figure><img id="icon" alt="" hidden><figcaption data-i="carousel">Карусель</figcaption></figure>
+          <figure><img id="hud" alt="" hidden><figcaption data-i="team">Команды</figcaption></figure>
+        </div>
+        <div class="proofTools">
+          <h3 data-i="icons">Иконки в игре</h3>
+          <div class="row">
+            <button id="auto"><svg><use href="#svg-reset"/></svg><span data-i="auto">Авто</span></button>
+            <button id="snapshot"><svg><use href="#svg-camera"/></svg><span data-i="camera">С этого ракурса</span></button>
+          </div>
+          <label><input id="fallback" type="checkbox"><span data-i="fallback">Использовать иконки корпуса</span></label>
+        </div>
+      </div>
+    </section>
+
+    <aside id="inspector">
+      <div class="tabs">
+        <button data-tab="pose" data-i="pose" class="active">Монтаж</button>
+        <button data-tab="stats" data-i="stats">ТТХ</button>
+        <button data-tab="names" data-i="names">Название</button>
+      </div>
+      <div class="scroll">
+        <div id="pose">
+          <div class="bar"><h2 id="moduleName"></h2><button id="remove" class="tool quiet" hidden><svg><use href="#svg-trash"/></svg></button></div>
+          <button id="replace"><span id="donor"></span><svg><use href="#svg-swap"/></svg></button>
+          <label class="stack" id="variants"><span data-i="variant">Модуль</span><select id="variant"></select></label>
+          <label class="stack" id="parents" hidden><span data-i="parent">Привязка</span><select id="parent"></select></label>
+          <div id="transforms"></div>
+          <p id="mountInfo" class="hint"></p>
+        </div>
+        <div id="stats" hidden>
+          <div class="bar"><h2 data-i="performance">Характеристики</h2></div>
+          <div id="values"></div>
+          <p class="hint" data-i="statsInfo">Базовые ТТХ без бонусов экипажа и оборудования. Урон, пробитие и скорость снаряда указаны для первого типа боеприпасов.</p>
+        </div>
+        <div id="names" hidden>
+          <div class="bar"><h2 data-i="localization">В игре</h2></div>
+          <div id="strings"></div>
+        </div>
+      </div>
+      <div id="editActions" class="row">
+        <button id="undo"><svg><use href="#svg-undo"/></svg><span data-i="undo">Отменить</span></button>
+        <button id="reset"><svg><use href="#svg-reset"/></svg><span data-i="reset">Сбросить</span></button>
+      </div>
+    </aside>
+  </main>
+
+  <dialog id="picker">
+    <div class="bar"><h2 id="pickerTitle"></h2><button id="dismiss" class="tool quiet"><svg><use href="#svg-close"/></svg></button></div>
+    <select id="extraType" hidden></select>
+    <div class="filters">
+      <label><svg><use href="#svg-search"/></svg><input id="search" autofocus type="search" autocomplete="off"></label>
+      <select id="nation"></select><select id="kind"></select><select id="tier"></select>
+    </div>
+    <div class="bar results">
+      <span id="found"></span>
+      <button id="clear" class="quiet small" data-i="clear">Сбросить фильтры</button>
+    </div>
+    <div id="catalog"></div>
+  </dialog>
+  <div id="notice" role="status" hidden><span id="message"></span><button id="hide" class="tool quiet"><svg><use href="#svg-close"/></svg></button></div>
+</body>
+</html>

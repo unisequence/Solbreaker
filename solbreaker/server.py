@@ -164,7 +164,7 @@ class LocalServer:
                 and not getattr(self, 'developer_mode', False)):
             level = logging.DEBUG
         if LOG.isEnabledFor(level):
-            LOG.log(level, json.dumps({"time": datetime.now(timezone.utc).isoformat(), "event": name, **fields}))
+            LOG.log(level, json.dumps({"time": datetime.now(timezone.utc).isoformat(), "event": name, **fields}, ensure_ascii=False))
 
     async def http(self, reader, writer):
         try:

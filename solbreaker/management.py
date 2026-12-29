@@ -208,6 +208,7 @@ class Settings:
     dx11_shaders: bool = False
     keyboard_preset: str = 'numpad'
     custom_env: str = ''
+    workshop_packs: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -705,7 +706,11 @@ class Manager:
             if self.server.running:
                 return 'Сервер работает' if self.server.started else 'Сервер запускается'
         state = Path(self.settings.state)
-        if not (state/'manifest.json').is_file():
+        try:
+            has_manifest = (state/'manifest.json').is_file()
+        except OSError:
+            return 'Не удалось проверить состояние сервера'
+        if not has_manifest:
             return 'Сервер не подготовлен'
         from .platform_io import private_lock, PrivateFileBusy
         try:

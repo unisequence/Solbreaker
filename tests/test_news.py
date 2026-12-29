@@ -125,6 +125,24 @@ class NewsTests(unittest.TestCase):
                 'https://solbreaker.dev',
             )
 
+    def test_render_rss_hides_future_pub_date_until_scheduled_time(self):
+        items = sanitize_feed({
+            'format': 1,
+            'items': [{
+                'id': 'scheduled-post',
+                'pub_date': '2026-12-29T06:00:00Z',
+                'popup': True,
+                'title': {'ru': 'Утренний анонс'},
+                'description': {'ru': 'Появится утром'},
+            }],
+        })
+        before = datetime(2026, 12, 28, 23, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 12, 29, 6, 1, tzinfo=timezone.utc)
+        self.assertEqual(ET.fromstring(render_rss(items, 'ru', now=before)).findall('./channel/item'), [])
+        self.assertEqual(ET.fromstring(render_rss(items, 'ru', popup_only=True, now=before)).findall('./channel/item'), [])
+        self.assertEqual(len(ET.fromstring(render_rss(items, 'ru', now=after)).findall('./channel/item')), 1)
+        self.assertEqual(len(ET.fromstring(render_rss(items, 'ru', popup_only=True, now=after)).findall('./channel/item')), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
