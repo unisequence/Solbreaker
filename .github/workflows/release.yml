@@ -199,15 +199,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           notes="$RUNNER_TEMP/release-notes.md"
-          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$notes"
-          test -s "$notes"
           version="${GITHUB_REF_NAME#v}"
           title="Solbreaker $version"
-          IFS= read -r subject < "$notes"
-          if [[ "$subject" == "$title — "* ]]; then
-            title="$subject"
-            git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" > "$notes"
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v ver="$version" '
+              $0 == "## " ver { found=1; next }
+              /^## / && found { exit }
+              found { print }
+            ' CHANGELOG.md | sed '/./,$!d' > "$notes"
+          fi
+          if [[ ! -s "$notes" ]]; then
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$notes"
             test -s "$notes"
+            IFS= read -r subject < "$notes"
+            if [[ "$subject" == "$title — "* ]]; then
+              title="$subject"
+              git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" > "$notes"
+              test -s "$notes"
+            fi
           fi
           options=(--verify-tag --title "$title" --notes-file "$notes")
           if [[ "$version" == *-* ]]; then
