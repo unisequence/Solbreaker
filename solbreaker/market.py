@@ -96,7 +96,7 @@ _DEFINITIONS = (
         "action": "premium:1",
         "price_gold": 250,
         "color": "#c9962b",
-        "sprite": "~res:/Gfx/Lobby/currency/currency_premium_m",
+        "sprite": "~res:/Gfx/UI/BuyPremiumBanner/Banner+50",
         "ru": ("Премиум аккаунт · 1 день", "Даёт +50% к опыту и кредитам за каждый бой в течение 24 часов. Суммируется с уже активным временем."),
         "en": ("Premium Account · 1 Day", "Grants +50% XP and credits per battle for 24 hours. Stacks with active time."),
         "add_preview": {},
@@ -107,7 +107,7 @@ _DEFINITIONS = (
         "action": "premium:7",
         "price_gold": 1250,
         "color": "#d69e2e",
-        "sprite": "~res:/Gfx/Lobby/currency/currency_premium_m",
+        "sprite": "~res:/Gfx/UI/BuyPremiumBanner/Banner+50",
         "ru": ("Премиум аккаунт · 7 дней", "Даёт +50% к опыту и кредитам за каждый бой на 7 дней. Суммируется с уже активным временем."),
         "en": ("Premium Account · 7 Days", "Grants +50% XP and credits per battle for 7 days. Stacks with active time."),
         "add_preview": {},
@@ -118,7 +118,7 @@ _DEFINITIONS = (
         "action": "premium:30",
         "price_gold": 2500,
         "color": "#e0a82e",
-        "sprite": "~res:/Gfx/Lobby/currency/currency_premium_m",
+        "sprite": "~res:/Gfx/UI/BuyPremiumBanner/Banner+50",
         "ru": ("Премиум аккаунт · 30 дней", "Даёт +50% к опыту и кредитам за каждый бой на 30 дней. Суммируется с уже активным временем."),
         "en": ("Premium Account · 30 Days", "Grants +50% XP and credits per battle for 30 days. Stacks with active time."),
         "add_preview": {},
@@ -542,6 +542,8 @@ def _purchase(progression, account_id, product, lang):
         catalog = progression._catalog_with_meta()
         featured = next((e['type_cd'] for e in catalog if e['key'] == 'ussr/IS-7'), None)
         snapshot = progression.unlock_all_vehicles(account_id, price_gold=price)
+        if progression.garage.is_starter_mode(account_id):
+            progression.garage.set_starter_mode(account_id, False)
         added = snapshot['granted_types']
         full = bool(added)
         if added:
