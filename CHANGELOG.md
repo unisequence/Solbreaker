@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.9.3
+
+- **Zero-Start progression, Daily Quests, Premium Account & Daily ×2** (`solbreaker/profile.py`, `solbreaker/progression.py`, `solbreaker/quests.py`, `solbreaker/market.py`, `solbreaker/battle_rewards.py`, `solbreaker/garage.py`, `solbreaker/base.py`):
+  - Reworked **Zero-Start** mode: fresh accounts start with three Tier I starters (`T-26`, `Pz. II`, `M2 Light`), `500` gold, `50,000` credits, and `1` day of Premium Account; fixed duplicate `tutorial_bot` clones, missing starter vehicles after reset, and paid-shell sell/gun-change blocks (unused paid shells are now refunded in credits).
+  - Added native **Daily & Weekly Quests (`TaskJournal`)**: 15 localized quest types with garage-class awareness and anti-repeat, Tier I–IV newbie journal with a dedicated newbie milestone chest (`33008`), automatic promotion to the standard weekly journal at Tier V+, direct 3D milestone chest opening, and clean plural targets.
+  - Added **Premium Account** (+50% battle XP and credits, Shop section `1003` offers for 1/7/30 days) and **Daily ×2 first-victory bonus** per vehicle (`multipliedXPVehs` dict format fixed for 11.22).
+  - Added strict `±1` tier matchmaking for Zero-Start, pure bot XP in post-battle scoreboards, and an explicit full-wipe warning directly in the Reset Account offer title and short description (RU/EN).
+- **Persistent Auto-Login** (`solbreaker/login_preferences.py`, `solbreaker/base.py`):
+  - Added sliding `token2` renewal, a local `solbreaker-saved-login.json` vault, and `device_data.dat.bk` fallback so clients stay signed in across restarts unless the player explicitly logs out.
+- **3D Tank Workshop fixes** (`solbreaker/workshop/scene.py`, `solbreaker/workshop/custom_mesh.py`, `solbreaker/workshop/static/viewer.js`, `solbreaker/workshop/static/editor.js`):
+  - Fixed imported `.glb` / `.obj` attachments disappearing in Blitz 11.22 (added missing `rb.classname = 'RenderBatch'`, `rb.sortingKey = 248`, native instance -> parent `NMaterial` hierarchy, and `baseRMMap` binding).
+  - Fixed HSV tint baking on PBR `_BC` textures by patching DX10 sRGB DXGI formats (`72/75/78/99 -> UNORM`) before Pillow decode.
+  - Fixed `Fit to view` and dimension readouts for pitched barrels in `V`-mode, enforced a `480 px` minimum center viewport on `1280×720` splitters, auto-cleared validation banners on valid input/export/language switch, and localized malformed `.obj` / `.glb` parse errors.
+- **Combat, VFX, Results & Packs QA fixes** (`solbreaker/arena.py`, `solbreaker/battle.py`, `solbreaker/battle_events.py`, `solbreaker/uprising.py`, `solbreaker/results.py`, `solbreaker/containers.py`, `solbreaker/packs.py`, `solbreaker/client_garage.py`, `solbreaker/client_ui.py`):
+  - Fixed `Voidbreaker 0x207` APS heal crashing both clients (missing `target` entity ID on `health` event).
+  - Fixed invisible Blood Trail VFX in Uprising and Sense, Chain Lightning II aiming at absolute coordinates instead of relative displacement, Big Boss red aura (`129`) disappearing after respawn, and lingering fire/smoke on respawned vehicles (`health_reason=9`, `clientEffects` cleanup, fire-induced ammo-rack `ammo_bay_exploded=True`).
+  - Fixed post-battle results: Efficiency tab now populates `damaged` and `interactionDetails` (`deathReason=-1` for non-kills), survivors no longer show "Destroyed by n/a", blocked damage (`potentialEnemyDamage`) and Premium / `×2` flags are emitted, `practice_slots` ghost rows are filtered out, and XP boosters no longer inflate `base_xp`.
+  - Added a `0.75 s` per-`(account, kind)` `ContainerOpenGuard` so rapid `Open ×10` clicks cannot drain multiple batches before the reward modal appears.
+  - Fixed `install_sandbox_bindings` / `install_ui_guards` clobbering installed pack XML patches (such as Voidbreaker `0x207` camo `5207` in `camouflages.xml.dvpl`; `SANDBOX_BINDINGS_VERSION` bumped `97 -> 98`).
+  - Fixed hull fall-impact double damage debounce, custom bot roster slicing on maps with `capacity > 7`, and Tank Football room timer & system goal announcements.
+
+### Русский
+
+- **Прокачка «Нулёвка», ежедневные задачи, Премиум-аккаунт и ежедневный ×2** (`solbreaker/profile.py`, `solbreaker/progression.py`, `solbreaker/quests.py`, `solbreaker/market.py`, `solbreaker/battle_rewards.py`, `solbreaker/garage.py`, `solbreaker/base.py`):
+  - Переработана **«Нулёвка»**: на старте выдаются 3 актуальных танка I уровня (`Т-26`, `Pz. II`, `M2 Light`), `500` золота, `50 000` кредитов и `1` день Премиум-аккаунта; убраны дубли `tutorial_bot`, поправлено отображение всех стартеров после сброса и возврат кредитов за платные снаряды при продаже танка и смене орудия.
+  - Добавлены нативные **ежедневные и недельные задачи (`TaskJournal`)**: 15 локализованных типов с учётом классов в ангаре и защитой от повторов, журнал новичка на I–IV уровнях с отдельным сундуком (`33008`), автопереход к стандартному недельному журналу с V уровня и прямое 3D-открытие сундуков вех.
+  - Добавлены **Премиум-аккаунт** (+50% к опыту и кредитам за бой, раздел магазина `1003` на 1/7/30 дней) и **ежедневный бонус ×2** за первую победу на танке (исправлен формат словаря `multipliedXPVehs`, ронявший клиент 11.22 при входе).
+  - Введён строгий балансировщик `±1` уровень для «Нулёвки», отображение чистого опыта от ботов в результатах и явное предупреждение об удалении техники и ресурсов прямо в заголовке оффера сброса аккаунта (RU/EN).
+- **Устойчивый автовход** (`solbreaker/login_preferences.py`, `solbreaker/base.py`):
+  - Добавлено скользящее продление `token2`, локальное хранилище `solbreaker-saved-login.json` и резервное чтение `device_data.dat.bk`, чтобы клиент не разлогинивался сам до явного выхода.
+- **Исправления 3D-мастерской** (`solbreaker/workshop/scene.py`, `solbreaker/workshop/custom_mesh.py`, `solbreaker/workshop/static/viewer.js`, `solbreaker/workshop/static/editor.js`):
+  - Исправлено исчезновение импортированных `.glb` / `.obj` деталей в клиенте 11.22 (добавлены `rb.classname = 'RenderBatch'`, `rb.sortingKey = 248`, пара instance -> parent `NMaterial` и привязка `baseRMMap`).
+  - Исправлено запекание HSV-тонировки на PBR-текстурах `_BC` (патч DX10 sRGB-форматов `72/75/78/99 -> UNORM` перед декодом Pillow).
+  - Исправлена кнопка «Вписать модель» и габариты для поднятого ствола в режиме `V`, задана минимальная ширина центрального вьюпорта `480 px` на `1280×720`, добавлено автоскрытие ошибок валидации и русская локализация ошибок парсинга `.obj` / `.glb`.
+- **Исправления боя, VFX, итогов и паков по итогам QA** (`solbreaker/arena.py`, `solbreaker/battle.py`, `solbreaker/battle_events.py`, `solbreaker/uprising.py`, `solbreaker/results.py`, `solbreaker/containers.py`, `solbreaker/packs.py`, `solbreaker/client_garage.py`, `solbreaker/client_ui.py`):
+  - Исправлен краш обоих клиентов при лечении APS у `Voidbreaker 0x207`.
+  - Исправлены невидимый «Кровавый след» в Возрождении и Sense, улетающая в небо «Цепная молния II» (кодирование относительного вектора), пропажа красной ауры Большого босса (`129`) на второй жизни и залипающий огонь/дым на возрождённом танке (`health_reason=9`, очистка `clientEffects`, `ammo_bay_exploded=True` при подрыве БК от пожара).
+  - Исправлены итоги боя: вкладка «Эффективность» теперь показывает повреждённые/уничтоженные цели (`damaged` + `interactionDetails`), выжившие не помечаются «Уничтожен игроком н/д», передаются заблокированный урон и множители Премиума / `×2`, убраны фантомные строки `practice_slots`, бустеры опыта больше не раздувают `base_xp`.
+  - Добавлена защита от повторного списания на быстрых кликах «Открыть ×10» (`ContainerOpenGuard`, окно `0.75 с`).
+  - Исправлено затирание XML-патчей установленных `.sbpack` (включая скин Voidbreaker `0x207` / `5207` в `camouflages.xml.dvpl`) при обновлении биндингов клиента (`SANDBOX_BINDINGS_VERSION` `97 -> 98`).
+  - Исправлен двойной урон от одного падения корпуса, срез слотов ботов на картах с `capacity > 7`, таймер комнаты и системные сообщения о голах в Танковом футболе.
+
 ## 0.9.2
 
 - **3D Tank Workshop freedom upgrade** (`solbreaker/workshop/`):
