@@ -789,7 +789,8 @@ class ProgressionService:
 
     def _starter_tier1_researched(self):
         active_t1 = [e for e in self._catalog_with_meta()
-                     if e['tier'] == 1 and 'tutorial_bot' not in e['key'].lower()
+                     if (e['tier'] == 1 or (e['key'] == 'other/Oth61_Pz_VM_Set' and e.get('price', 0) == 0))
+                     and 'tutorial_bot' not in e['key'].lower()
                      and not e.get('secret') and not e.get('premium') and not e.get('collectible')]
         if not active_t1:
             active_t1 = self._starter_vehicles()

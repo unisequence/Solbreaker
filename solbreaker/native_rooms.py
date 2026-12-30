@@ -627,13 +627,18 @@ class NativeRooms:
                 if numbers!=(0,0,0):raise ValueError('Unsupported leave arguments')
                 if room.owner==client.account_id and not room.arena_id:self.manager.disband(client.account_id)
                 else:self.manager.leave(client.account_id)
-            elif command in (402,403):
+            elif command==402:
                 if self.progression is None:
                     if numbers!=(1,0,0):raise ValueError('Only the first inventory vehicle is supported')
                 else:
                     if numbers[0]<=0 or numbers[1:]!=(0,0):raise ValueError('Invalid inventory vehicle')
                     self.refresh_vehicle(client.account_id,numbers[0])
-                self.manager.ready(client.account_id,command==402)
+                self.manager.ready(client.account_id,True)
+            elif command==403:
+                if numbers[1:]!=(0,0) or numbers[0]<0:raise ValueError('Invalid inventory vehicle')
+                if self.progression is not None and numbers[0]>0:
+                    self.refresh_vehicle(client.account_id,numbers[0])
+                self.manager.ready(client.account_id,False)
             elif command==404:
                 if arg2:raise ValueError('Unsupported roster flags')
                 self.manager.move(client.account_id,target,arg1)
