@@ -398,7 +398,7 @@ class UprisingTests(TestCase):
                     self.assertEqual(loss(other), 0)
                     events = arena.drain_events()
                     arc = b'\x13\x6e' + struct.pack('<II6f', primary.entity_id, 0x50000011,
-                                                     *primary.pose.position, 0., 1., 84.)
+                                                     *primary.pose.position, 0., 1., 14.)
                     self.assertIn(arc, event_messages(arena, player, events))
                     near.mad_unspotted = True
                     self.assertNotIn(arc, event_messages(arena, player, events))
@@ -958,3 +958,43 @@ class UprisingTests(TestCase):
                 arena._damage_health(bot, bot.health, player.entity_id, 2., shell_hit=False)
         arena._fixed_step(2.)
         self.assertEqual((arena.winner, arena.finish_reason, arena.finished_at), (1, 'elimination', 2.))
+
+    def test_chain_lightning_ii_wire_uses_relative_displacement_in_both_directions(self):
+        accounts = [dict(id=i, nickname=str(i), team=1 if i == 1 else 2) for i in (1, 2, 3)]
+        shell = Shell(1, 100., 100., (400.,), 0., 0., 500., 0., 500.)
+        arena = Arena(accounts, b'', SimpleNamespace(height=lambda x, z: 0.), now=1.,
+                      solo=False, room_mode=MODE)
+        self.addCleanup(arena.close)
+        for account in arena.players:
+            arena.ready(account, 1.)
+        shooter, first, second = (arena.vehicle_for(i) for i in (1, 2, 3))
+        first.health = first.max_health = second.health = second.max_health = 2000
+        shooter.pose = Pose((0., 25., -120.), 0.)
+        first.pose = Pose((-64.5, 25., -24.7), 0.)
+        second.pose = Pose((-68.8, 24., -22.5), 0.)
+        state = arena.uprising
+        with (patch.object(state._rng, 'sample', return_value=[uprising.CHAIN_LIGHTNING_II.family]),
+              patch.object(state._rng, 'choice', return_value=uprising.CHAIN_LIGHTNING_II)):
+            state.prepare_offers(shooter.entity_id)
+        state.earn(shooter.entity_id, uprising.CHAIN_LIGHTNING_II.cost)
+        state.select(shooter.entity_id, uprising.CHAIN_LIGHTNING_II.compact_id, True)
+        state.on_respawn(shooter.entity_id, now=1.)
+        arena.drain_events()
+
+        player = arena.players[1]
+        for shot_id, now, primary, victim, hit_point in (
+            (103, 7., first, second, (-64.5, 26., -24.7)),
+            (107, 14., second, first, (-68.8, 24.8, -22.5)),
+        ):
+            result = ShotResult('penetrated', None, 400)
+            arena._impact(Impact(now, shot_id, result, hit_point, None, (0., 0., 1.),
+                                 shooter.entity_id, primary.entity_id, shell, collision=True))
+            arena._advance_uprising_targeted(now + uprising.CHAIN_HOP_SECONDS, body_states(arena.vehicles))
+            events = arena.drain_events()
+            wire = event_messages(arena, player, events)
+            target_point = (victim.pose.position[0], victim.pose.position[1] + 1., victim.pose.position[2])
+            expected_disp = tuple(t - o for o, t in zip(hit_point, target_point))
+            expected_arc = 0x50000000 | ((shot_id & 0x03ffffff) << 2) | 1
+            expected = b'\x13\x6e' + struct.pack('<II6f', primary.entity_id, expected_arc,
+                                                 *hit_point, *expected_disp)
+            self.assertIn(expected, wire)

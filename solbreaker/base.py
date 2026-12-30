@@ -25,8 +25,8 @@ from .mercury import packed_blob, read_blob
 from .profile import account_snapshot, account_vehicle_delta, game_mode_descriptions
 from .catalog import synchronized_catalog, maps_configuration
 from .daily_chests import DAILY_CHESTS, DAILY_IDS
-from .containers import (STORAGE_CHESTS, XP_CERTIFICATES, opening_details, opening_reward,
-                         storage_catalog, storage_commands)
+from .containers import (ContainerOpenGuard, STORAGE_CHESTS, XP_CERTIFICATES, opening_details,
+                         opening_reward, storage_catalog, storage_commands)
 from .camouflage import ALL_MAPS_SLOT, ATTACHMENT_SLOT, battle_paint, compatible_paints
 from .garage import CAMOUFLAGE_SLOTS
 from .quests import CLAIM_COMMAND, JOURNAL_CHESTS, Journal, journal_catalog
@@ -2337,10 +2337,16 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 granted = set(drop['vehicle_cds'])
                 ids = tuple(v['id'] for v in state['vehicles'] if v['type_cd'] in granted)
             elif action in ('open', 'open_bulk', 'daily'):
+                guard = getattr(self, '_container_open_guard', None)
+                if guard is None:
+                    guard = self._container_open_guard = ContainerOpenGuard()
+                if action in ('open', 'open_bulk'):
+                    guard.check(client.account_id, key)
                 if action == 'daily':
                     drop = self.progression.open_daily(client.account_id, key, free=free)
                 elif action == 'open_bulk':
                     drop = self.progression.roll_containers_bulk(client.account_id, key, max_count=10)
+                    guard.record(client.account_id, key)
                 else:
                     drop = self.progression.roll_container(client.account_id, key)
                 state = dict(drop['snapshot'], opening=opening_details(drop))

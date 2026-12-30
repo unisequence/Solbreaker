@@ -1246,8 +1246,9 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         # Movement resumes only once the longer remaining repair completes.
         return (max(rows, key=lambda row: row[2]),) if rows else ()
 
-    def _publish_state_modifiers(self, vehicle):
-        self.emit('state_modifiers', vehicle.entity_id, modifiers=self.state_modifiers(vehicle))
+    def _publish_state_modifiers(self, vehicle, *, reapply_boss_aura=False):
+        extra = {'reapply_boss_aura': True} if reapply_boss_aura else {}
+        self.emit('state_modifiers', vehicle.entity_id, modifiers=self.state_modifiers(vehicle), **extra)
 
     _MAX_HIT_MARKS = 15
 
@@ -1662,7 +1663,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                             self.emit('ammo_rack_detonated', fire.source, vehicle.entity_id,
                                       cause='fire', at=tick.at)
                             self._damage_health(vehicle, vehicle.health, fire.source, tick.at,
-                                                shell_hit=False, ammo_detonated=True)
+                                                shell_hit=False, ammo_bay_exploded=True)
                         elif before_reload != rack.reload_speed_factor:
                             self._consumables(vehicle, max(vehicle.consumable_clock, self.simulation_time))
                 if fire.active and vehicle.alive and ready == due:
@@ -2702,6 +2703,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                           'piercings_received', 'distance', 'capture_points', 'defense_points'):
                 setattr(restored, field, getattr(previous, field))
         restored.consumable_clock = self.simulation_time
+        if (fire := self.fires.get(entity)) is not None and fire.active:
+            fire.stop(self.simulation_time)
         self.pending_ignitions.pop(entity, None)
         self.announced_fires.discard(entity)
         self.fire_hp_carry.pop(entity, None)
@@ -2901,10 +2904,11 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     if self.boss_effects is not None and self._is_boss(vehicle):
                         # Defer boss particle aura until after the client finishes rebuilding
                         # the revived model's particle tree (prevents freeze/crash on respawn).
-                        self.boss_aura_at[entity] = now + 0.5
+                        self.boss_aura_at[entity] = now + 1.0
                     if self.boss_role_picker and vehicle.account_id is not None:
                         self.emit('boss_picker', entity, state=1)
-                    respawn = dict(first=False, position=pose.position, repaired=critical+destroyed)
+                    respawn = dict(first=False, position=pose.position, repaired=critical+destroyed,
+                                   health_reason=9)
                     if self.sense_match:
                         respawn.update(max_health=vehicle.max_health, health=vehicle.health)
                     self.emit('practice_spawn', entity, **respawn)
@@ -6077,6 +6081,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             self._stop_consumables(target)
             if self.boss_effects is not None:
                 self._clear_boss_vehicle(target, at)
+            self.boss_aura_at.pop(target.entity_id, None)
             respawning = ((self.unlimited_lives or (self.practice and target.account_id is not None))
                           and target.account_id not in self.hangar_players and self._player_attached(target))
             if self.big_boss is not None and not manual_respawn:
@@ -6086,6 +6091,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self.emit('boss_lives', target.entity_id, lives=self.big_boss.lives[target.entity_id])
                 if self.big_boss.tickets:
                     self.emit('boss_score', tickets=tuple(self.big_boss.tickets))
+            elif self.boss_effects is not None and self._is_boss(target):
+                self._publish_state_modifiers(target)
             if self.uprising is not None:
                 lives = self.uprising.destroyed(target.entity_id)
                 respawning = (lives > 0 and target.account_id not in self.hangar_players
@@ -7770,7 +7777,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                             self.boss_aura_at.pop(eid, None)
                             v = self.vehicles.get(eid)
                             if v is not None and v.alive:
-                                self._publish_state_modifiers(v)
+                                self._publish_state_modifiers(v, reapply_boss_aura=True)
                 for vehicle in self.vehicles.values():
                     if vehicle.autocannon is not None and vehicle.entity_id != phased:
                         self._step_autocannon(vehicle, now, dt)

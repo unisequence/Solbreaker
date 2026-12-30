@@ -47,6 +47,9 @@ def snapshot(arena, account_id, credits=None):
             camouflage=getattr(v, 'camouflage', 0),
             custom_set=getattr(v, 'custom_set', 0),
             life_time=max(0,int((v.death_at or arena.finished_at)-arena.started))))
+        interactions = getattr(v, 'interactions', None)
+        if interactions:
+            vehicles[-1]['interactions'] = {int(tid): dict(entry) for tid, entry in interactions.items()}
         participant = arena.players.get(v.account_id)
         if participant is None:
             vehicles[-1]['xp'] = reward.vehicle_xp
@@ -87,13 +90,135 @@ def _xp_components(v, xp):
     return damage, activity, victory, base
 
 
-def _public(v, credits=0, *, participant_id):
+def _distribute(total, weights):
+    if total <= 0 or not weights:
+        return [0] * len(weights)
+    positive = [w if w > 0 else 0 for w in weights]
+    weight_sum = sum(positive)
+    if weight_sum <= 0:
+        positive = [1] * len(weights)
+        weight_sum = len(weights)
+    shares = [total * w // weight_sum for w in positive]
+    remainder = total - sum(shares)
+    if remainder > 0:
+        order = sorted(range(len(weights)),
+                       key=lambda i: (-(total * positive[i] % weight_sum), -positive[i], i))
+        for idx in order[:remainder]:
+            shares[idx] += 1
+    return shares
+
+
+def _interaction_entries(report, actor, *, allow_fallback=True):
+    explicit = actor.get('interactions')
+    if isinstance(explicit, dict) and explicit:
+        entries = {}
+        for tid, raw in explicit.items():
+            entry = dict(raw)
+            if 'death_reason' not in entry:
+                entry['death_reason'] = 0 if entry.get('kills', 0) > 0 else -1
+            entries[int(tid)] = entry
+        return entries
+    sense = report.get('battle_mode') == SENSE_MODE
+    actor_id = actor['entity_id']
+    enemies = [v for v in report['vehicles']
+               if (v['entity_id'] != actor_id if sense else v['team'] != actor['team'])]
+    damage = max(0, int(actor.get('damage', 0)))
+    direct_hits = max(0, int(actor.get('direct_hits', 0)))
+    piercings = max(0, int(actor.get('piercings', 0)))
+    kills = max(0, int(actor.get('kills', 0)))
+    if not enemies or not (damage or direct_hits or piercings or kills):
+        return {}
+    killed_by_actor = [e for e in enemies if e.get('killer') == actor_id]
+    killed_ids = {e['entity_id'] for e in killed_by_actor}
+    other_hit = [e for e in enemies if e['entity_id'] not in killed_ids and (
+        e.get('damage_received', 0) > 0 or e.get('hits_received', 0) > 0
+        or e.get('piercings_received', 0) > 0)]
+    victims = killed_by_actor + other_hit
+    if not victims:
+        if not allow_fallback:
+            return {}
+        victims = enemies[:max(1, min(kills, len(enemies)))]
+    if len(victims) == 1:
+        dmg_alloc = [damage]
+    elif killed_by_actor and damage > 0:
+        killed_caps = [max(0, int(e.get('damage_received', 0))) for e in killed_by_actor]
+        killed_cap_sum = sum(killed_caps)
+        if killed_cap_sum >= damage or not other_hit:
+            dmg_alloc = _distribute(damage, killed_caps) + [0] * len(other_hit)
+        elif killed_cap_sum > 0:
+            other_caps = [max(0, int(e.get('damage_received', 0))) for e in other_hit]
+            dmg_alloc = killed_caps + _distribute(damage - killed_cap_sum, other_caps)
+        else:
+            all_caps = [max(1, int(e.get('damage_received', 0))) for e in victims]
+            dmg_alloc = _distribute(damage, all_caps)
+    else:
+        caps = [max(0, int(e.get('damage_received', 0))) for e in victims]
+        dmg_alloc = _distribute(damage, caps)
+    hit_weights = [d if d > 0 else max(0, int(e.get('hits_received', 0)))
+                   for d, e in zip(dmg_alloc, victims)]
+    pierce_weights = [d if d > 0 else max(0, int(e.get('piercings_received', 0)))
+                      for d, e in zip(dmg_alloc, victims)]
+    hits_alloc = _distribute(direct_hits, hit_weights)
+    pierce_alloc = _distribute(piercings, pierce_weights)
+    extra_kills = max(0, kills - len(killed_ids))
+    extra_kill_ids = set()
+    if extra_kills > 0:
+        non_killed = [i for i, e in enumerate(victims) if e['entity_id'] not in killed_ids]
+        non_killed.sort(key=lambda i: (-dmg_alloc[i], i))
+        extra_kill_ids = {victims[i]['entity_id'] for i in non_killed[:extra_kills]}
+    entries = {}
+    for e, dmg, hits, pierce in zip(victims, dmg_alloc, hits_alloc, pierce_alloc):
+        eid = e['entity_id']
+        killed = eid in killed_ids or eid in extra_kill_ids
+        if not (dmg or hits or pierce or killed):
+            continue
+        entries[eid] = {
+            'damage': dmg,
+            'direct_hits': hits,
+            'piercings': pierce,
+            'death_reason': 0 if killed else -1,
+        }
+    return entries
+
+
+def _interaction_details_blob(interactions):
+    chunks = []
+    for entity_id, entry in interactions.items():
+        # VehicleInteractionDetails: omitting deathReason (2) defaults to 0 (shot),
+        # so non-kills must explicitly encode -1.
+        fields = {2: entry.get('death_reason', -1)}
+        if entry.get('spotted'):
+            fields[1] = 1
+        hits = max(0, int(entry.get('direct_hits', 0)))
+        piercings = max(0, int(entry.get('piercings', 0)))
+        damage = max(0, int(entry.get('damage', 0)))
+        if hits:
+            fields[3] = hits
+        no_damage = max(0, hits - piercings)
+        if no_damage:
+            fields[4] = no_damage
+        if piercings:
+            fields[6] = piercings
+        if damage:
+            fields[7] = damage
+        if entry.get('fire'):
+            fields[10] = int(entry['fire'])
+        detail = b''.join(pb_int(k, x) for k, x in fields.items())
+        chunks.append(pb_blob(1, pb_int(1, entity_id) + pb_blob(2, detail)))
+    return b''.join(chunks)
+
+
+def _public(v, credits=0, *, participant_id, damaged=0):
     fields = {1:v['health'], 2:credits, 4:v['shots'], 5:v['direct_hits'],
         7:v['piercings'], 8:v['damage'], 11:v['damage_received'],
         12:v['hits_received'], 13:max(0,v['hits_received']-v['piercings_received']),
         15:v['piercings_received'], 18:v['kills'], 23:v.get('mileage',0),24:v.get('life_time',0),
         101:participant_id, 102:v['team'],
         103:v['vehicle_type'], 125:v['max_health']}
+    damaged_count = v.get('damaged', damaged)
+    if damaged_count:
+        # VehiclePublicResults.damaged (17): distinct enemy vehicles damaged.
+        fields[17] = damaged_count
     if v.get('killer'):
         fields[25] = v['killer']
     if v.get('health', 0) > 0:
@@ -162,8 +287,11 @@ def protobuf(report):
         data += pb_int(12, 1) + pb_int(13, 15) + pb_int(14, 15)
     if report.get('daily_x2'):
         data += pb_int(15, 20)
+    own_interactions = _interaction_entries(report, own)
+    own_damaged = sum(1 for entry in own_interactions.values() if entry.get('damage', 0) > 0)
     data += pb_blob(8, _public(own, report['credits'],
-                             participant_id=participants[own['entity_id']])) + pb_blob(11, final_xp)
+                             participant_id=participants[own['entity_id']],
+                             damaged=own_damaged)) + pb_blob(11, final_xp)
     # Dossier v3 validates u16 version 37 and parses protobuf after four prefix
     # bytes. Missing strings make the native parser subtract 4 from zero.
     # Dossier progress is outside the current sandbox economy.
@@ -179,6 +307,11 @@ def protobuf(report):
         update += b''.join(pb_int(8, value) for value in cost)
     data += pb_blob(150,update) + pb_int(183,report['credits'])
     for v in report['vehicles']:
+        if v['entity_id'] == own['entity_id']:
+            v_damaged = own_damaged
+        else:
+            v_interactions = _interaction_entries(report, v, allow_fallback=False)
+            v_damaged = sum(1 for entry in v_interactions.values() if entry.get('damage', 0) > 0)
         if sense:
             # The stock TeamPage sorter works on one collection at a time.
             # All FFA contestants share its single visible results table. The
@@ -189,7 +322,10 @@ def protobuf(report):
         data += pb_blob(201,pb_int(1,participant) + pb_blob(2,info))
         credits = v['credits']
         data += pb_blob(301,pb_int(1,v['entity_id'])
-                        + pb_blob(2,_public(v,credits,participant_id=participant)))
+                        + pb_blob(2,_public(v,credits,participant_id=participant,damaged=v_damaged)))
+    details_blob = _interaction_details_blob(own_interactions)
+    if details_blob:
+        data += pb_blob(302, details_blob)
     return data
 
 

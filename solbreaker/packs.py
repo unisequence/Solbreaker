@@ -840,6 +840,39 @@ def list_packs(lab_or_client: Path) -> list[dict]:
     return list(_load_state(packs_root).get('packs', []))
 
 
+def reapply_pack_xml_patches(lab_or_client: Path, targets) -> list[str]:
+    """Re-apply installed packs' xml_patches for the given Data/ targets.
+
+    Used after UI/catalog overlay refreshes (such as ``install_sandbox_bindings``)
+    so pack-registered XML entries (e.g. Voidbreaker's 0x207 camouflage 5207 in
+    ``camouflages.xml.dvpl``) are preserved and self-healed if previously overwritten.
+    """
+    wanted = {t if t.startswith('Data/') else f'Data/{t}' for t in targets}
+    if not wanted:
+        return []
+    client_dir, packs_root = _resolve_paths(lab_or_client)
+    if not (packs_root / 'installed.json').is_file():
+        return []
+    state = _load_state(packs_root)
+    applied: list[str] = []
+    for record in state.get('packs', ()):
+        archive = _plain(packs_root / 'archives' / f'{record["id"]}.sbpack')
+        if not archive.is_file() or archive.stat().st_size > MAX_ARCHIVE:
+            continue
+        with archive.open('rb') as stream:
+            if file_digest(stream, 'sha256').hexdigest() != record['sha256']:
+                continue
+        manifest = inspect_pack(archive)
+        if manifest['id'] != record['id']:
+            continue
+        for patch in manifest.get('xml_patches', ()):
+            if patch['target'] in wanted:
+                _apply_xml_patch(client_dir, patch)
+                if patch['target'] not in applied:
+                    applied.append(patch['target'])
+    return applied
+
+
 def install_pack(lab_or_client: Path, pack_path: Path) -> dict:
     """Validate and install a ``.sbpack`` archive into a prepared lab/client."""
     client_dir, packs_root = _resolve_paths(lab_or_client)

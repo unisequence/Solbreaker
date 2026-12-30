@@ -221,8 +221,8 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
             result += w.vehicle_property(entity, 3, struct.pack('<h', health))
             result += w.vehicle_property(entity, 1, b'\1')
             # Refresh observers' health/appearance listeners after reviving the model.
-            result += w.health_changed(entity, health, 0,
-                                       reason=9 if getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING else 0)
+            reason = d.get('health_reason', 9 if getattr(arena, 'battle_mode', None) == uprising.GRAVITIZING else 0)
+            result += w.health_changed(entity, health, 0, reason=reason)
             # Update the roster alive flag as well as the world entity.
             # Native equipment input consults the arena's player record.
             result += w.arena_update(11, w.pb_blob(10, w.pb_blob(1, info)))
@@ -233,7 +233,7 @@ def _handle_practice(w, ctx, event, actor, own, client_actor, d):
             result += w.hit_marks_message(entity, tuple(getattr(actor, 'hit_marks', ())))
             if getattr(arena, 'sense_abilities', None) is not None:
                 result += w.vehicle_client_effects_message(arena, entity, w._sense_effects(arena, actor.entity_id))
-            elif getattr(arena, 'boss_effects', None) is not None or getattr(arena, 'hell_effects', None) is not None:
+            else:
                 result += w.vehicle_client_effects_message(arena, entity, ())
         if d.get('placed_by') == player.vehicle_id:
             result += sandbox_advertisement(arena, account_id=player.account_id, notice=TARGET_PLACED)
@@ -500,8 +500,11 @@ def _handle_weapons_and_damage(w, ctx, event, actor, own, client_actor, client_t
     elif kind == 'module_repair' and own:
         result += w.module_repair_message(event.actor, d['extra'], d['progress'], d['duration'])
     elif kind == 'state_modifiers':
-        result += w.state_modifiers_message(client_actor,
-            w._visible_modifiers(arena, player, actor, d['modifiers']))
+        modifiers = w._visible_modifiers(arena, player, actor, d['modifiers'])
+        if d.get('reapply_boss_aura') and big_boss.BOSS_AURA_MODIFIER in modifiers:
+            cleared = tuple(m for m in modifiers if m != big_boss.BOSS_AURA_MODIFIER)
+            result += w.state_modifiers_message(client_actor, cleared)
+        result += w.state_modifiers_message(client_actor, modifiers)
     elif kind == 'armor_states':
         # Arena stores a complete immutable snapshot on the event.  Every
         # observer needs it because property16 controls public geometry.
@@ -837,8 +840,7 @@ def _handle_uprising_and_mad(w, ctx, event, actor, own, client_actor, d, media):
         target = arena.vehicles.get(event.target)
         if start and target and not (mad_games.concealed(start, player.team)
                                      or mad_games.concealed(target, player.team)):
-            result += w.uprising_lightning_effect_message(vehicle_wire_id(arena, start.entity_id), d,
-                                                          relative=bool(arena.sense_match))
+            result += w.uprising_lightning_effect_message(vehicle_wire_id(arena, start.entity_id), d)
     elif kind == 'uprising_respawn':
         if own:
             result += w.uprising_offers_message(d['offers'])

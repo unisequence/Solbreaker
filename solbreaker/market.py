@@ -81,8 +81,12 @@ _DEFINITIONS = (
         "price_gold": 1,
         "color": "#af354e",
         "sprite": "~res:/Gfx/UI/BigTankIcons/ussr-T-26",
-        "ru": ("Начать «нулёвку»", "Сбросит технику, исследования, опыт, контейнеры, сертификаты, талисманы и прогресс задач за день и неделю. Останутся 3 стартовых танка I уровня (Т-26, Pz. II, M2 Light), 500 золота, 50 000 кредитов и 1 день премиум-аккаунта. Отменить сброс нельзя."),
-        "en": ("Start Zero-Start", "Resets vehicles, research, XP, containers, certificates, charms and daily and weekly mission progress. You keep 3 Tier I starter tanks (T-26, Pz. II, M2 Light), 500 gold, 50,000 credits and 1 day of Premium Account. This cannot be undone."),
+        "ru": ("Полный сброс аккаунта · удалит технику и ресурсы", "Режим «нулёвка»: сбросит технику, исследования, опыт, контейнеры, сертификаты, талисманы и прогресс задач за день и неделю. Останутся 3 стартовых танка I уровня (Т-26, Pz. II, M2 Light), 500 золота, 50 000 кредитов и 1 день премиум-аккаунта. Отменить сброс нельзя."),
+        "en": ("Full Account Reset · Wipes All Tanks & Resources", "Zero-Start mode: resets vehicles, research, XP, containers, certificates, charms and daily and weekly mission progress. You keep 3 Tier I starter tanks (T-26, Pz. II, M2 Light), 500 gold, 50,000 credits and 1 day of Premium Account. This cannot be undone."),
+        "short_description": {
+            "ru": "Удалит всю технику, ресурсы и прогресс без возможности отмены. Останутся 3 танка I уровня, 500 золота и 50 000 кредитов.",
+            "en": "Permanently wipes all vehicles, resources and progress. Leaves 3 Tier I tanks, 500 gold and 50,000 credits.",
+        },
         "add_preview": _STARTER,
     },
     # Section 1003: Premium Account (+50% battle XP & credits)
@@ -430,7 +434,11 @@ def _localization(product, lang, charms):
     if ru and product['section'] == 1002:
         # Keep thousands together when the native UI wraps the text.
         description = re.sub(r'(?<=\d) (?=\d{3}\b)', '\u00a0', description)
-    return {'name': name, 'full_description': description}
+    result = {'name': name, 'full_description': description}
+    short = product.get('short_description', {}).get(lang)
+    if short:
+        result['short_description'] = short
+    return result
 
 
 def build_batch_payload(lang='ru', origin='', *, game=None, charms=None, starter_mode=False):

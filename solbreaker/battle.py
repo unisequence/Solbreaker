@@ -220,7 +220,7 @@ def uprising_lightning_effect_message(entity, data, *, relative=True):
     start = data['start']
     end = data['end']
     if relative:
-        # TracerManager uses the second vector as the Sense beam displacement.
+        # TracerManager uses the second vector as the beam displacement.
         end = tuple(target - origin for origin, target in zip(start, end))
     return avatar_method(51, struct.pack('<II6f', entity, data['arc'], *start, *end))
 

@@ -113,7 +113,7 @@ UI_RESOURCES = (BASE_HEADER, *SHOP_RESOURCES, BASE_LOBBY, BASE_LOBBY_ACTIONS, ST
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 97
+SANDBOX_BINDINGS_VERSION = 98
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -1641,7 +1641,7 @@ def install_ui_guards(lab):
             document, sort_keys=False, allow_unicode=True, width=1 << 30).encode())
     patches[SKIP_7X7] = dvpl.encode(b'animation CONFIRM_7X7\n{\n    Event("CLOSE_NOTIFICATION");\n}\n')
     source = Path(manifest.get('source_game', game)).resolve(strict=True) / 'Data'
-    patches.update(client_garage.patches(source))
+    patches.update(client_garage.patches(lab / 'client/Data', fallback=source))
     provision_source = source / client_provisions.RESOURCE
     if provision_source.is_file():
         patches[client_provisions.RESOURCE] = client_provisions.patched_resource(provision_source)
@@ -1696,6 +1696,13 @@ def install_ui_guards(lab):
             os.replace(temporary, target)
             changed = True
         overrides[relative] = hashlib.sha256(content).hexdigest()
+    xml_targets = [rel for rel in patches if rel.endswith('.xml.dvpl')]
+    if xml_targets:
+        from . import packs
+        for rel in packs.reapply_pack_xml_patches(lab, xml_targets):
+            rel_short = rel.removeprefix('Data/')
+            overrides[rel_short] = hashlib.sha256((lab / 'client/Data' / rel_short).read_bytes()).hexdigest()
+            changed = True
     if (changed or manifest.get("ui_overrides") != overrides
             or manifest.get('sandbox_bindings_version') != SANDBOX_BINDINGS_VERSION
             or manifest.get("hidden_ui_sections") != list(HIDDEN_SECTIONS)):
@@ -1733,7 +1740,7 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
             patches[relative] = patched_resource(
                 original if use_external_source and original.is_file() else data/relative, relative)
     patches.update(sense_card_patches())
-    patches.update(client_garage.patches(source / 'Data'))
+    patches.update(client_garage.patches(data, fallback=source / 'Data'))
     if (source/'Data'/GUN_MARK).is_file():
         patches[GUN_MARK] = patched_resource(source/'Data'/GUN_MARK, GUN_MARK)
     if use_external_source:
@@ -1776,6 +1783,12 @@ def install_sandbox_bindings(lab, manifest, *, use_external_source=True):
         if target.is_symlink() or not target.is_file() or target.read_bytes() != content:
             atomic_write(target, content, replace_symlink=True)
         overrides[relative] = hashlib.sha256(content).hexdigest()
+    xml_targets = [rel for rel in patches if rel.endswith('.xml.dvpl')]
+    if xml_targets:
+        from . import packs
+        for rel in packs.reapply_pack_xml_patches(lab, xml_targets):
+            rel_short = rel.removeprefix('Data/')
+            overrides[rel_short] = hashlib.sha256((data / rel_short).read_bytes()).hexdigest()
     updated = dict(manifest, ui_overrides=overrides, sandbox_bindings_version=SANDBOX_BINDINGS_VERSION,
                    shop_ui_disabled=False)
     atomic_write(lab/'manifest.json', (json.dumps(updated, indent=2)+'\n').encode())

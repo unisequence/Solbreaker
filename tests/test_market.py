@@ -2468,6 +2468,24 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.progression.set_booster(self.account_id, MYSTERY_ITEMS['gold_booster'].name, install=False)
         self.assertEqual(self.progression.active_boosters(self.account_id), ())
 
+    def test_reset_account_offer_title_and_short_description_warn_before_full_description(self):
+        """SB-55: Reset offer (2003) title and short_description clearly warn about full wipe."""
+        for lang, title_terms, short_terms in (
+            ('ru', ('сброс аккаунта', 'технику', 'ресурсы'), ('удалит', 'отмены')),
+            ('en', ('full account reset', 'tanks', 'resources'), ('wipes', 'vehicles', 'resources')),
+        ):
+            payload = build_batch_payload(lang)
+            offer = next(p for p in payload['data']['products'] if p['id'] == 2003)
+            loc = offer['localizations'][lang]
+            name_lower = loc['name'].lower()
+            short_lower = loc.get('short_description', '').lower()
+            full_lower = loc['full_description'].lower()
+            for term in title_terms:
+                self.assertIn(term, name_lower, f'Missing {term!r} in {lang} title: {loc["name"]!r}')
+            for term in short_terms:
+                self.assertIn(term, short_lower, f'Missing {term!r} in {lang} short_description')
+            self.assertTrue(full_lower)
+
 
 if __name__ == '__main__':
     unittest.main()

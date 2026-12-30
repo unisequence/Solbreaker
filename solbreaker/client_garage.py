@@ -38,10 +38,12 @@ def _seasonal_shop(root):
                 description.text = '#vehicle_customization:Camouflage/Universal/Descr'
 
 
-def patches(data):
+def patches(data, fallback=None):
     result = {}
     for relative, edit in ((WAR_DUCK, _duck_tree), (CAMOUFLAGES, _seasonal_shop)):
         path = data / relative
+        if not path.is_file() and fallback is not None:
+            path = fallback / relative
         if path.is_file():
             root = ET.fromstring(dvpl.read(path))
             edit(root)

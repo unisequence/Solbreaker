@@ -1,4 +1,5 @@
 """Blitz 11.22 storage. GGM product IDs, server kinds and stuff IDs are distinct."""
+import time
 from typing import NamedTuple
 
 from . import black_boxes as black
@@ -192,6 +193,33 @@ RECEIPT = {
 
 
 BULK_OPEN_MAX = 10
+BULK_OPEN_COOLDOWN = 0.75
+
+
+class ContainerOpenGuard:
+    """Short per-account/per-chest cooldown after a bulk open to block rapid double-click drains."""
+
+    def __init__(self, cooldown=BULK_OPEN_COOLDOWN, *, clock=time.monotonic):
+        self.cooldown = float(cooldown)
+        self._clock = clock
+        self._recent = {}
+
+    def check(self, account_id, kind):
+        if self.cooldown <= 0:
+            return
+        now = self._clock()
+        last = self._recent.get((account_id, kind))
+        if last is not None and now - last < self.cooldown:
+            raise ValueError('Container opening is already in progress')
+
+    def record(self, account_id, kind):
+        if self.cooldown <= 0:
+            return
+        now = self._clock()
+        self._recent[(account_id, kind)] = now
+        if len(self._recent) > 256:
+            cutoff = now - self.cooldown
+            self._recent = {k: ts for k, ts in self._recent.items() if ts > cutoff}
 
 
 def storage_commands():

@@ -227,5 +227,91 @@ class RemovedPackResilienceTests(unittest.TestCase):
         self.assertIn(529, states)
 
 
+class VoidbreakerCamoPackPreservationTests(unittest.TestCase):
+    """SB-46: install_sandbox_bindings and client_garage must preserve/restore camo 5207."""
+
+    _STOCK_CAMOS = (
+        b'<root><camouflages>'
+        b'<sand_std><id>101</id><script>Camouflage</script><group>standard</group>'
+        b'<kind>desert</kind><notInShop>false</notInShop><description>orig</description></sand_std>'
+        b'</camouflages></root>'
+    )
+    _VB_CAMO_XML = (
+        '<skin_voidbreaker_0x207>'
+        '<id>5207</id><userString>#vehicle_customization:camouflage/skin_voidbreaker_0x207/Name</userString>'
+        '<description>#vehicle_customization:Camouflage/Universal/Skin/Descr</description>'
+        '<icon>~res:/Gfx/UI/BigTankIcons/other-Oth_Voidbreaker_207.txt</icon>'
+        '<category>free-zero-mask</category><group>legendary</group>'
+        '<kind>desert summer winter</kind><notInShop>false</notInShop>'
+        '<script>Camouflage</script><unlockCostCategory>legendary-skins-gold</unlockCostCategory>'
+        '<vehicleFilter><include><vehicle><name>other:Oth_Voidbreaker</name></vehicle></include></vehicleFilter>'
+        '</skin_voidbreaker_0x207>'
+    )
+    _OTHER_LIST_XML = (
+        b'<root><Oth_Voidbreaker><id>207</id><tags>heavyTank</tags><level>10</level></Oth_Voidbreaker></root>'
+    )
+
+    def test_client_garage_patches_and_pack_replay_preserve_and_heal_camo_5207(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import xml.etree.ElementTree as ET
+        from solbreaker import camouflage, client_garage, dvpl, packs
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_data = root / 'stock' / 'Data'
+            lab = root / 'lab'
+            client_data = lab / 'client' / 'Data'
+            camos_rel = client_garage.CAMOUFLAGES
+            (source_data / camos_rel).parent.mkdir(parents=True)
+            (source_data / camos_rel).write_bytes(dvpl.encode(self._STOCK_CAMOS))
+            (client_data / camos_rel).parent.mkdir(parents=True)
+            (client_data / camos_rel).write_bytes(dvpl.encode(self._STOCK_CAMOS))
+            other_list = client_data / 'XML/item_defs/vehicles/other/list.xml.dvpl'
+            other_list.parent.mkdir(parents=True)
+            other_list.write_bytes(dvpl.encode(self._OTHER_LIST_XML))
+
+            pack_path = packs.build_pack(
+                root / 'voidbreaker.sbpack',
+                pack_id='voidbreaker',
+                name='Voidbreaker',
+                version='1.3',
+                scope='shared',
+                xml_patches=[{
+                    'target': f'Data/{camos_rel}',
+                    'op': 'upsert_child',
+                    'parent': 'camouflages',
+                    'tag': 'skin_voidbreaker_0x207',
+                    'xml': self._VB_CAMO_XML,
+                }],
+            )
+            packs.install_pack(lab, pack_path)
+
+            # 1. client_garage.patches(client_data, fallback=source_data) must preserve 5207
+            #    while still applying _seasonal_shop to stock standard paints.
+            patched = client_garage.patches(client_data, fallback=source_data)
+            parsed = ET.fromstring(dvpl.decode(patched[camos_rel]))
+            self.assertEqual(parsed.findtext('camouflages/skin_voidbreaker_0x207/id'), '5207')
+            self.assertEqual(parsed.findtext('camouflages/sand_std/kind'), 'desert summer winter')
+
+            # 2. Simulate a previously clobbered lab (overwritten from stock without 5207):
+            #    reapply_pack_xml_patches must self-heal camouflages.xml.dvpl.
+            (client_data / camos_rel).write_bytes(dvpl.encode(self._STOCK_CAMOS))
+            reapplied = packs.reapply_pack_xml_patches(lab, [camos_rel])
+            self.assertEqual(reapplied, [f'Data/{camos_rel}'])
+
+            healed = ET.fromstring(dvpl.read(client_data / camos_rel))
+            self.assertEqual(healed.findtext('camouflages/skin_voidbreaker_0x207/id'), '5207')
+
+            # 3. Server camouflage catalog sees skin_voidbreaker_0x207 (1333240) for Oth_Voidbreaker.
+            camouflage._paint_catalog.cache_clear()
+            camouflage._vehicle_tags_and_tier.cache_clear()
+            vb_type_cd = (207 << 8) | (10 << 4) | 1  # nation index 10 ('other')
+            from unittest.mock import patch
+            with patch.object(camouflage, 'vehicle_key', return_value=('other', 'Oth_Voidbreaker')):
+                paints = camouflage.compatible_paints(lab / 'client', vb_type_cd)
+            self.assertEqual(paints.get('skin_voidbreaker_0x207'), (5207 << 8) | 0xf8)
+
+
 if __name__ == '__main__':
     unittest.main()
