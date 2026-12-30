@@ -1661,7 +1661,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                         if rack.destroyed:
                             self.emit('ammo_rack_detonated', fire.source, vehicle.entity_id,
                                       cause='fire', at=tick.at)
-                            self._damage_health(vehicle, vehicle.health, fire.source, tick.at, shell_hit=False)
+                            self._damage_health(vehicle, vehicle.health, fire.source, tick.at,
+                                                shell_hit=False, ammo_detonated=True)
                         elif before_reload != rack.reload_speed_factor:
                             self._consumables(vehicle, max(vehicle.consumable_clock, self.simulation_time))
                 if fire.active and vehicle.alive and ready == due:
@@ -6203,17 +6204,30 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
         """Apply contact-episode fractions through the normal HP/death path."""
         if self.gravity_mode or getattr(self, 'football_rules', None) is not None:
             return
+        peaks = getattr(self, '_fall_impact_peaks', None)
+        if peaks is None:
+            peaks = self._fall_impact_peaks = {}
         for impact in impacts:
             vehicle = self.vehicles[impact['entity']]
             if not vehicle.alive or self._protected_jump_contact(vehicle.entity_id):
                 continue
+            fraction = float(impact['fraction'])
+            prev_at, prev_peak = peaks.get(vehicle.entity_id, (-1e9, 0.0))
+            if at - prev_at <= 0.35:
+                if fraction <= prev_peak:
+                    continue
+                effective_fraction = fraction - prev_peak
+                peaks[vehicle.entity_id] = (at, fraction)
+            else:
+                effective_fraction = fraction
+                peaks[vehicle.entity_id] = (at, fraction)
             clipped = 0
             if getattr(vehicle.definition, 'name', '') == _A10:
                 clipped = self._apply_a10_part_damage(
                     vehicle, impact.get('point'), float(impact.get('speed', 0.0)), is_impact=True,
                     local_point=impact.get('local_point'),
                 )
-            raw = vehicle.max_health*impact['fraction'] + self.fall_hp_carry.get(vehicle.entity_id,0.)
+            raw = vehicle.max_health*effective_fraction + self.fall_hp_carry.get(vehicle.entity_id,0.)
             damage = math.floor(raw+.5)
             # Carry only fractional HP. A structural damage cap forgives
             # the excess, it must never become debt on the next contact.

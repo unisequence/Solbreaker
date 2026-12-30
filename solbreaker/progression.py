@@ -1381,8 +1381,20 @@ class ProgressionService:
         if research.credits is None or research.gold is not None:
             raise ValueError('Only ordinary credit vehicles can be sold in this sandbox')
         from .catalog import vehicle_sale_credits
+        ammo_refund = 0
+        prefs = self.garage._prefs(account_id, inventory_id)
+        if prefs is not None:
+            free = prefs.get('free', {})
+            shells = vehicle.get('shells', ())
+            for cd, count in zip(shells[::2], shells[1::2]):
+                paid = max(0, int(count) - int(free.get(cd, 0)))
+                if paid > 0:
+                    try:
+                        ammo_refund += _shell_refund_credits(self.game, cd) * paid
+                    except (KeyError, ValueError):
+                        pass
         return self.garage.sell_vehicle(
-            account_id, inventory_id, vehicle_sale_credits(research.credits),
+            account_id, inventory_id, vehicle_sale_credits(research.credits) + ammo_refund,
             expected_descriptor=vehicle['descriptor'], operation_id=operation_id)
 
     def _module_steps(self, research, modules, researched):
@@ -1494,14 +1506,33 @@ class ProgressionService:
             credits_cost=sum(m.credits for m in modules if m.tag != getattr(current, m.slot)),
             operation_request=request)
 
+    def _gun_change_ammo_refund(self, account_id, vehicle, new_inventory):
+        if vehicle['descriptor'][24:28] == new_inventory['descriptor'][24:28]:
+            return 0
+        prefs = self.garage._prefs(account_id, vehicle['id'])
+        if prefs is None:
+            return 0
+        free = prefs.get('free', {})
+        shells = vehicle.get('shells', ())
+        refund = 0
+        for cd, count in zip(shells[::2], shells[1::2]):
+            paid = max(0, int(count) - int(free.get(cd, 0)))
+            if paid > 0:
+                try:
+                    refund += _shell_refund_credits(self.game, cd) * paid
+                except (KeyError, ValueError):
+                    pass
+        return refund
+
     def install(self, account_id, inventory_id, slot, tag, operation_id=None):
         plan = self._plan_install(self.prepare(account_id), inventory_id, slot, tag)
         vehicle, definition = plan['vehicle'], plan['definition']
+        refund = self._gun_change_ammo_refund(account_id, vehicle, definition.inventory)
         return self.garage.install_configuration(
             account_id, vehicle['id'], definition.inventory,
             configuration=asdict(definition.configuration),
             required_research=(plan['target_cd'],),
-            credits_cost=plan['credits_cost'], operation_id=operation_id,
+            credits_cost=plan['credits_cost'], credits_refund=refund, operation_id=operation_id,
             expected_descriptor=vehicle['descriptor'], operation_request=plan['operation_request'])
 
     def research_and_install(self, account_id, inventory_id, slot, tag, operation_id=None, *, paired_cd=0):
@@ -1509,10 +1540,12 @@ class ProgressionService:
         plan = self._plan_install(self.prepare(account_id), inventory_id, slot, tag,
                                   paired_cd=paired_cd, research_modules=True)
         vehicle, definition = plan['vehicle'], plan['definition']
+        refund = self._gun_change_ammo_refund(account_id, vehicle, definition.inventory)
         *prior, (target, cost, parents) = plan['steps']
         return self.garage.research_and_install(
             account_id, vehicle['id'], definition.inventory,
             configuration=asdict(definition.configuration), item_cd=target, xp_cost=cost,
             prerequisites=parents, prior_research=prior, credits_cost=plan['credits_cost'],
-            operation_id=operation_id, expected_descriptor=vehicle['descriptor'],
+            credits_refund=refund, operation_id=operation_id,
+            expected_descriptor=vehicle['descriptor'],
             operation_request=dict(plan['operation_request'], op='research_and_install'))

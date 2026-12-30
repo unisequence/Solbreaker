@@ -39,6 +39,7 @@ def snapshot(arena, account_id, credits=None):
             economy=asdict(reward),
             damage=v.damage, kills=v.kills, direct_hits=v.direct_hits,
             piercings=v.piercings, damage_received=v.damage_received,
+            blocked_damage=getattr(v, 'blocked_damage', 0),
             hits_received=v.hits_received, piercings_received=v.piercings_received,
             killer=v.killer, mileage=int(v.distance),
             capture_points=getattr(v, 'capture_points', 0),
@@ -52,11 +53,15 @@ def snapshot(arena, account_id, credits=None):
         elif (participant.inventory_id is not None
                 and v.account_id not in getattr(arena, 'training_swappers', ())):
             vehicles[-1].update(xp=reward.vehicle_xp, free_xp=reward.free_xp)
+    own_veh = arena.vehicle_for(account_id)
     report = dict(unique_id=arena.unique_id, account_id=account_id,
         vehicle_id=player.vehicle_id, team=viewer_team(arena, player, player.team),
         arena_type=getattr(arena, 'client_map_id', arena.map_id), bonus_type=2,
         created=int(arena.created_at), duration=max(0, int(arena.finished_at-arena.started)),
-        winner=viewer_winner(arena, player, arena.winner), reason=arena.finish_reason, credits=credits, vehicles=vehicles)
+        winner=viewer_winner(arena, player, arena.winner), reason=arena.finish_reason, credits=credits,
+        is_premium=bool(getattr(own_veh, 'premium_account', False)),
+        daily_x2=bool(getattr(own_veh, 'daily_x2', False) and arena.winner == player.team),
+        vehicles=vehicles)
     if getattr(arena, 'battle_mode', None) in BATTLE_CLIENT_MODES:
         report['battle_mode'] = arena.battle_mode
         if arena.battle_mode == uprising.GRAVITIZING:
@@ -91,6 +96,14 @@ def _public(v, credits=0, *, participant_id):
         103:v['vehicle_type'], 125:v['max_health']}
     if v.get('killer'):
         fields[25] = v['killer']
+    if v.get('health', 0) > 0:
+        # BattleResultsVehicle.deathReason (105): -1 = survived; omitting defaults to 0 (shot).
+        fields[105] = -1
+    elif not v.get('killer'):
+        fields[105] = 4
+    if v.get('blocked_damage'):
+        # BattleResultsVehicle.potentialEnemyDamage (117): armor-blocked damage in stats.
+        fields[117] = v['blocked_damage']
     if v.get('capture_points'):
         fields[21] = v['capture_points']
     if v.get('defense_points'):
@@ -145,6 +158,10 @@ def protobuf(report):
                   13:free, 14:free, 17:no_modifiers, 18:xp, 19:xp, 20:free, 21:free}
         final_xp = b''.join(pb_int(k,v) for k,v in fields.items())
         data += pb_int(137,free)+pb_int(181,xp)+pb_int(182,free)
+    if report.get('is_premium'):
+        data += pb_int(12, 1) + pb_int(13, 15) + pb_int(14, 15)
+    if report.get('daily_x2'):
+        data += pb_int(15, 20)
     data += pb_blob(8, _public(own, report['credits'],
                              participant_id=participants[own['entity_id']])) + pb_blob(11, final_xp)
     # Dossier v3 validates u16 version 37 and parses protobuf after four prefix

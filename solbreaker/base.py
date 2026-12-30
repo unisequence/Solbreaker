@@ -1261,7 +1261,34 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                                   **({'target_id':event.target} if event.target else {}), **data)
 
     def _flush_arena_results(self, arena, events):
-        for result in arena.results():
+        pending_results = list(arena.results())
+        progression = getattr(self, 'progression', None)
+        prepared_bonuses = {}
+        if progression is not None and pending_results:
+            now_ts = int(time.time())
+            for r in pending_results:
+                if r.account_id in arena.recorded_accounts or r.inventory_id is None:
+                    continue
+                v = arena.vehicle_for(r.account_id)
+                if v is None:
+                    continue
+                prog = self.server.accounts.store.get(r.account_id).progress
+                has_prem = int(prog.get('premium_expiry', 0) or 0) > now_ts
+                boosts = progression.active_boosters(r.account_id)
+                v_cd = int.from_bytes(v.descriptor[:2], 'little') if len(getattr(v, 'descriptor', b'')) >= 2 else None
+                has_x2 = r.won and v_cd is not None and v_cd not in progression.garage.daily_x2_used(r.account_id)
+                changed = False
+                if has_prem and not v.premium_account:
+                    v.premium_account = True
+                    changed = True
+                if has_x2 and not v.daily_x2:
+                    v.daily_x2 = True
+                    changed = True
+                if boosts and not v.active_boosters:
+                    v.active_boosters = boosts
+                    changed = True
+                prepared_bonuses[r.account_id] = (boosts, v_cd if has_x2 else None, changed)
+        for result in pending_results:
             if result.account_id in arena.recorded_accounts:
                 continue
             retry = getattr(arena, '_settlement_retry', {})
@@ -1270,32 +1297,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             try:
                 from .results import snapshot
                 from .battle_rewards import battle_gold, booster_gold
-                active_boosters = ()
-                daily_x2_type_cd = None
                 vehicle = arena.vehicle_for(result.account_id)
-                progression = getattr(self, 'progression', None)
-                if result.inventory_id is not None and progression is not None:
-                    progress = self.server.accounts.store.get(result.account_id).progress
-                    has_premium = int(progress.get('premium_expiry', 0) or 0) > int(time.time())
-                    active_boosters = progression.active_boosters(result.account_id)
-                    v_type_cd = (int.from_bytes(vehicle.descriptor[:2], 'little')
-                                 if vehicle is not None and len(getattr(vehicle, 'descriptor', b'')) >= 2 else None)
-                    has_daily_x2 = (result.won and v_type_cd is not None
-                                    and v_type_cd not in progression.garage.daily_x2_used(result.account_id))
-                    if has_daily_x2:
-                        daily_x2_type_cd = v_type_cd
-                    changed_reward = False
-                    if has_premium and not vehicle.premium_account:
-                        vehicle.premium_account = True
-                        changed_reward = True
-                    if has_daily_x2 and not vehicle.daily_x2:
-                        vehicle.daily_x2 = True
-                        changed_reward = True
-                    if active_boosters and not vehicle.active_boosters:
-                        vehicle.active_boosters = active_boosters
-                        changed_reward = True
-                    if changed_reward:
-                        result = replace(result, reward=vehicle.battle_reward(result.won))
+                active_boosters, daily_x2_type_cd, changed_reward = prepared_bonuses.get(
+                    result.account_id, ((), None, False))
+                if changed_reward and vehicle is not None:
+                    result = replace(result, reward=vehicle.battle_reward(result.won))
                 report = snapshot(arena,result.account_id)
                 rewards = {}
                 if result.inventory_id is not None:

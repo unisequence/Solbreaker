@@ -1732,6 +1732,8 @@ class GarageStore:
                     (account_id, type_cd)).fetchone():
                 raise ValueError('Vehicle is not researched')
             ctx.charge(credits_cost)
+        if credits_refund:
+            ctx.progress['credits'] = min(MAX_INT, ctx.progress['credits'] + credits_refund)
             self._grant(ctx, type_cd, descriptor, shells, configuration, (*items, type_cd))
         return self._run(account_id, operation_id, request, action)
 
@@ -1834,6 +1836,8 @@ class GarageStore:
             if require_previous_levels and current['unlocked'] & required != required:
                 raise ValueError('Unlock all slots of the previous levels first')
             ctx.charge(credits_cost)
+        if credits_refund:
+            ctx.progress['credits'] = min(MAX_INT, ctx.progress['credits'] + credits_refund)
             current['unlocked'] |= 1 << slot
             current['devices'][slot] = device_tag
             self._save_loadout(account_id, inventory_id, current)
@@ -1841,21 +1845,22 @@ class GarageStore:
         return self._run(account_id, operation_id, request, action)
 
     def install_configuration(self, account_id, inventory_id, inventory, *, configuration,
-                              required_research=(), credits_cost=0, operation_id=None,
+                              required_research=(), credits_cost=0, credits_refund=0, operation_id=None,
                               expected_descriptor=None, operation_request=None):
         spec, request = self._install_spec(
             inventory_id, inventory, configuration, required_research, credits_cost,
             expected_descriptor, operation_request)
+        refund = _int(credits_refund, 'credits_refund')
 
         def action(ctx):
             self._require(ctx)
-            self._install(ctx, inventory_id, *spec)
+            self._install(ctx, inventory_id, *spec, credits_refund=refund)
         return self._run(account_id, operation_id, request, action)
 
     def research_and_install(self, account_id, inventory_id, inventory, *, configuration, item_cd,
                              xp_cost, prerequisites=(), allow_free_xp=True, credits_cost=0,
-                             operation_id=None, expected_descriptor=None, operation_request=None,
-                             prior_research=()):
+                             credits_refund=0, operation_id=None, expected_descriptor=None,
+                             operation_request=None, prior_research=()):
         """Research the module set in dependency order and install it in one transaction."""
         primary = self._research_spec(item_cd, xp_cost, prerequisites, allow_free_xp)
         prior = tuple(self._research_spec(cd, cost, parents, allow_free_xp)
@@ -1865,6 +1870,7 @@ class GarageStore:
             inventory_id, inventory, configuration, tuple(row[0] for row in research),
             credits_cost, expected_descriptor,
             operation_request, op='research_and_install')
+        refund = _int(credits_refund, 'credits_refund')
         if operation_request is None:
             request.update(xp_cost=primary[1], prerequisites=primary[2],
                            allow_free_xp=primary[3])
@@ -1875,7 +1881,7 @@ class GarageStore:
             self._require(ctx)
             for row in research:
                 self._research(ctx, inventory_id, *row)
-            self._install(ctx, inventory_id, *spec)
+            self._install(ctx, inventory_id, *spec, credits_refund=refund)
         return self._run(account_id, operation_id, request, action)
 
     @staticmethod
@@ -1899,7 +1905,7 @@ class GarageStore:
                 expected_descriptor), request
 
     def _install(self, ctx, inventory_id, descriptor, shells, derived, configuration, required,
-                 credits_cost, expected_descriptor):
+                 credits_cost, expected_descriptor, *, credits_refund=0):
         account_id = ctx.account_id
         vehicle = self._vehicle(ctx, inventory_id)
         if vehicle['type_cd'] != derived:
@@ -1938,6 +1944,8 @@ class GarageStore:
                              if min(prefs['free'].get(cd, 0), count) > 0}
             self._save_prefs(account_id, inventory_id, prefs)
         ctx.charge(credits_cost)
+        if credits_refund:
+            ctx.progress['credits'] = min(MAX_INT, ctx.progress['credits'] + credits_refund)
         self.db.execute('UPDATE garage_vehicles SET descriptor=?,shells=?,configuration=? '
                         'WHERE account_id=? AND inventory_id=?',
                         (descriptor, _dump(shells), _dump(configuration), account_id, inventory_id))

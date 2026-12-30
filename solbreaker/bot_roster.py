@@ -386,7 +386,7 @@ def select_room_bot_roster(game, player_definition, *, teams, bot_counts, seed, 
 def custom_bot_roster(game, player, setup, *, capacity, seed, large_counts=None):
     from .battle_setup import AUTOMATIC, EMPTY
     if large_counts is None:
-        slots = {1: setup.slots[:capacity-1], 2: setup.slots[6:6+capacity]}
+        slots = {1: setup.slots[:min(6, capacity-1)], 2: setup.slots[6:6+min(7, capacity)]}
     else:
         slots = {team: tuple(AUTOMATIC if slot == EMPTY else slot
                              for slot in setup.team_slots(team)[:count])

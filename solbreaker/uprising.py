@@ -487,7 +487,7 @@ class BattleState:
                 if other.end > mark.end:
                     mark = other
             effects.append((MARK_EFFECT, MARK_EFFECT, mark.start, mark.end))
-        if self.gravitizing and (curse := self.curses.get(entity)):
+        if (curse := self.curses.get(entity)):
             effects.append((CURSE_EFFECT, CURSE_EFFECT, curse.start, curse.end))
         return tuple(effects)
 

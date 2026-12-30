@@ -28,6 +28,8 @@ FINISH_REASONS = {'capture': 2, 'timeout': 3, 'supremacy': 6, 'supremacy_timeout
 
 
 def varint(value):
+    if value < 0:
+        value &= 0xFFFFFFFFFFFFFFFF
     result = bytearray()
     while value > 127:
         result.append((value & 127) | 128)
