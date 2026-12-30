@@ -6212,15 +6212,18 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if not vehicle.alive or self._protected_jump_contact(vehicle.entity_id):
                 continue
             fraction = float(impact['fraction'])
-            prev_at, prev_peak = peaks.get(vehicle.entity_id, (-1e9, 0.0))
-            if at - prev_at <= 0.35:
-                if fraction <= prev_peak:
-                    continue
-                effective_fraction = fraction - prev_peak
-                peaks[vehicle.entity_id] = (at, fraction)
-            else:
+            if getattr(vehicle.definition, 'flight_kind', ''):
                 effective_fraction = fraction
-                peaks[vehicle.entity_id] = (at, fraction)
+            else:
+                prev_at, prev_peak = peaks.get(vehicle.entity_id, (-1e9, 0.0))
+                if at - prev_at <= 0.35:
+                    if fraction <= prev_peak:
+                        continue
+                    effective_fraction = fraction - prev_peak
+                    peaks[vehicle.entity_id] = (at, fraction)
+                else:
+                    effective_fraction = fraction
+                    peaks[vehicle.entity_id] = (at, fraction)
             clipped = 0
             if getattr(vehicle.definition, 'name', '') == _A10:
                 clipped = self._apply_a10_part_damage(

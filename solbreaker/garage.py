@@ -584,7 +584,7 @@ class GarageStore:
                     xp_certificates=self.xp_certificates(account_id),
                     mystery_items=self.mystery_items(account_id),
                     active_boosters=self.active_boosters(account_id),
-                    daily_x2_used=self.daily_x2_used(account_id),
+                    daily_x2_used=list(self.daily_x2_used(account_id)),
                     researched=research, vehicles=vehicles,
                     type_xp=[dict(type_cd=k, xp=type_xp[k]) for k in sorted(type_xp)])
 
@@ -1836,8 +1836,6 @@ class GarageStore:
             if require_previous_levels and current['unlocked'] & required != required:
                 raise ValueError('Unlock all slots of the previous levels first')
             ctx.charge(credits_cost)
-        if credits_refund:
-            ctx.progress['credits'] = min(MAX_INT, ctx.progress['credits'] + credits_refund)
             current['unlocked'] |= 1 << slot
             current['devices'][slot] = device_tag
             self._save_loadout(account_id, inventory_id, current)
