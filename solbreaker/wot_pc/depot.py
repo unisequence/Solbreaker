@@ -1,6 +1,7 @@
 """Download the package families used by the importer from Steam's regional WoT depot."""
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import is_zipfile
@@ -101,7 +102,8 @@ def resolve_packages_dir(path):
 def download_packages(cache, *, downloader=None, run_command=None):
     """Let Steam select the account's regional depot and validate cached chunks."""
     cache = Path(cache).expanduser().resolve()
-    executable = downloader or bundled_downloader()
+    executable = (downloader or bundled_downloader()
+                  or shutil.which('DepotDownloader') or shutil.which('depotdownloader'))
     if not executable:
         raise ValueError('DepotDownloader not found. Use a launcher package that includes it.')
 

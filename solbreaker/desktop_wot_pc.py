@@ -101,7 +101,7 @@ class RequiredAssetsDialog(QDialog):
         self.setMinimumWidth(640)
         layout = QVBoxLayout(self)
         layout.addWidget(label(tr('Дополнительные танки World of Tanks'), 'heading'))
-        layout.addWidget(label(tr('Опциональное дополнение (6 веток из World of Tanks, первая загрузка ~22 ГБ). '
+        layout.addWidget(label(tr('Опциональное дополнение (7 веток из World of Tanks, первая загрузка ~22 ГБ). '
                                   'Без него игра запустится на базовых танках Blitz 11.22, но при подключении к серверам '
                                   'с танками WoT или открытии таких реплеев возможна несовместимость.\n'
                                   'Если у тебя уже установлен World of Tanks, можно выбрать его папку res/packages.'), 'muted'))
