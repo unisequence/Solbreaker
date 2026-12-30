@@ -1,6 +1,7 @@
 """Install and check the client assets required by the WoT PC vehicle roster."""
 from contextlib import suppress
 from functools import lru_cache
+import os
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree
@@ -259,6 +260,8 @@ def retire_import_packages(lab, *, cache=None):
     inspect only the lab's own cache. External caches are eligible only in
     the installer that just used them. Audio is still used to repair banks.
     """
+    if os.environ.get('SOLBREAKER_KEEP_WOT_CACHE', '').strip().lower() in ('1', 'true', 'yes', 'on'):
+        return 0
     from ..housekeeping import single_file
     from ..platform_io import directory_identity
     from .depot import PACKAGE_GROUPS, find_cached_packages
