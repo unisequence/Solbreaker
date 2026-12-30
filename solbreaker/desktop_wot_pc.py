@@ -235,6 +235,7 @@ class RequiredAssetsDialog(QDialog):
         self.worker.start()
 
     def report(self, text):
+        self.steam_error = ''
         self.qr.hide()
         self.progress.setRange(0, 0)
         self.status.setText(tr(text))
@@ -297,7 +298,7 @@ class RequiredAssetsDialog(QDialog):
             return
         self.qr.hide()
         self.progress.hide()
-        hint = friendly_depot_error(self.steam_error, app_name='WoT Blitz')
+        hint = friendly_depot_error(self.steam_error, app_name='World of Tanks')
         message = tr(hint) if hint else tr(worker.error)
         self.log_panel.expand()
         if self.steam_error and self.steam_error not in message:
@@ -523,7 +524,7 @@ class RestoreStockExeDialog(QDialog):
             return
         self.qr.hide()
         self.progress.hide()
-        hint = friendly_depot_error(self.steam_error, app_name='WoT Blitz')
+        hint = friendly_depot_error(self.steam_error, app_name='World of Tanks')
         message = tr(hint) if hint else tr(worker.error)
         self.log_panel.expand()
         if self.steam_error and self.steam_error not in message:

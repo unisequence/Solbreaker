@@ -15,6 +15,7 @@ PACKAGE_PREFIX_RE = r'(?:[a-z0-9_-]+/)?res/packages'
 PACKAGE_GROUPS = {
     'scripts': re.compile(r'scripts\.pkg', re.IGNORECASE),
     'audioww': re.compile(r'audioww(?:-part\d+)?\.pkg', re.IGNORECASE),
+    'shared_content': re.compile(r'shared_content(?:-part\d+)?\.pkg', re.IGNORECASE),
     **{f'vehicles_level_{level:02d}': re.compile(
         rf'vehicles_level_{level:02d}(?:-part\d+)?\.pkg', re.IGNORECASE)
        for level in range(6, 11)},
