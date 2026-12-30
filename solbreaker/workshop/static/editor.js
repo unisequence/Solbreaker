@@ -142,18 +142,51 @@ function options(control, choices, value) {
     control.replaceChildren(...choices.map(([id,text]) => new Option(text,id)));
     control.value = value;
 }
-function notify(text, error = false) {
+let noticeSource = '';
+function notify(text, error = false, source = '') {
     clearTimeout(errorTimer);
+    noticeSource = error ? source : '';
     $('message').textContent = text;
     $('notice').classList.toggle('error',error);
     $('notice').hidden = false;
     if (!error) errorTimer = setTimeout(() => $('notice').hidden = true, 6200);
 }
+function clearValidationNotice() {
+    if (noticeSource === 'validation') {
+        noticeSource = '';
+        $('notice').hidden = true;
+    }
+}
+const IMPORT_ERRORS_RU = [
+    ['Model file must be', 'Файл модели пустой или превышает лимит 16 МБ.'],
+    ['Model file exceeds', 'Файл модели превышает лимит 16 МБ.'],
+    ['Only .glb', 'Поддерживаются только файлы .glb (glTF 2.0) и .obj.'],
+    ['Invalid GLB header', 'Некорректный заголовок GLB — файл повреждён или не является glTF 2.0.'],
+    ['Unsupported glTF version or truncated GLB', 'Неподдерживаемая версия glTF или обрезанный файл GLB.'],
+    ['Invalid GLB JSON chunk', 'Повреждённый JSON-блок внутри файла GLB.'],
+    ['GLB contains no meshes', 'В файле GLB нет 3D-сеток.'],
+    ['GLB contains no triangle primitives', 'В файле GLB нет треугольной геометрии.'],
+    ['OBJ contains invalid vertex coordinates', 'В OBJ некорректные координаты вершин (ожидаются числа).'],
+    ['OBJ contains invalid texture coordinates', 'В OBJ некорректные текстурные координаты (ожидаются числа).'],
+    ['OBJ contains invalid normal coordinates', 'В OBJ некорректные нормали (ожидаются числа).'],
+    ['OBJ contains invalid face indices', 'В OBJ некорректные индексы граней (ожидаются целые числа).'],
+    ['OBJ face vertex index out of range', 'В OBJ индекс вершины грани выходит за пределы списка вершин.'],
+    ['OBJ contains no triangles', 'В файле OBJ нет полигонов.'],
+    ['Model contains NaN or Inf', 'Модель содержит некорректные координаты (NaN или Inf).'],
+    ['Model exceeds', 'Модель превышает лимит вершин или треугольников.'],
+];
+function localizeError(msg) {
+    if (lang !== 'ru' || typeof msg !== 'string') return msg;
+    for (const [prefix, ru] of IMPORT_ERRORS_RU) {
+        if (msg.startsWith(prefix)) return ru;
+    }
+    return msg;
+}
 function failure(e) {
     if (e.message.startsWith('Missing armor material') && lang === 'ru') {
         return notify(tr('armorMissing')+' '+e.message.split(' of ').pop().split('. ')[0],true);
     }
-    notify(e instanceof TypeError && e.message.includes('fetch') ? tr('connection') : e.message, true);
+    notify(e instanceof TypeError && e.message.includes('fetch') ? tr('connection') : localizeError(e.message), true);
 }
 function setBusy(task) {
     busy = Boolean(task);
@@ -182,6 +215,10 @@ async function get(path, body) {
 function updateLabels() {
     document.documentElement.lang = lang;
     document.title = 'Solbreaker · '+tr('app');
+    if (!$('notice').hidden && $('notice').classList.contains('error')) {
+        noticeSource = '';
+        $('notice').hidden = true;
+    }
     for (const node of all('[data-i]')) node.textContent = tr(node.dataset.i);
     $('lang').textContent = $('lang').lang = lang === 'ru' ? 'EN' : 'RU';
     title($('lang'),tr('changeLanguage'));
@@ -330,15 +367,21 @@ function numeric(parent, key, initial, unit, kind, value, labelKey = null, maxOv
     box.oninput = () => {
         if (!focusStart) begin();
         if (!box.validity.valid) return;
+        clearValidationNotice();
         if (range) range.value = box.value;
         changed(box.valueAsNumber);
     };
-    box.onchange = commit;
+    box.onchange = () => {
+        if (box.validity.valid) clearValidationNotice();
+        commit();
+    };
     box.onblur = () => {
         commit();
         if (!box.validity.valid) {
-            notify(tr('invalid')+' '+name,true);
+            notify(tr('invalid')+' '+name,true,'validation');
             box.value = stat ? recipe.stats[key] ?? initial : current()[key];
+        } else {
+            clearValidationNotice();
         }
     };
     row.append(box,el('span','',unit));
@@ -1984,6 +2027,7 @@ function bind() {
     $('download').onclick = () => build(false);
     $('save').onclick = async () => {
         if (!valid()) return;
+        clearValidationNotice();
         try {
             const data = await request('recipe',recipe);
             const name = recipe.title.replace(/[^\p{L}\d_-]+/gu,'-');
@@ -2002,9 +2046,28 @@ function bind() {
         } catch (e) {failure(e);}
     };
     const mainEl = document.querySelector('main');
+    const MIN_STAGE_W = 480;
+    const clampColumns = () => {
+        if (!mainEl) return;
+        const total = mainEl.getBoundingClientRect().width;
+        if (total <= 0) return;
+        const cs = getComputedStyle(mainEl);
+        let lw = parseFloat(mainEl.style.getPropertyValue('--left-w')) || parseFloat(cs.gridTemplateColumns.split(' ')[0]) || 280;
+        let rw = parseFloat(mainEl.style.getPropertyValue('--right-w')) || parseFloat(cs.gridTemplateColumns.split(' ')[4]) || 320;
+        const budget = Math.max(460, total - MIN_STAGE_W);
+        if (lw + rw > budget) {
+            const scale = budget / (lw + rw);
+            lw = Math.max(200, Math.round(lw * scale));
+            rw = Math.max(260, Math.round(budget - lw));
+            if (mainEl.style.getPropertyValue('--left-w')) mainEl.style.setProperty('--left-w', lw + 'px');
+            if (mainEl.style.getPropertyValue('--right-w')) mainEl.style.setProperty('--right-w', rw + 'px');
+        }
+    };
     const bindSplitter = (id, cssVar, storeKey, side, minW, maxW, maxRatio) => {
         const elSplit = $(id);
         if (!elSplit || !mainEl) return;
+        const otherVar = side === 'left' ? '--right-w' : '--left-w';
+        const otherMin = side === 'left' ? 260 : 200;
         const apply = px => mainEl.style.setProperty(cssVar, Math.round(px) + 'px');
         try {
             const saved = Number(localStorage.getItem(storeKey));
@@ -2021,7 +2084,11 @@ function bind() {
             elSplit.classList.add('dragging');
             document.body.classList.add('resizing');
             const rect = mainEl.getBoundingClientRect();
-            const limit = Math.min(maxW, rect.width * maxRatio);
+            const cs = getComputedStyle(mainEl);
+            const cols = cs.gridTemplateColumns.split(' ');
+            const otherW = parseFloat(mainEl.style.getPropertyValue(otherVar)) || parseFloat(cols[side === 'left' ? 4 : 0]) || otherMin;
+            const stageLimit = Math.max(minW, rect.width - MIN_STAGE_W - otherW);
+            const limit = Math.min(maxW, rect.width * maxRatio, stageLimit);
             const onMove = ev => {
                 const raw = side === 'left' ? ev.clientX - rect.left : rect.right - ev.clientX;
                 const w = Math.max(minW, Math.min(limit, raw));
@@ -2045,6 +2112,8 @@ function bind() {
     };
     bindSplitter('splitLeft', '--left-w', 'sb.workshop.leftW', 'left', 200, 480, 0.4);
     bindSplitter('splitRight', '--right-w', 'sb.workshop.rightW', 'right', 260, 560, 0.45);
+    clampColumns();
+    window.addEventListener('resize', clampColumns);
 }
 async function start() {
     setBusy('opening');

@@ -124,12 +124,12 @@ def targets(tier):
         'xp_total': (base_xp * 2, base_xp * 4, base_xp * 7),
         'xp_battle': (base_xp, base_xp * 4 // 3, base_xp * 5 // 3),
         'win_streak': (2, 3, 4),
-        'bonus_x2': (1, 2, 3),
+        'bonus_x2': (2, 3, 4),
         'play_battles': (2, 3, 5),
-        'win_light': (1, 2, 3),
-        'win_medium': (1, 2, 3),
-        'win_heavy': (1, 2, 3),
-        'win_td': (1, 2, 3),
+        'win_light': (2, 3, 4),
+        'win_medium': (2, 3, 4),
+        'win_heavy': (2, 3, 4),
+        'win_td': (2, 3, 4),
     }
 
 

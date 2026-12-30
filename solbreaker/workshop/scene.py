@@ -83,7 +83,10 @@ def _apply_tint_dds(raw_dvpl: bytes, tint: tuple[float, float, float]) -> bytes:
     from ..wot_pc.textures import _make_bgra_dds
 
     h_deg, sat_mul, val_mul = tint
-    raw = dvpl.decode(raw_dvpl)
+    raw = bytearray(dvpl.decode(raw_dvpl))
+    if len(raw) >= 132 and raw[84:88] == b'DX10':
+        fmt = struct.unpack_from('<I', raw, 128)[0]
+        struct.pack_into('<I', raw, 128, ex._DXGI_SRGB_TO_UNORM.get(fmt, fmt))
     with Image.open(io.BytesIO(raw)) as img:
         arr = np.asarray(img.convert('RGBA'), dtype=np.float32)
     rgb = arr[:, :, :3] / 255.0
@@ -288,16 +291,17 @@ class Scene:
         self.textures.files[f'{ex.TANKS}/{self.textures.tag}/{nm_stem}.dx11.dds.dvpl'] = dvpl.encode(_make_solid_dds(128, 128, 255))
         self.textures.files[f'{ex.TANKS}/{self.textures.tag}/{rm_stem}.dx11.dds.dvpl'] = dvpl.encode(_make_solid_dds(180, 40, 255))
 
-        # Clone an existing visual material from the assembled hull so shader/flags match 11.22
+        # Clone an existing visual material from the assembled hull so shader/flags match 11.22,
+        # and wrap it in a Tank instance material matching native DAVA 11.22 RenderBatch conventions.
         template = next((node for _, (_, node) in self.materials.values()
                          if 'textures' in node and 'track' not in node.get('materialName', (4, ''))[1].lower()), None)
         if template is None:
             template = next(node for _, (_, node) in self.materials.values())
-        mat = deepcopy(template)
-        mat_id = len(self.materials) + 1
-        mat['#id'] = _blob_id(mat_id)
-        mat['materialName'] = (4, f'{self.textures.tag}_c{mat_id}')
-        maps = mat.setdefault('textures', (8, {}))[1]
+        parent_mat = deepcopy(template)
+        parent_id = len(self.materials) + 1
+        parent_mat['#id'] = _blob_id(parent_id)
+        parent_mat['materialName'] = (4, f'{self.textures.tag}_c{parent_id}_parent')
+        maps = parent_mat.setdefault('textures', (8, {}))[1]
         if not maps:
             maps['albedo'] = (4, base_stem + '.tex')
         else:
@@ -305,22 +309,32 @@ class Scene:
                 kl = k.lower()
                 if 'normal' in kl:
                     maps[k] = (kind, nm_stem + '.tex')
-                elif 'rough' in kl or 'metal' in kl:
+                elif 'rough' in kl or 'metal' in kl or kl.endswith('rmmap'):
                     maps[k] = (kind, rm_stem + '.tex')
-                elif 'mask' in kl or 'camo' in kl or 'detail' in kl:
+                elif 'mask' in kl or 'camo' in kl or 'detail' in kl or 'misc' in kl:
                     continue
                 else:
                     maps[k] = (kind, base_stem + '.tex')
-        self.materials[('custom', mat_id)] = mat_id, (8, mat)
+        self.materials[('custom_parent', parent_id)] = parent_id, (8, parent_mat)
+
+        inst_id = len(self.materials) + 1
+        inst_mat = {
+            '##name': (4, 'NMaterial'),
+            '#id': _blob_id(inst_id),
+            'materialName': (4, f'{self.textures.tag}_c{inst_id}'),
+            'parentMaterialKey': _q(parent_id),
+            'qualityGroup': parent_mat.get('qualityGroup', (4, 'Tank')),
+        }
+        self.materials[('custom', inst_id)] = inst_id, (8, inst_mat)
 
         low, high = pos_dava.min(axis=0), pos_dava.max(axis=0)
         batch = {
             '##name': (4, 'RenderBatch'),
+            'rb.classname': (4, 'RenderBatch'),
+            'rb.sortingKey': _u(248),
             'rb.aabbox': (19, struct.pack('<6f', *low.tolist(), *high.tolist())),
             'rb.datasource': _q(pg_id),
-            'rb.nmatname': _q(mat_id),
-            'rb.startIndex': _i(0),
-            'rb.indexCount': _i(tris.size),
+            'rb.nmatname': _q(inst_id),
         }
         render = {
             'ro.batches': (8, {'0000': (8, batch)}),

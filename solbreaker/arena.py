@@ -478,7 +478,7 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             from .sense_leakage.media import Media
             if self.sense_media is None:
                 self.sense_media = Media()
-            self.endless = True
+            self.endless = solo or settings.minutes == 0
             self.unlimited_lives = True
             self.prebattle_seconds = 0.
             self.football_rules = FootballRules(self)
@@ -7393,6 +7393,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 winner = 1 if first > second else 2 if second > first else 0
                 if winner:
                     reason = 'gravitizing_lives'
+            elif self.football_rules is not None:
+                s1, s2 = self.football_rules.score
+                winner = 1 if s1 > s2 else 2 if s2 > s1 else 0
+                reason = 'football_timeout'
             elif self.supremacy is not None:
                 winner, reason = self.supremacy.timeout_winner(), 'supremacy_timeout'
             else:

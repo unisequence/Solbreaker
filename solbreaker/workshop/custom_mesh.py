@@ -99,24 +99,42 @@ def _parse_obj(raw: bytes) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, n
         parts = s.split()
         tag = parts[0]
         if tag == 'v' and len(parts) >= 4:
-            vs.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            try:
+                vs.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            except ValueError as err:
+                raise ValueError('OBJ contains invalid vertex coordinates') from err
         elif tag == 'vt' and len(parts) >= 3:
-            vts.append((float(parts[1]), 1.0 - float(parts[2])))
+            try:
+                vts.append((float(parts[1]), 1.0 - float(parts[2])))
+            except ValueError as err:
+                raise ValueError('OBJ contains invalid texture coordinates') from err
         elif tag == 'vn' and len(parts) >= 4:
-            vns.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            try:
+                vns.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            except ValueError as err:
+                raise ValueError('OBJ contains invalid normal coordinates') from err
         elif tag == 'f' and len(parts) >= 4:
             face = []
             for tok in parts[1:]:
                 bits = tok.split('/')
-                vi = int(bits[0])
+                try:
+                    vi = int(bits[0])
+                except ValueError as err:
+                    raise ValueError('OBJ contains invalid face indices') from err
                 vi = vi - 1 if vi > 0 else len(vs) + vi
                 ti = -1
                 if len(bits) > 1 and bits[1]:
-                    ti = int(bits[1])
+                    try:
+                        ti = int(bits[1])
+                    except ValueError as err:
+                        raise ValueError('OBJ contains invalid face indices') from err
                     ti = ti - 1 if ti > 0 else len(vts) + ti
                 ni = -1
                 if len(bits) > 2 and bits[2]:
-                    ni = int(bits[2])
+                    try:
+                        ni = int(bits[2])
+                    except ValueError as err:
+                        raise ValueError('OBJ contains invalid face indices') from err
                     ni = ni - 1 if ni > 0 else len(vns) + ni
                 if not (0 <= vi < len(vs)):
                     raise ValueError('OBJ face vertex index out of range')
@@ -208,7 +226,10 @@ def _parse_glb(raw: bytes) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, n
         chunk = raw[pos_cursor:pos_cursor + chunk_len]
         pos_cursor += chunk_len
         if chunk_type == 0x4E4F534A:  # JSON
-            gltf = json.loads(chunk.decode('utf-8'))
+            try:
+                gltf = json.loads(chunk.decode('utf-8'))
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                raise ValueError('Invalid GLB JSON chunk') from err
         elif chunk_type == 0x004E4942:  # BIN
             bin_blob = chunk
     if not gltf or not gltf.get('meshes'):

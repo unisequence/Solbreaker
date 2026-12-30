@@ -623,7 +623,32 @@ export class Viewer {
         this.partFrames = chain.frames;
         this.parentFrames = chain.parents;
         for (const batch of this.batches) batch.model = chain.frames[batch.part];
+        if (!kickZ && !extraRock) this._recomputeBounds(false);
         this.light = null;
+    }
+
+    _recomputeBounds(updateFootprint = false) {
+        const lo = [Infinity,Infinity,Infinity], hi = times(lo,-1);
+        let cursor = 0;
+        const undercarriage = updateFootprint ? this.batches.filter(b => b.part === 0) : null;
+        for (const batch of this.batches) {
+            const m = batch.model;
+            const d = batch.data;
+            for (let i=0; i<d.length; i+=12) {
+                for (let j=0; j<3; ++j) {
+                    const value = m[j]*d[i] + m[j+4]*d[i+1] + m[j+8]*d[i+2] + m[j+12];
+                    this.vertices[cursor++] = value;
+                    lo[j] = Math.min(lo[j],value);
+                    hi[j] = Math.max(hi[j],value);
+                }
+            }
+            if (undercarriage && batch === undercarriage.at(-1)) {
+                this.footprint = plus(hi,times(lo,-1));
+                this.contact = times(plus(hi,lo),.5);
+            }
+        }
+        this.dimensions = plus(hi,times(lo,-1));
+        this.center = times(plus(hi,lo),.5);
     }
 
     animateCamera(target, duration = 320) {
@@ -663,30 +688,13 @@ export class Viewer {
         const chain = framesWithParents(recipe,this.meshes);
         const matrices = this.partFrames = chain.frames;
         this.parentFrames = chain.parents;
-        const lo = [Infinity,Infinity,Infinity], hi = times(lo,-1);
-        let cursor = 0;
-        const undercarriage = this.batches.filter(b => b.part === 0);
         const specs = [recipe.chassis, recipe.hull, recipe.turret, recipe.gun, ...recipe.extras];
         for (const batch of this.batches) {
-            const m = batch.model = matrices[batch.part];
+            batch.model = matrices[batch.part];
             const sp = specs[batch.part];
             batch.tint = sp ? [sp.hue ?? 0, sp.sat ?? 1, sp.val ?? 1] : [0, 1, 1];
-            const d = batch.data;
-            for (let i=0; i<d.length; i+=12) {
-                for (let j=0; j<3; ++j) {
-                    const value = m[j]*d[i] + m[j+4]*d[i+1] + m[j+8]*d[i+2] + m[j+12];
-                    this.vertices[cursor++] = value;
-                    lo[j] = Math.min(lo[j],value);
-                    hi[j] = Math.max(hi[j],value);
-                }
-            }
-            if (batch === undercarriage.at(-1)) {
-                this.footprint = plus(hi,times(lo,-1));
-                this.contact = times(plus(hi,lo),.5);
-            }
         }
-        this.dimensions = plus(hi,times(lo,-1));
-        this.center = times(plus(hi,lo),.5);
+        this._recomputeBounds(true);
         this.light = null;
         if (fit) this.fit();
         this.draw();

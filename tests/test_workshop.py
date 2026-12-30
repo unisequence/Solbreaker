@@ -828,7 +828,42 @@ class WorkshopTests(unittest.TestCase):
         tag = manifest['tech_tree'][0]['tag']
         self.assertEqual(validate_installed_vehicle(self.game, 'usa', tag), [])
         v = vehicle_data.load_vehicle(self.game, 'usa', tag)
+        # Verify custom batches carry rb.classname/rb.sortingKey and instance->parent material (SB-48)
+        src = extractor.source(self.game / extractor.TANKS / tag / tag)
+        hull_ro = next(c for n, c in src.nodes if n == 'hull')['RenderComponent']['rc.renderObj'][1]
+        for bkey, (_, batch) in hull_ro['ro.batches'][1].items():
+            self.assertEqual(batch.get('rb.classname'), (4, 'RenderBatch'), f'missing rb.classname on {bkey}')
+            self.assertIn('rb.sortingKey', batch, f'missing rb.sortingKey on {bkey}')
         # Verify tinted hull DDS differs from original donor color (90, 92, 80)
         dds_files = list((self.game / extractor.TANKS / tag / 'maps').glob('*.dds.dvpl'))
         self.assertGreaterEqual(len(dds_files), 4)
         packs.uninstall_pack(self.game, manifest['id'])
+
+    def test_dxgi_srgb_tint_and_malformed_obj_errors(self):
+        import struct
+        from solbreaker import dvpl
+        from solbreaker.workshop.custom_mesh import load_custom_mesh
+        from solbreaker.workshop.scene import _apply_tint_dds
+
+        # SB-49: DX10 BC1_UNORM_SRGB (DXGI 72) must decode and tint without failing
+        hdr = bytearray(128)
+        hdr[0:4] = b'DDS '
+        struct.pack_into('<7I', hdr, 4, 124, 0x1007, 4, 4, 8, 0, 1)
+        struct.pack_into('<2I', hdr, 76, 32, 0x4)  # DDPF_FOURCC
+        hdr[84:88] = b'DX10'
+        struct.pack_into('<I', hdr, 108, 0x1000)
+        dx10 = struct.pack('<5I', 72, 3, 0, 1, 0)  # DXGI_FORMAT_BC1_UNORM_SRGB
+        # 4x4 BC1 solid red block: color0=0xF800 (red), color1=0xF800, indices=0
+        block = struct.pack('<HHI', 0xF800, 0xF800, 0)
+        tinted = _apply_tint_dds(dvpl.encode(bytes(hdr) + dx10 + block), (120.0, 1.0, 1.0))
+        raw_out = dvpl.decode(tinted)
+        self.assertEqual(raw_out[:4], b'DDS ')
+        # First pixel in BGRA output should now be green-shifted (G > R)
+        b, g, r, a = raw_out[128:132]
+        self.assertGreater(g, r)
+        self.assertEqual(a, 255)
+
+        # SB-53: Malformed OBJ returns a clean error instead of raw Python float() traceback
+        with self.assertRaises(ValueError) as ctx:
+            load_custom_mesh(b'v nine seven five\nf 1 1 1\n', 'bad.obj')
+        self.assertEqual(str(ctx.exception), 'OBJ contains invalid vertex coordinates')

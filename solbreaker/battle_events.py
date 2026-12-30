@@ -981,8 +981,8 @@ def event_messages(arena, player, events, *, public_parts=None):
             from .battle_chat import COMMON_CHANNEL, PUSH, TEXT_ACTION, chat_action
             ctx.update_team_score = True
             left, right = d['score']
-            text = f"Гол! Команда {d['team']} забивает. Счёт {left} : {right}"
-            ctx.result += chat_action(TEXT_ACTION, PUSH, player.account_id, COMMON_CHANNEL, 'Solbreaker', text)
+            text = f"GOAL! Team {d['team']} scores ({left} : {right})"
+            ctx.result += chat_action(TEXT_ACTION, PUSH, 0, COMMON_CHANNEL, 'Solbreaker', text)
         elif media is not None and kind.startswith('sense_media_'):
             ctx.result += sense_media.event_message(arena, player, event, client_actor, public_parts=public_parts)
         elif kind.startswith('time_stop_'):
