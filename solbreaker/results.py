@@ -27,7 +27,10 @@ def snapshot(arena, account_id, credits=None):
         raise ValueError('Explicit credits do not match the battle reward')
     credits = own_reward.credits
     vehicles = []
+    practice_slots = getattr(arena, 'practice_slots', ())
     for v in arena.vehicles.values():
+        if v.entity_id in practice_slots:
+            continue
         reward = v.battle_reward(arena.winner == v.team)
         vehicles.append(dict(entity_id=v.entity_id, account_id=v.account_id or 0,
             name=v.nickname, team=viewer_team(arena, player, v.team), vehicle_type=int.from_bytes(v.descriptor[:2], 'little'),

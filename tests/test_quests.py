@@ -352,7 +352,7 @@ class QuestTests(unittest.TestCase):
         sync = pickle.loads(payload, encoding='latin1')
         self.assertIn('gameModes', sync['cache'])
         self.assertIn('timeouts', sync['dailyBonus'])
-        self.assertEqual(sync['dailyBonus']['dailyChests'], {0: (0x80eefe, False)})
+        self.assertEqual(sync['dailyBonus']['dailyChests'], {0: (0x80f0fe, False)})
         self.assertEqual(sync['inventory'][14][JOURNAL_POINTS['daily'].id], 3)
         self.assertEqual(sync['taskJournalData', '_r']['currencies']['daily'], 'solbreaker_daily_points')
         slots = sync['questSystem']['subSystem']['regular']['journal']['slots']
@@ -382,10 +382,10 @@ class QuestTests(unittest.TestCase):
         self.assertEqual(self.endpoint.open_container(self.client, 149, raw, 236), ack)
         self.assertEqual(self.garage.snapshot(1)['free_xp'], sync['stats']['freeXP'] + 150)
 
-        chest = bytes.fromhex('ed0086000000000000000000ee80000000000000')
+        chest = bytes.fromhex('ed0086000000000000000000f080000000000000')
         self.assertEqual(account.command_header(5, chest), (237, 134))
         delta, ack = unpack_delta(self.endpoint.open_container(self.client, 140, chest, 237))
-        self.assertEqual(delta['dailyBonus']['dailyChests'], {0: (0x80eefe, True)})
+        self.assertEqual(delta['dailyBonus']['dailyChests'], {0: (0x80f0fe, True)})
         self.assertEqual(delta['inventory'][14][MYSTERY_ITEMS['common_xp_booster'].id], 3)
         self.assertEqual(delta['inventory'][14][MYSTERY_ITEMS['common_credit_booster'].id], 3)
         self.assertEqual(struct.unpack_from('<Hh', ack, 3), (237, 0))

@@ -213,8 +213,6 @@ def apply_boosters(reward, boosters, *, won):
         if key in _XP_BOOSTER_NUMERATORS:
             num, den = _XP_BOOSTER_NUMERATORS[key]
             xp = min(INT32_MAX, xp * num // den)
-            base = min(xp, base * num // den)
-            damage_base = min(base, damage_base * num // den)
             damage_xp = min(xp, damage_xp * num // den)
         elif key in _FREE_XP_BOOSTER_NUMERATORS:
             num, den = _FREE_XP_BOOSTER_NUMERATORS[key]

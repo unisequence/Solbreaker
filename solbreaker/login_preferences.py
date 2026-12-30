@@ -211,6 +211,20 @@ def configure_automatic_login(documents, enabled, *, server_id=None):
                 if vault['last_server'] != server_id:
                     vault['last_server'] = server_id
                     _save_vault(documents, vault)
+            elif len(files) > 1:
+                # Fresh profile crashed before vault capture: recover token from device_data.dat.bk if intact.
+                bk_entries = {k: v for k, _, v, *_ in _parse_archive_entries(files[1][1])}
+                bk_token = bk_entries.get('WGNtoken2')
+                bk_login = bk_entries.get('WGNlogin')
+                if isinstance(bk_token, str) and bk_token:
+                    updates['WGNtoken2'] = bk_token
+                    record = {'token': bk_token}
+                    if isinstance(bk_login, str) and bk_login:
+                        updates['WGNlogin'] = bk_login
+                        record['login'] = bk_login
+                    vault['servers'][server_id] = record
+                    vault['last_server'] = server_id
+                    _save_vault(documents, vault)
     changed = 0
     pending = []
     for path, raw in files:

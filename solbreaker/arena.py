@@ -5780,8 +5780,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                               ammo_after=target.ammo, shooting_count=0)
                 elif vb_aps.mode == 'heal' and vb_aps.heal_amount and target.health < target.max_health:
                     target.health = min(target.max_health, target.health + vb_aps.heal_amount)
-                    self.emit('health', target.entity_id, health=target.health,
-                              source=target.entity_id, at=fire_at)
+                    self.emit('health', target.entity_id, target.entity_id, health=target.health,
+                              healed=vb_aps.heal_amount, at=fire_at)
                 elif vb_aps.mode == 'reflect' and vb_aps.reflect_amount and shooter.alive:
                     self._damage_health(shooter, vb_aps.reflect_amount, target.entity_id,
                                         fire_at, shell_hit=False, reflected=True)

@@ -120,7 +120,9 @@ def account_snapshot(previous_revision, game, progress, inventory=None, *, garag
         snapshot['stats']['freeXP'] = garage['free_xp']
         snapshot['stats']['vehTypeXP'] = {v['type_cd']: v['xp']
             for v in garage.get('type_xp', vehicles)}
-        snapshot['stats']['multipliedXPVehs'] = list(garage.get('daily_x2_used', ()))
+        snapshot['stats']['multipliedXPVehs'] = {
+            ('daily', '_r'): list(garage.get('daily_x2_used', ())),
+        }
         snapshot['stats']['unlocks'] = list(garage['researched'])
         # Local sandbox has no daily sale quota. The native default (missing
         # StatsData+0x158) is zero and prevents opening the sale dialog at all.
@@ -159,7 +161,9 @@ def account_vehicle_delta(previous_revision, game, progress, garage, *,
     if include_unlocks or not inventory:
         stats['unlocks'] = list(garage['researched'])
         stats['vehTypeXP'] = {v['type_cd']: v['xp'] for v in garage.get('type_xp', vehicles)}
-        stats['multipliedXPVehs'] = list(garage.get('daily_x2_used', ()))
+        stats['multipliedXPVehs'] = {
+            ('daily', '_r'): list(garage.get('daily_x2_used', ())),
+        }
     update = {'prevRev': previous_revision, 'rev': progress['revision'], 'stats': stats}
     if include_storage:
         if 'premium_expiry' in progress:

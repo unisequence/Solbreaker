@@ -54,6 +54,7 @@ class JournalChest(NamedTuple):
     target: int
 
 
+NEWBIE_DAILY_CHEST = JournalChest(33008, 'daily_small', 3)
 JOURNAL_CHESTS = {
     'daily': JournalChest(33006, 'collect_all', 3),
     'weekly': JournalChest(33007, 'mystic_1', 12),
@@ -76,6 +77,27 @@ def journal_catalog(storage):
             'chest.background.gfx2': art['chest.background.gfx2'],
             'chest.dropContents': art['chest.dropContents'],
         }
+    # Separate newbie 3/3 chest (33005) so Tier I–IV previews match the actual starter drop.
+    small_base = storage.get(80) or next(iter(storage.values()))
+    small_item, small_art = small_base
+    newbie_price = {JOURNAL_POINTS['daily'].name: float(NEWBIE_DAILY_CHEST.target)}
+    newbie_info = dict(small_item, id=NEWBIE_DAILY_CHEST.id, name='sb_quest_daily_newbie',
+                       prototype='chest', code={'default': 'stuff_chest'},
+                       visibleInStorage=False, visibleInShop=False, buyPrices=newbie_price)
+    newbie_info.pop('dailyBonusChestSlot', None)
+    newbie_drop = dict(vehicles={}, premium={}, stuff={
+        'credits': {20_000: 0.25, 25_000: 0.25, 30_000: 0.25, 35_000: 0.25},
+        'freeXP': {350: 0.25, 500: 0.25, 650: 0.25, 800: 0.25},
+        'gold': {50: 1.0},
+        MYSTERY_ITEMS['common_xp_booster'].name: {3: 1.0},
+        MYSTERY_ITEMS['common_credit_booster'].name: {3: 1.0},
+    })
+    entries[NEWBIE_DAILY_CHEST.id] = newbie_info, {
+        'chest.isAutoOpen': 'false', 'chest.requiredKeys': newbie_price,
+        'chest.background.gfx': small_art['chest.background.gfx'],
+        'chest.background.gfx2': small_art['chest.background.gfx2'],
+        'chest.dropContents': {'general': newbie_drop, 'gameEvents': {}},
+    }
     return entries
 
 
@@ -305,7 +327,8 @@ class Journal:
         inventory = data.setdefault('inventory', {}).setdefault(14, {})
         for period, points, taken in (('daily', self.completed, self.daily_claimed),
                                       ('weekly', self.weekly_points, self.weekly_claimed)):
-            chest = JOURNAL_CHESTS[period]
+            chest = (NEWBIE_DAILY_CHEST if period == 'daily' and self.level == 1
+                     else JOURNAL_CHESTS[period])
             enabled = period == 'daily' or self.level > 1
             bonus[period + 'Chests'] = {0: ((chest.id << 8) | 0xfe, taken)} if enabled else {}
             inventory[JOURNAL_POINTS[period].id] = (points or None) if enabled else None

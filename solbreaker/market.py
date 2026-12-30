@@ -92,7 +92,7 @@ _DEFINITIONS = (
         "action": "premium:1",
         "price_gold": 250,
         "color": "#c9962b",
-        "sprite": "~res:/Gfx/Lobby/icons/icon_premium_account_colored_m",
+        "sprite": "~res:/Gfx/Lobby/currency/currency_premium_m",
         "ru": ("Премиум аккаунт · 1 день", "Даёт +50% к опыту и кредитам за каждый бой в течение 24 часов. Суммируется с уже активным временем."),
         "en": ("Premium Account · 1 Day", "Grants +50% XP and credits per battle for 24 hours. Stacks with active time."),
         "add_preview": {},
@@ -103,7 +103,7 @@ _DEFINITIONS = (
         "action": "premium:7",
         "price_gold": 1250,
         "color": "#d69e2e",
-        "sprite": "~res:/Gfx/Lobby/icons/icon_premium_account_colored_m",
+        "sprite": "~res:/Gfx/Lobby/currency/currency_premium_m",
         "ru": ("Премиум аккаунт · 7 дней", "Даёт +50% к опыту и кредитам за каждый бой на 7 дней. Суммируется с уже активным временем."),
         "en": ("Premium Account · 7 Days", "Grants +50% XP and credits per battle for 7 days. Stacks with active time."),
         "add_preview": {},
@@ -114,7 +114,7 @@ _DEFINITIONS = (
         "action": "premium:30",
         "price_gold": 2500,
         "color": "#e0a82e",
-        "sprite": "~res:/Gfx/Lobby/icons/icon_premium_account_colored_m",
+        "sprite": "~res:/Gfx/Lobby/currency/currency_premium_m",
         "ru": ("Премиум аккаунт · 30 дней", "Даёт +50% к опыту и кредитам за каждый бой на 30 дней. Суммируется с уже активным временем."),
         "en": ("Premium Account · 30 Days", "Grants +50% XP and credits per battle for 30 days. Stacks with active time."),
         "add_preview": {},
@@ -561,14 +561,14 @@ def _purchase(progression, account_id, product, lang):
         kept_ids = {v['id'] for v in starters}
         removed = tuple(v for v in before['vehicles'] if v['id'] not in kept_ids)
         full = True
-        reward = dict(_STARTER, premium=_STARTER_PREMIUM_SECONDS,
+        reward = dict(_STARTER, premium=1,
                       vehicles={v['type_cd']: v['type_cd'] for v in starters})
         summary = ('Аккаунт сброшен. В ангаре 3 танка I уровня (Т-26, Pz. II, M2 Light), 500 золота, 50 000 кредитов и 1 день премиума.'
                    if lang == 'ru' else 'Reset to 3 Tier I tanks (T-26, Pz. II, M2 Light), 500 gold, 50,000 credits and 1 day of Premium.')
     elif action.startswith('premium:'):
         days = int(action.split(':', 1)[1])
-        _, seconds = progression.buy_premium(account_id, days=days, price_gold=price)
-        reward = dict(premium=seconds)
+        progression.buy_premium(account_id, days=days, price_gold=price)
+        reward = dict(premium=days)
         summary = (f'Премиум аккаунт продлён на {days} дн. (+50% к опыту и кредитам).'
                    if lang == 'ru' else f'Premium Account extended by {days} day(s) (+50% XP and credits).')
     elif action.startswith('container:'):

@@ -2214,7 +2214,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                 state = self.progression.prepare(account_id)
                 encoded = self.progression_update(
                     client, inventory=full, removed=removed, removed_types=removed_types,
-                    vehicle_ids=(state['selected_id'],) if removed else None,
+                    vehicle_ids=tuple(v['id'] for v in state['vehicles']) if removed else None,
                     include_unlocks=bool(removed), state=state,
                     include_storage=bool(removed or reward.get('stuff') or reward.get('premium')),
                 )
@@ -2285,7 +2285,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         return encoded
 
     _storage_commands = storage_commands()
-    _journal_chests = {item.id: period for period, item in JOURNAL_CHESTS.items()}
+    _journal_chests = {
+        **{item.id: period for period, item in JOURNAL_CHESTS.items()},
+        33008: 'daily',
+    }
 
     def open_container(self, client, kind, body, request_id):
         """Native storage (126), chests (134) and personal missions (11151)."""
