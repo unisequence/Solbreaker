@@ -15,7 +15,7 @@ import socket
 import signal
 import sys
 import threading
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, unquote
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
@@ -254,6 +254,18 @@ class LocalServer:
                 status,document = self.base.rooms.http(method,path,headers,body) if self.base else (
                     503,{'error':'Game endpoint is not ready'})
                 payload = json.dumps(document).encode()
+            elif method in ("GET", "HEAD") and path in ("/id/signin/token/", "/id/signin/token"):
+                next_url = (query.get("next") or [""])[0]
+                portal_path = unquote(urlsplit(next_url).path) if next_url else ""
+                target_url = (
+                    await asyncio.to_thread(self.news.resolve_portal_redirect, method, portal_path)
+                    if portal_path.startswith("/portal/") else None
+                )
+                if target_url is not None:
+                    status, payload, mime = 302, b"", "text/plain; charset=utf-8"
+                    extra_headers = f"Location: {target_url}\r\n"
+                else:
+                    status, payload = 404, b'{"error":"Not found"}'
             elif method in ("GET", "HEAD") and path.startswith("/portal/"):
                 target_url = await asyncio.to_thread(self.news.resolve_portal_redirect, method, path)
                 if target_url is not None:
