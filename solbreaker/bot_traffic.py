@@ -90,9 +90,14 @@ class TrafficController:
         if (len(self.leases) >= self.MAX_LEASES
                 or bot.entity_id in self.by_entity or other.entity_id in self.by_entity):
             return False
-        # Do not freeze a peer already driving out of a grid margin away
-        # from us. The applicant still brakes through ordinary avoidance.
+        # Preserve a peer's clear firing move or an exit from the grid
+        # margin away from us. The applicant still brakes in avoidance.
         driver = self.director.arena.training_bots[other.entity_id]
+        move = driver.firing_position
+        if (move is not None and now < move.expires_at and other.speed > 0.
+                and other.flags & driver.FORWARD
+                and self.director._traffic_corridor_clear(other, move.goal)):
+            return False
         if (driver.margin_goal is not None and now < driver.margin_until
                 and other.speed > 0. and other.flags & driver.FORWARD):
             dx = other.pose.position[0] - bot.pose.position[0]

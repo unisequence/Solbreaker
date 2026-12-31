@@ -22,6 +22,20 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_following_ally_does_not_cancel_a_clear_firing_move(self):
+        director, bot, ai, enemy = self.scene(distance=45.)
+        peer = director.arena.vehicles[201] = vehicle(201, 1, (.5, 0., 10.5))
+        driver = director.arena.training_bots[201] = TrainingBot(201)
+        director.navigation.footprints[201] = (.8, 1.6)
+        peer.pose = Pose(peer.pose.position, math.pi / 2)
+        peer.speed, peer.flags = 1., ai.FORWARD | ai.LEFT
+        driver.firing_position = SimpleNamespace(goal=(6., 0., 10.), expires_at=5.)
+        director.navigation.clear = Mock(return_value=False)
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 1.), 0)
+        self.assertFalse(director.traffic.by_entity)
+        driver.firing_position.goal = (.5, 0., 1.)
+        self.assertTrue(director.traffic.request(bot, peer, 1.1))
+
     def test_margin_rechecks_a_pocket_when_the_route_starts_on_another_bank(self):
         director, bot, ai, _ = self.scene()
         nav = director.navigation
