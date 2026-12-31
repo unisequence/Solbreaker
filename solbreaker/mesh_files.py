@@ -5,6 +5,7 @@ vertices= API. File loading avoids that path. The original triangles and spatial
 batches are retained; these files are disposable derivatives of local assets.
 """
 from contextlib import contextmanager
+import ctypes as C
 import hashlib
 import os
 from pathlib import Path
@@ -13,6 +14,28 @@ import sys
 import tempfile
 
 import numpy as np
+
+_NATIVE_OBJ_WRITER = False
+
+
+def _load_native_obj_writer():
+    global _NATIVE_OBJ_WRITER
+    if _NATIVE_OBJ_WRITER is not False:
+        return _NATIVE_OBJ_WRITER
+    try:
+        from . import native_physics
+        lib = native_physics.load_library()
+        fn = lib.solbreaker_write_obj_mesh
+        fn.argtypes = (
+            C.c_char_p, C.c_size_t,
+            C.c_void_p, C.c_size_t,
+            C.c_void_p, C.c_size_t,
+        )
+        fn.restype = C.c_int32
+        _NATIVE_OBJ_WRITER = fn
+    except Exception:
+        _NATIVE_OBJ_WRITER = None
+    return _NATIVE_OBJ_WRITER
 
 
 def _short_windows_path(path):
@@ -107,14 +130,14 @@ class MeshFiles:
         """
         if self.closed:
             raise ValueError('Collision mesh cache is closed')
-        vertices = np.asarray(vertices, dtype=np.float64)
+        vertices = np.ascontiguousarray(vertices, dtype=np.float64)
         # Convex hull loading only needs the vertex cloud. A triangle fan makes
         # every vertex part of the OBJ mesh without changing the hull.
         if triangles is None:
             triangles = np.column_stack((np.zeros(len(vertices)-2, dtype=np.int32),
                                          np.arange(1,len(vertices)-1),
                                          np.arange(2,len(vertices))))
-        triangles = np.asarray(triangles, dtype=np.int32)
+        triangles = np.ascontiguousarray(triangles, dtype=np.int32)
         key = hashlib.sha256(vertices.tobytes()+triangles.tobytes()).hexdigest()
         name = key+'.obj'
         if self.prepared is not None and name in self.prepared.files:
@@ -122,11 +145,24 @@ class MeshFiles:
         path = self.output / name
         created = not path.exists()
         if created:
-            with path.open('x') as stream:
-                for vertex in vertices:
-                    stream.write('v '+' '.join(format(float(v),'.17g') for v in vertex)+'\n')
-                for face in triangles:
-                    stream.write('f '+' '.join(str(int(v)+1) for v in face)+'\n')
+            writer = _load_native_obj_writer()
+            if writer is not None and vertices.ndim == 2 and vertices.shape[1] == 3 and triangles.ndim == 2 and triangles.shape[1] == 3:
+                path_bytes = str(path).encode('utf-8')
+                rc = int(writer(
+                    path_bytes, len(path_bytes),
+                    vertices.ctypes.data if len(vertices) else 0, len(vertices),
+                    triangles.ctypes.data if len(triangles) else 0, len(triangles),
+                ))
+                if rc == 1:
+                    created = False
+                elif rc != 0:
+                    raise OSError(f'Native OBJ mesh writer failed with code {rc} for {path}')
+            else:
+                with path.open('x') as stream:
+                    for vertex in vertices:
+                        stream.write('v '+' '.join(format(float(v),'.17g') for v in vertex)+'\n')
+                    for face in triangles:
+                        stream.write('f '+' '.join(str(int(v)+1) for v in face)+'\n')
         return str(path), created
 
     def partition(self, vertices, triangles):

@@ -186,6 +186,73 @@ pub unsafe extern "C" fn solbreaker_unified_cast_rays(
     }
 }
 
+/// Fast Wavefront OBJ writer for PyBullet collision mesh staging.
+///
+/// Writes `vert_count` 3D vertices (`f64`, stride 3) and `tri_count` 0-based
+/// triangle index triples (`i32`, stride 3) to `path_ptr..path_len` (UTF-8)
+/// using `create_new` semantics (`0` = created, `1` = already exists,
+/// `-1` = invalid input or I/O error, `-4` = panic).
+#[no_mangle]
+pub unsafe extern "C" fn solbreaker_write_obj_mesh(
+    path_ptr: *const u8,
+    path_len: usize,
+    verts_ptr: *const f64,
+    vert_count: usize,
+    tris_ptr: *const i32,
+    tri_count: usize,
+) -> i32 {
+    use std::fs::OpenOptions;
+    use std::io::{ErrorKind, Write};
+
+    if path_ptr.is_null()
+        || path_len == 0
+        || (vert_count > 0 && verts_ptr.is_null())
+        || (tri_count > 0 && tris_ptr.is_null())
+    {
+        return -1;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let path_bytes = std::slice::from_raw_parts(path_ptr, path_len);
+        let path_str = match std::str::from_utf8(path_bytes) {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(path_str) {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => return 1,
+            Err(_) => return -1,
+        };
+        let verts = if vert_count > 0 {
+            std::slice::from_raw_parts(verts_ptr, vert_count * 3)
+        } else {
+            &[]
+        };
+        let tris = if tri_count > 0 {
+            std::slice::from_raw_parts(tris_ptr, tri_count * 3)
+        } else {
+            &[]
+        };
+        let mut buf = Vec::with_capacity(vert_count * 48 + tri_count * 24);
+        for chunk in verts.chunks_exact(3) {
+            let _ = writeln!(buf, "v {} {} {}", chunk[0], chunk[1], chunk[2]);
+        }
+        for chunk in tris.chunks_exact(3) {
+            let _ = writeln!(
+                buf,
+                "f {} {} {}",
+                chunk[0] as i64 + 1,
+                chunk[1] as i64 + 1,
+                chunk[2] as i64 + 1
+            );
+        }
+        if file.write_all(&buf).is_err() {
+            return -1;
+        }
+        0
+    }));
+    res.unwrap_or(-4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
