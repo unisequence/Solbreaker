@@ -22,6 +22,26 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_isolated_front_can_patrol_a_second_sector_without_crossing_the_bank(self):
+        from solbreaker.bot_heatmap import TacticalHeatmap
+
+        director, bot, _, _ = self.scene()
+        nav = director.navigation
+        nav.walkable[70, :] = False
+        nav._update_edges()
+        spawn = bot.pose.position
+        spawns = {1: (spawn,), 2: ((.5, 0., 150.),)}
+        heat = TacticalHeatmap.build(nav, spawns, grid_n=24)
+        scores = heat.class_maps[1, 'heavyTank']
+        bank = heat.components == nav.start_component(spawn)
+        front = np.where(bank, heat.best_world[..., 2], -np.inf).argmax()
+        scores.fill(1.)
+        scores.flat[front] = 100.
+        plan = heat.plan_rollout(1, [(200, 'heavyTank', spawn)])[200]
+        self.assertGreaterEqual(abs(plan.opening[0] - plan.contest[0]), 18.)
+        self.assertLessEqual(abs(plan.opening[2] - plan.contest[2]), 9.)
+        self.assertTrue(all(nav.start_component(p) == nav.start_component(spawn) for p in plan.as_tuple()))
+
     def test_scoring_capturer_keeps_the_last_chance_to_finish(self):
         director, bot, ai, enemy = self.scene(distance=75.)
         ai.visible.clear()

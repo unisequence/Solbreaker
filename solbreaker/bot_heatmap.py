@@ -491,6 +491,13 @@ class TacticalHeatmap:
                     score = score * (.2 + .8 * np.exp(-((across - across.flat[previous]) / spread)**2))
                 distance = min_sep * (1. if stage == 0 else .8)
                 index = self._pick_spaced(score * jitter, allowed, separation[stage], distance)
+                if index is None and stage == 1:
+                    # At the end of an isolated flank, cover another sector
+                    # along the same front instead of patrolling a single cell.
+                    along = valid & (np.abs(forward - forward.flat[previous]) <= min_sep * .5)
+                    along &= np.abs(across - across.flat[previous]) >= min_sep
+                    along &= separation[0] >= min_sep**2
+                    index = self._pick_spaced(opening * jitter, along, separation[stage], distance)
                 if index is None:
                     if previous is None:
                         break
