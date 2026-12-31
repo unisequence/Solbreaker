@@ -2164,6 +2164,7 @@ class BotDirector:
             return
         reversing=bool(bot.flags&ai.REVERSE) or bot.speed < -.4
         turn=(bool(bot.flags&ai.RIGHT)-bool(bot.flags&ai.LEFT)) if not reversing else 0
+        scan_pitch = 0.
         if turn:
             wanted = turn * ai.TRAVEL_LOOK_ANGLE
         else:
@@ -2183,20 +2184,27 @@ class BotDirector:
                                 pre_aim = rel
             if pre_aim is not None:
                 wanted = pre_aim
+                scan_pitch = 0.
             else:
                 if now >= getattr(ai, 'scan_until', 0.):
-                    step = int(now * .5) + ai.entity_id * 17
+                    seq = getattr(ai, 'scan_seq', 0) + 1
+                    ai.scan_seq = seq
+                    step = seq * 13 + ai.entity_id * 17
                     h = ((step * 2654435761) & 0xFFFFFFFF) / 4294967296.
                     h2 = (((step + 7) * 2246822519) & 0xFFFFFFFF) / 4294967296.
+                    h3 = (((step + 19) * 3266489917) & 0xFFFFFFFF) / 4294967296.
                     stationary = abs(getattr(bot, 'speed', 0.)) < .8
-                    if h < .35:
-                        ai.scan_angle = 0.
+                    if h < .24:
+                        ai.scan_angle = (h2 - .5) * math.radians(14.)
                     else:
-                        side = 1. if h < .675 else -1.
-                        lo_deg, hi_deg = (32., 72.) if stationary else (18., 44.)
+                        prev_side = 1. if getattr(ai, 'scan_angle', 0.) >= 0. else -1.
+                        side = -prev_side if h < .78 else prev_side
+                        lo_deg, hi_deg = (30., 65.) if stationary else (26., 52.)
                         ai.scan_angle = side * math.radians(lo_deg + (hi_deg - lo_deg) * h2)
-                    ai.scan_until = now + (2.0 + 2.4 * h2)
+                    ai.scan_pitch = math.radians(-3.0 + 7.5 * h3)
+                    ai.scan_until = now + ((1.8 + 1.8 * h2) if stationary else (1.5 + 1.7 * h2))
                 wanted = getattr(ai, 'scan_angle', 0.)
+                scan_pitch = getattr(ai, 'scan_pitch', 0.)
         dt=1/15 if ai.travel_look_at is None else max(0.,min(.25,now-ai.travel_look_at))
         ai.travel_look_at=now
         if not wanted and not ai.travel_look_active:return
@@ -2211,7 +2219,8 @@ class BotDirector:
         ai.travel_look_active=bool(wanted or ai.travel_look)
         x,y,z=bot.pose.position
         angle=bot.pose.yaw+ai.travel_look
-        bot.gun.set_point((x+math.sin(angle)*40.,y+bot.gun.TURRET[1]+bot.gun.GUN[1],
+        pitch_offset = math.tan(scan_pitch) * 40. if not turn else 0.
+        bot.gun.set_point((x+math.sin(angle)*40.,y+bot.gun.TURRET[1]+bot.gun.GUN[1]+pitch_offset,
                            z+math.cos(angle)*40.),False)
 
     def _decide(self, bot, ai, now):
@@ -2539,19 +2548,36 @@ class BotDirector:
             ai.order_kind=kind
         if chosen is not None:
             aim_position = self._aim_origin(bot, ai, chosen, now)
-            target_vel = None
-            shell_speed = None
-            if seen and a.world is not None and chosen in a.world.motion:
-                target_vel = a.world.motion[chosen].velocity
-                shell = a.shell_for(bot) if hasattr(a, 'shell_for') else None
-                if shell is not None:
-                    shell_speed = getattr(shell, 'speed', None)
-            bot.gun.set_point(ai.aim_point(
-                chosen, aim_position, now,
-                target_velocity=target_vel,
-                shooter_position=bot.pose.position,
-                shell_speed=shell_speed,
-            ), False)
+            reload_left = max(0., self._ready_at(bot) - now)
+            full_turret = bot.gun.yaw_limits[1] - bot.gun.yaw_limits[0] >= math.tau - .01
+            armored_brawler = (
+                ai.vehicle_class == 'heavyTank'
+                or (ai.vehicle_class == 'mediumTank' and getattr(bot, 'max_health', 0) >= 1600)
+            )
+            if (seen and ai.difficulty != 'easy' and full_turret and armored_brawler
+                    and reload_left > 1.35 and not self._in_clip(bot)
+                    and ai.cover_goal is None and ai.peek_origin is None):
+                # Angle the turret ~27 deg away from the enemy between shots to protect
+                # flat cheeks and throw off cupola aiming, then snap back 1.35 s before ready.
+                bx, by, bz = bot.pose.position
+                bearing = math.atan2(aim_position[0] - bx, aim_position[2] - bz)
+                side = 1. if ((int(now * .25) + ai.entity_id) & 1) == 0 else -1.
+                rel_yaw = wrap(bearing - bot.pose.yaw + side * .47)
+                bot.gun.set_angles(rel_yaw, math.radians(2.0))
+            else:
+                target_vel = None
+                shell_speed = None
+                if seen and a.world is not None and chosen in a.world.motion:
+                    target_vel = a.world.motion[chosen].velocity
+                    shell = a.shell_for(bot) if hasattr(a, 'shell_for') else None
+                    if shell is not None:
+                        shell_speed = getattr(shell, 'speed', None)
+                bot.gun.set_point(ai.aim_point(
+                    chosen, aim_position, now,
+                    target_velocity=target_vel,
+                    shooter_position=bot.pose.position,
+                    shell_speed=shell_speed,
+                ), False)
         if self.traffic.immobilized(bot):
             # Keep gun tracking during repairs and resume the same route afterward.
             bot.flags=0
@@ -2755,10 +2781,32 @@ class BotDirector:
             bot.flags=ai.controls(bot.pose,goal,now,closing_speed=closing,
                 braking_acceleration=braking,align_at_stop=align,stop_distance=combat_stop)
             if (bot.flags == 0 and not align and abs(bot.speed) < 1.5 and distance > 12.):
-                if (ai.difficulty != 'easy' and 0. <= now - getattr(ai, 'last_hit_at', -999.) <= 4.0):
-                    # Under fire in the open: wiggle hull left/right to throw off enemy weakspot aim.
-                    wiggle_right = ((int(now * 1.25) + ai.entity_id) & 1) == 0
-                    bot.flags = ai.RIGHT if wiggle_right else ai.LEFT
+                reload_left = max(0., self._ready_at(bot) - now)
+                under_fire = 0. <= now - getattr(ai, 'last_hit_at', -999.) <= 4.0
+                reload_wiggle = (
+                    reload_left > 1.2 and not self._in_clip(bot)
+                    and ai.vehicle_class in ('heavyTank', 'mediumTank')
+                )
+                if ai.difficulty != 'easy' and (under_fire or reload_wiggle):
+                    # Wiggle hull +-15..20 deg around threat bearing + brief fwd/rev rock
+                    # so enemy cannot comfortably aim at lower plate or cupola on our reload.
+                    bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])
+                    delta_front = wrap(bearing - bot.pose.yaw)
+                    phase = int(now * (1.25 + (ai.entity_id % 5) * .08)) + ai.entity_id
+                    if delta_front > .42:
+                        wiggle_flags = ai.RIGHT
+                    elif delta_front < -.42:
+                        wiggle_flags = ai.LEFT
+                    else:
+                        wiggle_flags = ai.RIGHT if (phase & 1) == 0 else ai.LEFT
+                    # Add short 0.4s forward/backward rocking bursts while reloading.
+                    if reload_wiggle and distance > 18.:
+                        rock = int(now * 2.2 + ai.entity_id) % 5
+                        if rock == 0:
+                            wiggle_flags |= ai.FORWARD
+                        elif rock == 2:
+                            wiggle_flags |= ai.REVERSE
+                    bot.flags = wiggle_flags
                 elif ai.vehicle_class == 'heavyTank':
                     bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])
                     delta_front = wrap(bearing - bot.pose.yaw)
@@ -2872,6 +2920,72 @@ class BotDirector:
         if self._watch_route(bot,ai,goal,waypoint,remaining,now,
                              attempted_forward=bool(flags&ai.FORWARD)):
             bot.flags=self._avoid(bot,goal,ai.REVERSE,now)
+
+    def step_prebattle(self, now, prebattle_end):
+        """Animate bot turrets and barrels during the prebattle countdown."""
+        a = self.arena
+        if a.sense_lobby:
+            return
+        remaining = max(0., prebattle_end - now)
+        human_ids = {p.vehicle_id for p in a.players.values() if p.attached}
+        for eid, ai in a.training_bots.items():
+            bot = a.vehicles.get(eid)
+            if bot is None or not bot.alive:
+                continue
+            # ~75% of bots fidget during countdown so the team looks varied, not synchronized.
+            if (eid * 2654435761) & 3 == 0:
+                continue
+            if remaining <= 1.1:
+                if not getattr(ai, 'prebattle_reset', False):
+                    ai.prebattle_reset = True
+                    bot.gun.set_angles(0., 0.)
+                continue
+            next_at = getattr(ai, 'prebattle_next_at', None)
+            if next_at is None:
+                # Stagger initial glance between 0.35s and 1.75s into countdown.
+                h0 = ((eid * 2654435761) & 0xFFFF) / 65536.
+                ai.prebattle_next_at = now + .35 + 1.4 * h0
+                ai.prebattle_seq = 0
+                ai.prebattle_reset = False
+                continue
+            if now < next_at:
+                continue
+            seq = getattr(ai, 'prebattle_seq', 0) + 1
+            ai.prebattle_seq = seq
+            h1 = (((eid * 37 + seq * 19) * 2654435761) & 0xFFFFFFFF) / 4294967296.
+            h2 = (((eid * 53 + seq * 29) * 2246822519) & 0xFFFFFFFF) / 4294967296.
+            ai.prebattle_next_at = now + 1.2 + 1.2 * h2
+            low_yaw, high_yaw = bot.gun.yaw_limits
+            full_turret = high_yaw - low_yaw >= math.tau - .01
+            bx, _, bz = bot.pose.position
+            target_yaw = None
+            target_pitch = 0.
+            # 50% chance to glance at a nearby ally (preferring the human player).
+            if h1 < .50 and full_turret:
+                best_score = math.inf
+                best_rel = None
+                for other in a.vehicles.values():
+                    if other.entity_id == eid or other.team != bot.team or not other.alive:
+                        continue
+                    dist = math.hypot(other.pose.position[0] - bx, other.pose.position[2] - bz)
+                    if dist < 2. or dist > 40.:
+                        continue
+                    score = dist * (.35 if other.entity_id in human_ids else 1.)
+                    if score < best_score:
+                        best_score = score
+                        best_rel = wrap(math.atan2(other.pose.position[0] - bx,
+                                                   other.pose.position[2] - bz) - bot.pose.yaw)
+                if best_rel is not None:
+                    target_yaw = best_rel
+                    target_pitch = math.radians(-2.0 + 5.0 * h2)
+            if target_yaw is None:
+                # Look around +-30..65 deg (clamped to casemate arc) and test gun elevation/depression.
+                side = 1. if (seq + eid) & 1 == 0 else -1.
+                span = math.radians(30. + 35. * h2) if full_turret else min(.35, (high_yaw - low_yaw) * .4)
+                target_yaw = max(low_yaw, min(high_yaw, side * span))
+                # Alternate raising the barrel and checking gun depression.
+                target_pitch = math.radians(10. + 5. * h2) if (seq & 1) == 0 else math.radians(-6. - 3. * h2)
+            bot.gun.set_angles(target_yaw, target_pitch)
 
     def step(self, now):
         if self.arena.sense_lobby:

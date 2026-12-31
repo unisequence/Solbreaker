@@ -2289,6 +2289,17 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                     self.boss_picker_refresh_at = now
             if now < self.prebattle_end:
                 self._refresh_boss_picker(now)
+                if self.bot_director is not None and self.training_bots:
+                    prev = getattr(self, '_prebattle_aim_at', None)
+                    self._prebattle_aim_at = now
+                    dt = self.STEP if prev is None else max(0., min(.05, now - prev))
+                    self.bot_director.step_prebattle(now, self.prebattle_end)
+                    if dt > 0.:
+                        for eid in self.training_bots:
+                            bot = self.vehicles.get(eid)
+                            if bot is not None and bot.alive:
+                                self._aim(bot, dt, bot.pose.yaw)
+                        self._record_motion_frame(now)
                 return
             self.started = now
             self.last_tick = self.started
