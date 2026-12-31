@@ -643,7 +643,10 @@ def _load_armor_states(game: Path, nation, name):
     if len(controllers) > 1:
         raise ValueError('Duplicate movable armor controller')
     try:
-        parameters = yaml.safe_load(read(game/f'Data/3d/Tanks/Parameters/{nation}/{name}.yaml.dvpl'))
+        parameters = yaml.load(
+            read(game/f'Data/3d/Tanks/Parameters/{nation}/{name}.yaml.dvpl'),
+            Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader),
+        )
     except yaml.YAMLError as error:
         raise ValueError('Malformed vehicle parameters') from error
     if not isinstance(parameters, dict):
@@ -1019,7 +1022,10 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
                   and local_kind.find('chanceToHitByProjectile') is not None else _gun_chance(game))
         gun_spec = GunSpec(scalar(gun,'maxHealth'),scalar(gun,'maxRegenHealth'),chance)
     try:
-        parameters = yaml.safe_load(read(game/f'Data/3d/Tanks/Parameters/{nation}/{name}.yaml.dvpl'))
+        parameters = yaml.load(
+            read(game/f'Data/3d/Tanks/Parameters/{nation}/{name}.yaml.dvpl'),
+            Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader),
+        )
     except yaml.YAMLError as error:
         raise ValueError('Malformed vehicle parameters') from error
     mechanics = parameters.get('mechanics') if isinstance(parameters, dict) else None

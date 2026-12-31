@@ -395,7 +395,7 @@ def _movable_collision_asset(game, nation, name):
     """Read only the checked collision-mesh path for a movable armor probe."""
     parameter_path = Path(game)/f'Data/3d/Tanks/Parameters/{nation}/{name}.yaml.dvpl'
     try:
-        parameters = yaml.safe_load(read(parameter_path))
+        parameters = yaml.load(read(parameter_path), Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
     except yaml.YAMLError as error:
         raise ValueError('Malformed vehicle parameters') from error
     if not isinstance(parameters, dict) or not isinstance(parameters.get('resourcesPath'), dict):

@@ -268,7 +268,7 @@ def training_map_catalog(game):
     Scene, collision and heightmap resources are decoded only when a battle
     selects that map. This keeps server startup independent of catalog size.
     """
-    rows = yaml.safe_load(read(Path(game) / "Data/maps.yaml.dvpl"))
+    rows = yaml.load(read(Path(game) / "Data/maps.yaml.dvpl"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     maps = rows.get("maps") if isinstance(rows, dict) else None
     if not isinstance(maps, dict):
         raise ValueError("Pinned map catalog is invalid")
@@ -319,7 +319,7 @@ def load_map_spec(game, key="rudniki"):
 @lru_cache(maxsize=4)
 def _load_map_spec(game, key):
     game = Path(game)
-    rows = yaml.safe_load(read(game / "Data/maps.yaml.dvpl"))
+    rows = yaml.load(read(game / "Data/maps.yaml.dvpl"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     maps = rows.get("maps") if isinstance(rows, dict) else None
     row = maps.get(key) if isinstance(maps, dict) else None
     if not isinstance(row, dict):

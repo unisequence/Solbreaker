@@ -551,6 +551,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     async def _preload_map_metadata(self):
         started = time.monotonic()
+        try:
+            from .bot_roster import _catalog as _warm_bot_catalog
+            await asyncio.to_thread(_warm_bot_catalog, self.game)
+        except Exception:
+            pass
         for map_id, key in self.map_catalog.items():
             # Decoding the full map catalog contends with the owner IPC loop.
             # The selected map can still be resolved on demand during a battle.

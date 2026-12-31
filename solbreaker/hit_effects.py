@@ -117,7 +117,10 @@ def _load_frames(game, nation, vehicle, names, hull, turret, gun):
     # These are the four direct bbox fields observed in the pinned Vehicle;
     # SC2 visual/armor extents are different and are not substitutes.
     try:
-        document = yaml.safe_load(read(game/f'Data/3d/Tanks/Parameters/{nation}/{vehicle}.yaml.dvpl'))
+        document = yaml.load(
+            read(game/f'Data/3d/Tanks/Parameters/{nation}/{vehicle}.yaml.dvpl'),
+            Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader),
+        )
     except (OSError, yaml.YAMLError):
         return Frames((),hull,turret,gun)
     collision = document.get('collision', {}) if isinstance(document, dict) else {}

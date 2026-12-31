@@ -20,6 +20,190 @@ _VECTOR_LAYOUTS = {kind: struct.Struct('<' + 'f' * count) for kind, count in
                    ((11, 2), (12, 3), (13, 4), (14, 4), (15, 9), (16, 16),
                     (17, 4), (19, 6), (29, 10))}
 
+_UNPACK_H = struct.Struct('<H').unpack_from
+_UNPACK_I = struct.Struct('<I').unpack_from
+_UNPACK_i = struct.Struct('<i').unpack_from
+_UNPACK_f = struct.Struct('<f').unpack_from
+_UNPACK_d = struct.Struct('<d').unpack_from
+_UNPACK_q = struct.Struct('<q').unpack_from
+_UNPACK_Q = struct.Struct('<Q').unpack_from
+_UNPACK_b = struct.Struct('<b').unpack_from
+_UNPACK_h = struct.Struct('<h').unpack_from
+_VEC_UNPACK = {kind: (layout.size, layout.unpack_from) for kind, layout in _VECTOR_LAYOUTS.items()}
+
+
+def _read_value(data, pos, end, kind, version, strings):
+    if kind == 0:
+        return None, pos
+    if kind == 1 or kind == 23:
+        if pos >= end:
+            raise ValueError('Truncated DAVA archive')
+        return data[pos], pos + 1
+    if kind == 2:
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_i(data, pos)[0], npos
+    if kind == 3:
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_f(data, pos)[0], npos
+    if kind == 7:
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_I(data, pos)[0], npos
+    if kind in (4, 5, 18, 20):
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        idx = _UNPACK_I(data, pos)[0]
+        if version != 1:
+            return strings[idx], npos
+        send = npos + idx
+        if send > end:
+            raise ValueError('Truncated DAVA archive')
+        return data[npos:send].decode('utf-8', 'surrogateescape'), send
+    if kind == 6:
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        length = _UNPACK_I(data, pos)[0]
+        send = npos + length
+        if send > end:
+            raise ValueError('Truncated DAVA archive')
+        return data[npos:send], send
+    if kind == 8:
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        length = _UNPACK_I(data, pos)[0]
+        send = npos + length
+        if send > end:
+            raise ValueError('Truncated DAVA archive')
+        result, cpos, _ = _load_archive(data, npos, send, strings)
+        if cpos != send:
+            raise ValueError('Trailing nested archive data')
+        return result, send
+    vec = _VEC_UNPACK.get(kind)
+    if vec is not None:
+        size, unpack = vec
+        npos = pos + size
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return unpack(data, pos), npos
+    if kind == 27:
+        npos = pos + 4
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        count = _UNPACK_I(data, pos)[0]
+        if count > end - npos:
+            raise ValueError('Invalid archive array length')
+        pos = npos
+        items = []
+        append = items.append
+        for _ in range(count):
+            if pos >= end:
+                raise ValueError('Truncated DAVA archive')
+            elem_kind = data[pos]
+            val, pos = _read_value(data, pos + 1, end, elem_kind, version, strings)
+            append(val)
+        return items, pos
+    if kind == 9:
+        npos = pos + 8
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_q(data, pos)[0], npos
+    if kind == 10:
+        npos = pos + 8
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_Q(data, pos)[0], npos
+    if kind == 21:
+        npos = pos + 8
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_d(data, pos)[0], npos
+    if kind == 22:
+        if pos >= end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_b(data, pos)[0], pos + 1
+    if kind == 24:
+        npos = pos + 2
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_h(data, pos)[0], npos
+    if kind == 25:
+        npos = pos + 2
+        if npos > end:
+            raise ValueError('Truncated DAVA archive')
+        return _UNPACK_H(data, pos)[0], npos
+    raise ValueError(f'Unsupported DAVA variant {kind}')
+
+
+def _load_archive(data, pos, end, strings):
+    if pos + 4 > end:
+        if pos + 2 > end or data[pos:pos + 2] != b'KA':
+            raise ValueError('Invalid KeyedArchive magic')
+        raise ValueError('Truncated DAVA archive')
+    if data[pos] != 75 or data[pos + 1] != 65:  # b'KA'
+        raise ValueError('Invalid KeyedArchive magic')
+    version = _UNPACK_H(data, pos + 2)[0]
+    pos += 4
+    if version == 0xff02 and pos == end:
+        return {}, pos, strings  # Native compact empty-archive marker KA 02 FF.
+    if version not in (1, 2, 258):
+        raise ValueError(f'Unsupported KeyedArchive version {version}')
+    if pos == end:
+        return {}, pos, strings  # Empty nested archives can contain only the header.
+    if pos + 4 > end:
+        raise ValueError('Truncated DAVA archive')
+    count = _UNPACK_I(data, pos)[0]
+    pos += 4
+    if count > end:
+        raise ValueError('Invalid KeyedArchive count')
+    if version == 2:
+        raw_strings = []
+        append = raw_strings.append
+        for _ in range(count):
+            if pos + 2 > end:
+                raise ValueError('Truncated DAVA archive')
+            slen = _UNPACK_H(data, pos)[0]
+            pos += 2
+            send = pos + slen
+            if send > end:
+                raise ValueError('Truncated DAVA archive')
+            append(data[pos:send].decode('utf-8', 'surrogateescape'))
+            pos = send
+        if pos + count * 4 + 4 > end:
+            raise ValueError('Truncated DAVA archive')
+        strings = {}
+        for s in raw_strings:
+            strings[_UNPACK_I(data, pos)[0]] = s
+            pos += 4
+        count = _UNPACK_I(data, pos)[0]
+        pos += 4
+    result = {}
+    if version == 1:
+        for _ in range(count):
+            if pos >= end:
+                raise ValueError('Truncated DAVA archive')
+            key, pos = _read_value(data, pos + 1, end, data[pos], 1, strings)
+            if pos >= end:
+                raise ValueError('Truncated DAVA archive')
+            val, pos = _read_value(data, pos + 1, end, data[pos], 1, strings)
+            result[key] = val
+    else:
+        for _ in range(count):
+            if pos + 5 > end:
+                raise ValueError('Truncated DAVA archive')
+            key = strings[_UNPACK_I(data, pos)[0]]
+            vkind = data[pos + 4]
+            val, pos = _read_value(data, pos + 5, end, vkind, version, strings)
+            result[key] = val
+    return result, pos, strings
+
 
 class Archive:
     def __init__(self, data, strings=None):
@@ -52,55 +236,11 @@ class Archive:
         return self._unpack(layout)[0]
 
     def value(self, kind, version):
-        if kind == 0:
-            return None
-        layout = _SCALAR_LAYOUTS.get(kind)
-        if layout is not None:
-            return self._unpack(layout)[0]
-        if kind in (4, 5, 18, 20):
-            if version != 1:
-                return self.strings[self.number('I')]
-            return self.string(self.number('I'))
-        if kind == 6:
-            return self.take(self.number('I'))
-        if kind == 8:
-            child = Archive(self.take(self.number('I')), self.strings)
-            result = child.load()
-            if child.pos != len(child.data):
-                raise ValueError('Trailing nested archive data')
-            return result
-        layout = _VECTOR_LAYOUTS.get(kind)
-        if layout is not None:
-            return self._unpack(layout)
-        if kind == 27:
-            count = self.number('I')
-            if count > len(self.data)-self.pos:
-                raise ValueError('Invalid archive array length')
-            return [self.value(self.number('B'), version) for _ in range(count)]
-        raise ValueError(f'Unsupported DAVA variant {kind}')
+        val, self.pos = _read_value(self.data, self.pos, len(self.data), kind, version, self.strings)
+        return val
 
     def load(self):
-        if self.take(2) != b'KA':
-            raise ValueError('Invalid KeyedArchive magic')
-        version = self.number('H')
-        if version == 0xff02 and self.pos == len(self.data):
-            return {}  # Native compact empty-archive marker KA 02 FF.
-        if version not in (1, 2, 258):
-            raise ValueError(f'Unsupported KeyedArchive version {version}')
-        if self.pos == len(self.data):
-            return {}  # Empty nested archives can contain only the header.
-        count = self.number('I')
-        if count > len(self.data):
-            raise ValueError('Invalid KeyedArchive count')
-        if version == 2:
-            strings = [self.string(self.number('H')) for _ in range(count)]
-            self.strings = {self.number('I'): value for value in strings}
-            count = self.number('I')
-        result = {}
-        for _ in range(count):
-            key = (self.value(self.number('B'), version) if version == 1
-                   else self.strings[self.number('I')])
-            result[key] = self.value(self.number('B'), version)
+        result, self.pos, self.strings = _load_archive(self.data, self.pos, len(self.data), self.strings)
         return result
 
 
