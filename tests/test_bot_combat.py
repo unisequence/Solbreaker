@@ -22,6 +22,22 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_margin_rechecks_a_pocket_when_the_route_starts_on_another_bank(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        nav.walkable[19:22, 19:23] = False
+        nav.walkable[20, 20:22] = True
+        nav._update_edges()
+        origin = bot.pose.position
+        self.assertIsNone(director._margin_escape(bot, ai, 1.))
+        route = nav.request(bot.entity_id, origin, (.5, 0., 40.5))
+        self.assertNotEqual(nav.node(origin), route.start)
+        rays = director.arena.world._static_rays = Mock(return_value=[(-1, 0, 1.)] * 3)
+        self.assertIsNotNone(director._margin_escape(bot, ai, 2.))
+        self.assertTrue(rays.called)
+        nav.cancel(bot.entity_id)
+        self.assertIsNone(director._margin_escape(bot, ai, 6.))
+
     def test_reload_waits_for_turning_room_before_leaving_a_shared_capture(self):
         director, bot, ai, _ = self.scene(distance=45.)
         ai.visible.clear()

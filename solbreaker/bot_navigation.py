@@ -842,12 +842,20 @@ class Navigation:
         z = math.floor((position[2] - self.bounds[1]) * self._inv_cell)
         return z * self.nx + x if 0 <= x < self.nx and 0 <= z < self.nz else None
 
-    def has_exit(self, node, *, toward=None):
+    def has_exit(self, node, *, toward=None, actor=None):
         """Require a real edge and, during recovery, the intended ground."""
-        if not self._edges_mv[node]:
+        mask = self._edges_mv[node]
+        if not mask:
             return False
         if toward is None:
-            return True
+            # nearest() can move a single-exit start to a different bank.
+            # Waiting for that route on a disconnected patch cannot work.
+            if actor is None or mask & (mask - 1):
+                return True
+            search = self.searches.get(actor.entity_id)
+            return (search is None or search.generation != self.generation
+                    or self._component[node] == self._component[search.start]
+                    or self.nearest(actor.pose.position, blocked=search.blocked) != search.start)
         target = self.node(toward)
         return target is not None and bool(self._component[node] == self._component[target])
 

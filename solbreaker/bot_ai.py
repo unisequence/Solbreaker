@@ -1990,7 +1990,7 @@ class BotDirector:
         # A patch of disconnected cells along the checked corridor is
         # not the end of the escape. Keep the original time limit.
         active = ai.margin_goal if now < ai.margin_until else None
-        if node is None or nav.has_exit(node, toward=active):
+        if node is None or nav.has_exit(node, toward=active, actor=bot):
             ai.margin_goal=None
             return None
         x,y,z=bot.pose.position
