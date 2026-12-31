@@ -2449,6 +2449,18 @@ class BotDirector:
             if score < best_score:
                 best_score = score
                 best_offset = (wx - tx, wy - ty - ai.AIM_HEIGHT, wz - tz)
+        # At rest a wall over a weak plate will keep blocking every sample.
+        # Try the visible centre if the actual muzzle has a clear line.
+        if (best_offset is not None and ai.firing_lane_blocked(target_id, now)
+                and not bot.flags and abs(bot.speed) <= ai.BRAKING_RELEASE_SPEED):
+            ox, oy, oz = best_offset
+            weak = (tx + ox, ty + oy + ai.AIM_HEIGHT, tz + oz)
+            centre = (tx, ty + ai.AIM_HEIGHT, tz)
+            muzzle, _ = self.arena.shot_ray(bot)
+            plate, hull = world._static_rays([muzzle] * 2, [weak, centre])
+            self.stats['perception_rays'] += 2
+            if plate[0] >= 0 and plate[2] < .999 and (hull[0] < 0 or hull[2] >= .999):
+                best_offset = None
         ttl = .55 if ai.difficulty == 'unicum' else .85
         ai.weakspot_cache = (target_id, now + ttl, best_offset)
         if best_offset is not None:
