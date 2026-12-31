@@ -22,6 +22,18 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_retreat_steers_toward_threat_when_rear_is_occupied(self):
+        director, bot, ai, enemy = self.scene(distance=40.)
+        director.arena.vehicles[301] = vehicle(301, 2, (.5, 0., 48.))
+        ai.visible.add(301)
+        ai.last_hit_at = 0.
+        bot.pose = Pose(bot.pose.position, .5)
+        retreat = director._drive_retreat
+        self.assertEqual(retreat(bot, ai, enemy.pose.position, 1., 12.), ai.REVERSE | ai.RIGHT)
+        director.arena.vehicles[201] = vehicle(201, 1, (-1., 0., -2.5))
+        director.navigation.footprints[201] = (.8, 1.6)
+        self.assertEqual(retreat(bot, ai, enemy.pose.position, 2., 12.), ai.LEFT)
+
     def test_casemate_can_finish_checking_a_blocked_lane_before_recovery(self):
         director, bot, ai, enemy = self.scene()
         bot.reload_at = 0.

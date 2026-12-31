@@ -1665,7 +1665,11 @@ class BotDirector:
                 front_ang = math.atan2(ex - bx, ez - bz)
                 err = wrap(front_ang - bot.pose.yaw)
                 turn = ai.LEFT if err > .28 else ai.RIGHT if err < -.28 else 0
-                return self._avoid(bot, back_pt, ai.REVERSE | turn, now)
+                flags = self._avoid(bot, back_pt, ai.REVERSE | turn, now)
+                # With reverse vetoed, the drivetrain no longer inverts steering.
+                if turn and not flags & ai.REVERSE:
+                    return ai.RIGHT if err > 0 else ai.LEFT
+                return flags
         # If rear is blocked, use 180-deg fan scan to escape into the widest open flank lane.
         fan = self._fan_scan_180(bot, ai, now, reach=18.)
         if fan:
