@@ -1980,12 +1980,16 @@ class BotDirector:
         # Prefer the hull's current heading first; if blocked by a wall/rock,
         # fan out to the nearest unobstructed walkable cell so the bot doesn't freeze.
         ray_checks=0
+        search=nav.searches.get(bot.entity_id)
         for delta in (0., .55, -.55, 1.15, -1.15, 1.85, -1.85, math.pi):
             heading=bot.pose.yaw+delta
             dx,dz=math.sin(heading),math.cos(heading)
             for distance in (nav.radius*2.,nav.radius*3.):
                 end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
                 if target is None or not nav.walkable.ravel()[target]:continue
+                # A physically open exit can strand the bot on a small
+                # island disconnected from the route it was following.
+                if search is not None and not nav.same_component(target, search.goal):continue
                 end=(end[0],nav.point(target)[1],end[2])
                 if not self._traffic_corridor_clear(bot,end):continue
                 ray_checks+=1

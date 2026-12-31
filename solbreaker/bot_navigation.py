@@ -683,6 +683,11 @@ class Navigation:
             labels[(edges & (edges - 1)) == 0] = 0
         return labels
 
+    def same_component(self, first, second):
+        """Check exact grid cells without snapping either onto a nearby bank."""
+        group = self._component[first]
+        return bool(group and group == self._component[second])
+
     def start_component(self, position):
         node = self.nearest(position)
         return int(self._component[node]) if node is not None else 0
