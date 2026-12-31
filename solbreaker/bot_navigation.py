@@ -69,6 +69,7 @@ class Search:
 
 
 _NATIVE_NAV_RASTER = False
+_NATIVE_NAV_DIJKSTRA = False
 
 
 def _load_native_nav_raster():
@@ -91,6 +92,26 @@ def _load_native_nav_raster():
     except Exception:
         _NATIVE_NAV_RASTER = None
     return _NATIVE_NAV_RASTER
+
+
+def _load_native_nav_dijkstra():
+    global _NATIVE_NAV_DIJKSTRA
+    if _NATIVE_NAV_DIJKSTRA is not False:
+        return _NATIVE_NAV_DIJKSTRA
+    try:
+        from . import native_physics
+        lib = native_physics.load_library()
+        fn = lib.solbreaker_nav_landmark_dijkstra
+        fn.argtypes = (
+            C.c_void_p, C.c_size_t, C.c_size_t,
+            C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p,
+            C.c_uint32, C.c_uint32, C.c_uint8, C.c_void_p,
+        )
+        fn.restype = C.c_int32
+        _NATIVE_NAV_DIJKSTRA = fn
+    except Exception:
+        _NATIVE_NAV_DIJKSTRA = None
+    return _NATIVE_NAV_DIJKSTRA
 
 
 class Navigation:
@@ -381,6 +402,34 @@ class Navigation:
 
     def _landmark_field(self, edges, seed, policy, costs, *, reverse=False):
         """Cooperative directed Dijkstra over permanent geometry only."""
+        native_dijkstra = _load_native_nav_dijkstra()
+        if native_dijkstra is not None:
+            edges_c = np.ascontiguousarray(edges, dtype=np.uint8)
+            offsets_c = np.ascontiguousarray(self._offsets, dtype=np.int32)
+            opposites_c = np.ascontiguousarray(
+                [self._DIRECTION_INDEX[(-dx, -dz)] for dx, dz, _ in self.NEIGHBOURS], dtype=np.uint8
+            )
+            costs_c = np.ascontiguousarray(costs, dtype=np.uint32)
+            out_c = np.empty(self.nx * self.nz, dtype=np.uint32)
+            policy_c = (
+                np.frombuffer(policy, dtype=np.uint8)
+                if policy is not None else None
+            )
+            if policy_c is not None and not policy_c.flags['C_CONTIGUOUS']:
+                policy_c = np.ascontiguousarray(policy_c, dtype=np.uint8)
+            rc = int(native_dijkstra(
+                edges_c.ctypes.data, self.nx * self.nz, int(seed),
+                offsets_c.ctypes.data, opposites_c.ctypes.data,
+                policy_c.ctypes.data if policy_c is not None else 0,
+                costs_c.ctypes.data,
+                int(self.COST_SCALE), int(self.LANDMARK_INFINITY),
+                1 if reverse else 0,
+                out_c.ctypes.data,
+            ))
+            if rc != 0:
+                raise RuntimeError(f'Native landmark Dijkstra failed with code {rc}')
+            yield
+            return self._field_from_array(out_c)
         distance=array('I',[self.LANDMARK_INFINITY])*(self.nx*self.nz)
         if distance.itemsize!=4:raise RuntimeError('Navigation landmarks require uint32 arrays')
         distance[seed]=0

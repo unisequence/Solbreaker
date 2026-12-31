@@ -406,6 +406,93 @@ pub unsafe extern "C" fn solbreaker_raster_nav_mesh(
     res.unwrap_or(-4)
 }
 
+/// Exact directed Dijkstra over the 8-neighbour navigation grid, matching
+/// `Navigation._landmark_field` in `solbreaker/bot_navigation.py`.
+#[no_mangle]
+pub unsafe extern "C" fn solbreaker_nav_landmark_dijkstra(
+    edges_ptr: *const u8,
+    node_count: usize,
+    seed: usize,
+    offsets_ptr: *const i32,
+    opposites_ptr: *const u8,
+    policy_ptr: *const u8,
+    costs_ptr: *const u32,
+    cost_scale: u32,
+    infinity: u32,
+    reverse: u8,
+    out_dist_ptr: *mut u32,
+) -> i32 {
+    use std::collections::BinaryHeap;
+
+    if node_count == 0
+        || seed >= node_count
+        || edges_ptr.is_null()
+        || offsets_ptr.is_null()
+        || opposites_ptr.is_null()
+        || costs_ptr.is_null()
+        || out_dist_ptr.is_null()
+        || cost_scale >= 256
+    {
+        return -1;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let edges = std::slice::from_raw_parts(edges_ptr, node_count);
+        let offsets = std::slice::from_raw_parts(offsets_ptr, 8);
+        let opposites = std::slice::from_raw_parts(opposites_ptr, 8);
+        let costs = std::slice::from_raw_parts(costs_ptr, 8 * 256);
+        let policy = if policy_ptr.is_null() {
+            None
+        } else {
+            Some(std::slice::from_raw_parts(policy_ptr, node_count * 8))
+        };
+        let dist = std::slice::from_raw_parts_mut(out_dist_ptr, node_count);
+        dist.fill(infinity);
+        dist[seed] = 0;
+
+        let rev = reverse != 0;
+        let default_val = cost_scale as usize;
+        // Encode (cost, node) inverted in a single u64 so BinaryHeap acts as a min-heap
+        // without tuple/Reverse overhead.
+        let mut heap = BinaryHeap::<u64>::with_capacity(node_count.min(4096));
+        heap.push(u64::MAX - (seed as u64));
+
+        while let Some(packed) = heap.pop() {
+            let inv = u64::MAX - packed;
+            let cost = (inv >> 32) as u32;
+            let node = (inv & 0xffff_ffff) as usize;
+            if dist[node] != cost {
+                continue;
+            }
+            let mask = edges[node];
+            if mask == 0 {
+                continue;
+            }
+            let mut m = mask;
+            while m != 0 {
+                let bit = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let other = (node as isize + offsets[bit] as isize) as usize;
+                let value = match policy {
+                    Some(pol) => {
+                        let origin = if rev { other } else { node };
+                        let direction = if rev { opposites[bit] as usize } else { bit };
+                        pol[origin * 8 + direction] as usize
+                    }
+                    None => default_val,
+                };
+                let step_cost = costs[bit * 256 + value];
+                let candidate = cost.saturating_add(step_cost);
+                if candidate < dist[other] {
+                    dist[other] = candidate;
+                    heap.push(u64::MAX - (((candidate as u64) << 32) | (other as u64)));
+                }
+            }
+        }
+        0
+    }));
+    res.unwrap_or(-4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
