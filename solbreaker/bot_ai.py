@@ -1965,7 +1965,7 @@ class BotDirector:
     def _margin_escape(self, bot, ai, now):
         """Leave a conservative disc margin toward the nearest clear walkable heading."""
         nav=self.navigation;node=nav.node(bot.pose.position)
-        if node is None or nav.walkable.ravel()[node]:
+        if node is None or nav.has_exit(node):
             ai.margin_goal=None
             return None
         x,y,z=bot.pose.position
@@ -1985,7 +1985,7 @@ class BotDirector:
             dx,dz=math.sin(heading),math.cos(heading)
             for distance in (nav.radius*2.,nav.radius*3.):
                 end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
-                if target is None or not nav.walkable.ravel()[target]:continue
+                if target is None or not nav.has_exit(target):continue
                 end=(end[0],nav.point(target)[1],end[2])
                 if not self._traffic_corridor_clear(bot,end):continue
                 ray_checks+=1

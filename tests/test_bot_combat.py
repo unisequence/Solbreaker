@@ -22,6 +22,20 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_margin_recovery_leaves_an_isolated_cell_for_connected_ground(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        nav.radius = 2.4
+        nav.walkable[19:27, 19:22] = False
+        nav.walkable[20, 20] = nav.walkable[25, 20] = True
+        nav._update_edges()
+        rays = director.arena.world._static_rays = Mock(return_value=[(-1, 0, 1.)] * 3)
+        goal = director._margin_escape(bot, ai, 1.)
+        self.assertIsNotNone(goal)
+        self.assertAlmostEqual(goal[2], .5 + 3. * nav.radius)
+        rays.return_value = [(1, 0, .4)] * 3
+        self.assertIsNone(director._margin_escape(bot, ai, 6.))
+
     def test_turret_holds_a_shared_capture_without_pivoting_into_ally(self):
         director, bot, ai, enemy = self.scene(distance=45.)
         director.arena.base_capture = BaseCapture(CapturePoint(bot.pose.position))

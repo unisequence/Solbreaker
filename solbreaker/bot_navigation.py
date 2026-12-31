@@ -838,6 +838,10 @@ class Navigation:
         z = math.floor((position[2] - self.bounds[1]) * self._inv_cell)
         return z * self.nx + x if 0 <= x < self.nx and 0 <= z < self.nz else None
 
+    def has_exit(self, node):
+        """A walkable cell can still have no traversable edge to its neighbours."""
+        return bool(self._edges_mv[node])
+
     def nearest(self, position, rings=6, *, blocked=(), component=0):
         node = self.node(position)
         if node is None:
