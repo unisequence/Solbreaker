@@ -156,7 +156,13 @@ class TrafficController:
         x, y, z = bot.pose.position
         ax, az = lease.lane_axis
         distance = 2*nav.radius+2.
-        preferred = 1. if bot.entity_id % 2 else -1.
+        # Take the pullout already inside our forward steering cone.
+        # In a head-on meeting keep the stable side for repeated attempts.
+        facing = math.sin(bot.pose.yaw) * az - math.cos(bot.pose.yaw) * ax
+        if abs(facing) < math.cos(ai.FORWARD_ANGLE):
+            preferred = 1. if bot.entity_id % 2 else -1.
+        else:
+            preferred = 1. if facing > 0. else -1.
         # At most two static corridor checks per attempt, at most once a second.
         for side in (preferred, -preferred):
             goal = (x+az*side*distance, y, z-ax*side*distance)

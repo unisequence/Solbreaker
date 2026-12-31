@@ -22,6 +22,23 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_pullout_prefers_open_side_in_forward_cone(self):
+        for yaw, blocked in ((-2.1, False), (-2.1, True), (-2.9, False)):
+            director, bot, ai, _ = self.scene()
+            ally = vehicle(201, 1, (.5, 0., 10.5))
+            ally.pose = Pose(ally.pose.position, yaw)
+            director.arena.vehicles[201] = ally
+            driver = director.arena.training_bots[201] = TrainingBot(201)
+            director._rear_clear = Mock(return_value=False)
+            traffic = director.traffic
+            if blocked:
+                traffic._static_clear = lambda actor, point: point[0] > .5
+            self.assertTrue(traffic.request(bot, ally, 1.))
+            traffic.controls(ally, driver, 1.1)
+            lease = traffic.leases[200, 201]
+            self.assertEqual(lease.phase, 'parking')
+            self.assertEqual(lease.parking_goal[0] > .5, blocked or yaw == -2.9)
+
     def test_isolated_front_can_patrol_a_second_sector_without_crossing_the_bank(self):
         from solbreaker.bot_heatmap import TacticalHeatmap
 
