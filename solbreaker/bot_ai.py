@@ -2945,8 +2945,13 @@ class BotDirector:
                     if self._drive_route_exit(bot,ai,now):return
         # Route distance, not distance to the next tiny grid segment, governs
         # braking. The normal drivetrain still determines actual acceleration.
-        flags=ai.controls(bot.pose,waypoint,now,closing_speed=abs(bot.speed),
-            braking_acceleration=braking,stop_distance=stop,remaining_distance=remaining)
+        # Let a loaded casemate aim at the visible target once the hull
+        # has settled, without steering off the approach while braking.
+        aim_at_stop = (align and not full_turret and remaining <= stop
+                       and abs(bot.speed) <= ai.BRAKING_RELEASE_SPEED and self._ready_at(bot) <= now)
+        flags=ai.controls(bot.pose,goal if aim_at_stop else waypoint,now,closing_speed=abs(bot.speed),
+            braking_acceleration=braking,stop_distance=stop,remaining_distance=remaining,
+            align_at_stop=aim_at_stop)
         bot.flags=self._avoid(bot,waypoint,flags,now)
         if self._watch_route(bot,ai,goal,waypoint,remaining,now,
                              attempted_forward=bool(flags&ai.FORWARD)):

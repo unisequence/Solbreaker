@@ -22,6 +22,26 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_loaded_casemate_turns_to_fire_after_route_braking(self):
+        director, bot, ai, enemy = self.scene(distance=55.)
+        ai.vehicle_class = 'AT-SPG'
+        ai.set_difficulty('unicum')
+        bot.gun.yaw_limits = (-.15, .15)
+        bot.pose = Pose(bot.pose.position, .4)
+        bot.reload_at = 0.
+        director.enemy_reload_until[bot.team, enemy.entity_id] = 8.
+        director.navigation.waypoint = Mock(return_value=((10., 0., 4.), 65.))
+        bot.speed = 2.
+        director._drive(bot, ai, 0.)
+        self.assertTrue(ai.braking)
+        self.assertEqual(bot.flags, 0)
+        bot.speed = 0.
+        director._drive(bot, ai, .1)
+        self.assertEqual(bot.flags, ai.LEFT)
+        bot.pose = Pose(bot.pose.position, .05)
+        director._drive(bot, ai, .2)
+        self.assertEqual(bot.flags, 0)
+
     def test_isolated_pair_is_not_an_exit_but_a_road_with_one_way_out_is(self):
         director, bot, ai, _ = self.scene()
         nav = director.navigation
