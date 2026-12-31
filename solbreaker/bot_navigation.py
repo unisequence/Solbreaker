@@ -253,6 +253,10 @@ class Navigation:
         nav = cls(bounds, heights, raster['base'], cell=cell, radius=radius, slope=slope)
         offsets, indices = raster['offsets'], raster['indices']
         for index, key in enumerate(raster['keys']):
+            # Unified physics registers these props as crushable sensors.
+            # Physics still decides when they break and stop blocking shots.
+            if getattr(world, '_unified_physics', None) is not None and world.object_bodies.get(int(key)):
+                continue
             cells = indices[offsets[index]:offsets[index+1]]
             nav.breakables[int(key)] = cells
             nav.counts.ravel()[cells] += 1

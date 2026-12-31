@@ -22,6 +22,29 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_routes_can_cross_crushable_sensors_but_not_solid_geometry(self):
+        faces = np.array(((0, 1, 2), (0, 2, 3)), dtype=np.int32)
+        fence = np.array(((-12., 0., 0.), (12., 0., 0.), (12., 2., 0.), (-12., 2., 0.)))
+        prop = SimpleNamespace(vertices=fence, triangles=faces)
+        assets = SimpleNamespace(bounds=(-12., -12., 12., 12.), vertices=fence + (0., 0., 7.),
+                                 triangles=faces, destructibles={7: prop})
+        hull = np.array(((-.5, -.2, -1.), (.5, 1.2, 1.)))
+        actor = SimpleNamespace(tank_shapes=(('hull', hull),), turret_node=None, max_slope=.5)
+        world = SimpleNamespace(assets=assets, assets_for=lambda eid: actor,
+                                _terrain_heights=lambda x, z: np.zeros_like(x),
+                                object_bodies={7: {101}}, destroyed=set())
+        for backend in (None, object()):
+            world._unified_physics = backend
+            built = []
+            for _ in Navigation.build(world, [200], built.append, defer_landmarks=True):
+                pass
+            nav, = built
+            self.assertEqual(nav.start_component((1., 0., -5.)) == nav.start_component((1., 0., 3.)),
+                             backend is not None)
+            self.assertFalse(nav.clear((1., 0., 3.), (1., 0., 9.)))
+            self.assertFalse(world.destroyed)
+            nav.close()
+
     def test_margin_recovery_leaves_an_isolated_cell_for_connected_ground(self):
         director, bot, ai, _ = self.scene()
         nav = director.navigation
