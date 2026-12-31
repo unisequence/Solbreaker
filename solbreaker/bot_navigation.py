@@ -960,22 +960,18 @@ class Navigation:
         escaping = allow_blocked_start and has_blocked and previous in blocked
         if has_blocked and previous in blocked and not escaping:
             return None
-        if escaping or climb_costs is not None:
+        if escaping:
             tx = floor((ex - bx0) * inv_cell)
             tz = floor((ez - bz0) * inv_cell)
-        if escaping:
             if not (0 <= tx < nx and 0 <= tz < nz):
                 return None
             if tz * nx + tx in blocked:
                 return None
         effort = 0.
         if climb_costs is not None:
-            # A small offset within one row or column is not a diagonal
-            # climb into the adjacent bank. Charge only crossed grid axes.
-            direction = ((tx > px) - (tx < px), (tz > pz) - (tz < pz))
-            if direction == (0, 0):
-                return distance
-            bit_idx = self._DIRECTION_INDEX[direction]
+            direction = (1 if ddx_total > 0 else -1 if ddx_total < 0 else 0,
+                         1 if ddz_total > 0 else -1 if ddz_total < 0 else 0)
+            bit_idx = self._DIRECTION_INDEX[direction] if distance else 0
             sample = distance / count / self.COST_SCALE
         dir_bits = self._DIRECTION_BITS
         dir_idx = self._DIRECTION_INDEX
