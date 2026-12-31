@@ -22,6 +22,28 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_stalled_casemate_aims_at_target_instead_of_waypoint(self):
+        director, bot, ai, enemy = self.scene(distance=55.)
+        ai.vehicle_class = 'AT-SPG'
+        ai.set_difficulty('unicum')
+        bot.gun.yaw_limits = (-.15, .15)
+        bot.pose = Pose(bot.pose.position, .4)
+        bot.reload_at = 0.
+        director.enemy_reload_until[bot.team, enemy.entity_id] = 8.
+        director.navigation.waypoint = Mock(return_value=((10., 0., 4.), 65.))
+        bot.speed = 2.
+        director._drive(bot, ai, 0.)
+        self.assertTrue(ai.braking)
+        self.assertEqual(bot.flags, 0)
+        bot.speed = 0.
+        director._drive(bot, ai, .1)
+        self.assertEqual(bot.flags, 0)
+        director._drive(bot, ai, 2.1)
+        self.assertEqual(bot.flags, ai.LEFT)
+        bot.pose = Pose(bot.pose.position, .05)
+        director._drive(bot, ai, 2.2)
+        self.assertEqual(bot.flags, 0)
+
     def test_routes_can_cross_crushable_sensors_but_not_solid_geometry(self):
         faces = np.array(((0, 1, 2), (0, 2, 3)), dtype=np.int32)
         fence = np.array(((-12., 0., 0.), (12., 0., 0.), (12., 2., 0.), (-12., 2., 0.)))
