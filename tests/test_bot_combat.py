@@ -22,6 +22,24 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_travel_scan_eases_elevation_across_track_corrections(self):
+        director, bot, ai, _ = self.scene()
+        ai.visible.clear()
+        ai.known.clear()
+        ai.scan_angle = math.radians(35.)
+        ai.scan_pitch = math.radians(3.)
+        ai.scan_until = 5.
+        heights = []
+        for tick, turn in enumerate((0, ai.RIGHT, 0, ai.LEFT)):
+            bot.flags = ai.FORWARD | turn
+            director._travel_aim(bot, ai, 1. + tick / 15.)
+            heights.append(bot.gun.set_point.call_args.args[0][1])
+        self.assertTrue(all(b > a for a, b in zip(heights, heights[1:])))
+        ai.target_id = 300
+        director._travel_aim(bot, ai, 2.)
+        self.assertEqual(bot.gun.set_point.call_count, 4)
+        self.assertEqual(ai.travel_pitch, 0.)
+
     def test_casemate_can_finish_checking_a_blocked_lane_before_recovery(self):
         director, bot, ai, enemy = self.scene()
         bot.reload_at = 0.
