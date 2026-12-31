@@ -253,6 +253,159 @@ pub unsafe extern "C" fn solbreaker_write_obj_mesh(
     res.unwrap_or(-4)
 }
 
+/// Fast 2D navigation mesh rasterizer matching `Navigation._raster` in `bot_navigation.py`.
+///
+/// Marks every `(iz, ix)` cell covered by any triangle in `tris_ptr` (within `radius`
+/// horizontally and overlapping `[ground + 0.28, ground + height]` vertically) by writing
+/// `1` into `marked_ptr[iz * nx + ix]`.
+#[no_mangle]
+pub unsafe extern "C" fn solbreaker_raster_nav_mesh(
+    verts_ptr: *const f64,
+    vert_count: usize,
+    tris_ptr: *const i32,
+    tri_count: usize,
+    heights_ptr: *const f64,
+    marked_ptr: *mut u8,
+    nx: usize,
+    nz: usize,
+    x0: f64,
+    z0: f64,
+    cell: f64,
+    radius: f64,
+    height: f64,
+) -> i32 {
+    if nx == 0
+        || nz == 0
+        || cell <= 0.0
+        || heights_ptr.is_null()
+        || marked_ptr.is_null()
+        || (vert_count > 0 && verts_ptr.is_null())
+        || (tri_count > 0 && tris_ptr.is_null())
+    {
+        return -1;
+    }
+    if tri_count == 0 || vert_count == 0 {
+        return 0;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let verts = std::slice::from_raw_parts(verts_ptr, vert_count * 3);
+        let tris = std::slice::from_raw_parts(tris_ptr, tri_count * 3);
+        let grid_len = nx * nz;
+        let heights = std::slice::from_raw_parts(heights_ptr, grid_len);
+        let marked = std::slice::from_raw_parts_mut(marked_ptr, grid_len);
+        let r2 = radius * radius;
+        let inv_cell = 1.0 / cell;
+        let nx_max = (nx - 1) as isize;
+        let nz_max = (nz - 1) as isize;
+
+        for tri in tris.chunks_exact(3) {
+            let i0 = tri[0] as usize;
+            let i1 = tri[1] as usize;
+            let i2 = tri[2] as usize;
+            if i0 >= vert_count || i1 >= vert_count || i2 >= vert_count {
+                return -1;
+            }
+            let p0x = verts[i0 * 3];
+            let p0y = verts[i0 * 3 + 1];
+            let p0z = verts[i0 * 3 + 2];
+            let p1x = verts[i1 * 3];
+            let p1y = verts[i1 * 3 + 1];
+            let p1z = verts[i1 * 3 + 2];
+            let p2x = verts[i2 * 3];
+            let p2y = verts[i2 * 3 + 1];
+            let p2z = verts[i2 * 3 + 2];
+
+            let low_x = p0x.min(p1x).min(p2x);
+            let high_x = p0x.max(p1x).max(p2x);
+            let low_y = p0y.min(p1y).min(p2y);
+            let high_y = p0y.max(p1y).max(p2y);
+            let low_z = p0z.min(p1z).min(p2z);
+            let high_z = p0z.max(p1z).max(p2z);
+
+            let ix0 = (((low_x - radius - x0) * inv_cell - 0.5).ceil() as isize).max(0);
+            let iz0 = (((low_z - radius - z0) * inv_cell - 0.5).ceil() as isize).max(0);
+            let ix1 = (((high_x + radius - x0) * inv_cell - 0.5).floor() as isize).min(nx_max);
+            let iz1 = (((high_z + radius - z0) * inv_cell - 0.5).floor() as isize).min(nz_max);
+            if ix0 > ix1 || iz0 > iz1 {
+                continue;
+            }
+
+            let e0x = p1x - p0x;
+            let e0y = p1y - p0y;
+            let e0z = p1z - p0z;
+            let e1x = p2x - p1x;
+            let e1z = p2z - p1z;
+            let e2x = p0x - p2x;
+            let e2z = p0z - p2z;
+            let e02x = p2x - p0x;
+            let e02y = p2y - p0y;
+            let e02z = p2z - p0z;
+
+            let d0_den = (e0x * e0x + e0z * e0z).max(1e-20);
+            let d1_den = (e1x * e1x + e1z * e1z).max(1e-20);
+            let d2_den = (e2x * e2x + e2z * e2z).max(1e-20);
+            let area = e0x * e02z - e0z * e02x;
+            let has_area = area.abs() > 1e-8;
+
+            // Cross product (p1 - p0) x (p2 - p0)
+            let nx_v = e0y * e02z - e0z * e02y;
+            let ny_v = e0z * e02x - e0x * e02z;
+            let nz_v = e0x * e02y - e0y * e02x;
+            let horizontal = ny_v.abs() > nx_v.hypot(nz_v);
+            let inv_ny = if horizontal { 1.0 / ny_v } else { 0.0 };
+
+            for iz in (iz0 as usize)..=(iz1 as usize) {
+                let pz = z0 + (iz as f64 + 0.5) * cell;
+                let row = iz * nx;
+                for ix in (ix0 as usize)..=(ix1 as usize) {
+                    let idx = row + ix;
+                    if marked[idx] != 0 {
+                        continue;
+                    }
+                    let px = x0 + (ix as f64 + 0.5) * cell;
+
+                    let f0 = (((px - p0x) * e0x + (pz - p0z) * e0z) / d0_den).clamp(0.0, 1.0);
+                    let rx0 = px - p0x - f0 * e0x;
+                    let rz0 = pz - p0z - f0 * e0z;
+                    let mut dist2 = rx0 * rx0 + rz0 * rz0;
+                    let s0 = e0x * (pz - p0z) - e0z * (px - p0x);
+
+                    let f1 = (((px - p1x) * e1x + (pz - p1z) * e1z) / d1_den).clamp(0.0, 1.0);
+                    let rx1 = px - p1x - f1 * e1x;
+                    let rz1 = pz - p1z - f1 * e1z;
+                    dist2 = dist2.min(rx1 * rx1 + rz1 * rz1);
+                    let s1 = e1x * (pz - p1z) - e1z * (px - p1x);
+
+                    let f2 = (((px - p2x) * e2x + (pz - p2z) * e2z) / d2_den).clamp(0.0, 1.0);
+                    let rx2 = px - p2x - f2 * e2x;
+                    let rz2 = pz - p2z - f2 * e2z;
+                    dist2 = dist2.min(rx2 * rx2 + rz2 * rz2);
+                    let s2 = e2x * (pz - p2z) - e2z * (px - p2x);
+
+                    let inside = has_area
+                        && (s0.min(s1).min(s2) >= -1e-8 || s0.max(s1).max(s2) <= 1e-8);
+                    if !(inside || dist2 <= r2) {
+                        continue;
+                    }
+
+                    let (bottom, top) = if horizontal {
+                        let py = p0y - (nx_v * (px - p0x) + nz_v * (pz - p0z)) * inv_ny;
+                        (py, py)
+                    } else {
+                        (low_y, high_y)
+                    };
+                    let ground = heights[idx];
+                    if top > ground + 0.28 && bottom < ground + height {
+                        marked[idx] = 1;
+                    }
+                }
+            }
+        }
+        0
+    }));
+    res.unwrap_or(-4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

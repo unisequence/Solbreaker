@@ -6,6 +6,7 @@ terrain layer: elevated decks are conservatively obstacles, not invented
 connections to the ground below them.
 """
 from collections import deque, OrderedDict
+import ctypes as C
 from dataclasses import dataclass, field
 from array import array
 import hashlib
@@ -65,6 +66,31 @@ class Search:
     effort_back: list = field(default_factory=list)
     climb_costs: bytes | None = None
     landmark_terms: tuple = ()
+
+
+_NATIVE_NAV_RASTER = False
+
+
+def _load_native_nav_raster():
+    global _NATIVE_NAV_RASTER
+    if _NATIVE_NAV_RASTER is not False:
+        return _NATIVE_NAV_RASTER
+    try:
+        from . import native_physics
+        lib = native_physics.load_library()
+        fn = lib.solbreaker_raster_nav_mesh
+        fn.argtypes = (
+            C.c_void_p, C.c_size_t,
+            C.c_void_p, C.c_size_t,
+            C.c_void_p, C.c_void_p,
+            C.c_size_t, C.c_size_t,
+            C.c_double, C.c_double, C.c_double, C.c_double, C.c_double,
+        )
+        fn.restype = C.c_int32
+        _NATIVE_NAV_RASTER = fn
+    except Exception:
+        _NATIVE_NAV_RASTER = None
+    return _NATIVE_NAV_RASTER
 
 
 class Navigation:
@@ -274,56 +300,74 @@ class Navigation:
         keys, object_offsets, all_indices = [], [0], []
         objects = [(None,world.assets.vertices,world.assets.triangles)]
         objects += [(key,obj.vertices,obj.triangles) for key,obj in world.assets.destructibles.items()]
+        native_raster = _load_native_nav_raster()
+        heights_c = np.ascontiguousarray(heights, dtype=np.float64) if native_raster is not None else None
         for key,vertices,triangles in objects:
             marked = np.zeros((nz,nx),bool)
-            for begin in range(0,len(triangles),256):
-                faces = vertices[triangles[begin:begin+256]]
-                # One chunk can include a very large roof; split again before
-                # allocating repeated cell/triangle arrays.
-                pending = [faces]
-                while pending:
-                    faces = pending.pop()
-                    low,high = faces.min(1),faces.max(1)
-                    ix0 = np.maximum(0,np.ceil((low[:,0]-radius-x0)/cell-.5).astype(int))
-                    iz0 = np.maximum(0,np.ceil((low[:,2]-radius-z0)/cell-.5).astype(int))
-                    ix1 = np.minimum(nx-1,np.floor((high[:,0]+radius-x0)/cell-.5).astype(int))
-                    iz1 = np.minimum(nz-1,np.floor((high[:,2]+radius-z0)/cell-.5).astype(int))
-                    widths = np.maximum(0,ix1-ix0+1)
-                    counts = widths*np.maximum(0,iz1-iz0+1)
-                    total = int(counts.sum())
-                    if total > 131072 and len(faces)>1:
-                        middle=len(faces)//2;pending += [faces[middle:],faces[:middle]]
-                        continue
-                    if total:
-                        owners = np.repeat(np.arange(len(faces)),counts)
-                        offsets = np.arange(total)-np.repeat(np.cumsum(counts)-counts,counts)
-                        ix = ix0[owners]+offsets%widths[owners]
-                        iz = iz0[owners]+offsets//widths[owners]
-                        px,pz = x0+(ix+.5)*cell,z0+(iz+.5)*cell
-                        selected = faces[owners]
-                        distance2 = np.full(total,math.inf)
-                        signs=[]
-                        for a,b in ((0,1),(1,2),(2,0)):
-                            ax,az = selected[:,a,0],selected[:,a,2]
-                            dx,dz = selected[:,b,0]-ax,selected[:,b,2]-az
-                            fraction=np.clip(((px-ax)*dx+(pz-az)*dz)/np.maximum(1e-20,dx*dx+dz*dz),0,1)
-                            distance2=np.minimum(distance2,(px-ax-fraction*dx)**2+(pz-az-fraction*dz)**2)
-                            signs.append(dx*(pz-az)-dz*(px-ax))
-                        area=(selected[:,1,0]-selected[:,0,0])*(selected[:,2,2]-selected[:,0,2])-(selected[:,1,2]-selected[:,0,2])*(selected[:,2,0]-selected[:,0,0])
-                        inside=((np.minimum.reduce(signs)>=-1e-8)|(np.maximum.reduce(signs)<=1e-8))&(np.abs(area)>1e-8)
-                        covered=inside|(distance2<=radius*radius)
-                        normal=np.cross(selected[:,1]-selected[:,0],selected[:,2]-selected[:,0])
-                        horizontal=np.abs(normal[:,1])>np.hypot(normal[:,0],normal[:,2])
-                        plane_y=selected[:,0,1]-(normal[:,0]*(px-selected[:,0,0])+normal[:,2]*(pz-selected[:,0,2]))/np.where(horizontal,normal[:,1],1.)
-                        # Broad vertical faces use their height interval. A
-                        # shallow surface uses its plane, avoiding false walls
-                        # where a mesh follows an ordinary terrain slope.
-                        bottom=np.where(horizontal,plane_y,low[owners,1])
-                        top=np.where(horizontal,plane_y,high[owners,1])
-                        ground=heights[iz,ix]
-                        hit=covered&(top>ground+.28)&(bottom<ground+height)
-                        marked[iz[hit],ix[hit]]=True
+            if native_raster is not None and len(triangles):
+                verts_c = np.ascontiguousarray(vertices, dtype=np.float64)
+                tris_c = np.ascontiguousarray(triangles, dtype=np.int32)
+                if verts_c.ndim == 2 and verts_c.shape[1] == 3 and tris_c.ndim == 2 and tris_c.shape[1] == 3:
+                    rc = int(native_raster(
+                        verts_c.ctypes.data, len(verts_c),
+                        tris_c.ctypes.data, len(tris_c),
+                        heights_c.ctypes.data, marked.ctypes.data,
+                        nx, nz, float(x0), float(z0), float(cell), float(radius), float(height),
+                    ))
+                    if rc != 0:
+                        raise RuntimeError(f'Native navigation rasterizer failed with code {rc}')
                     yield
+                else:
+                    native_raster = None
+            if native_raster is None:
+                for begin in range(0,len(triangles),256):
+                    faces = vertices[triangles[begin:begin+256]]
+                    # One chunk can include a very large roof; split again before
+                    # allocating repeated cell/triangle arrays.
+                    pending = [faces]
+                    while pending:
+                        faces = pending.pop()
+                        low,high = faces.min(1),faces.max(1)
+                        ix0 = np.maximum(0,np.ceil((low[:,0]-radius-x0)/cell-.5).astype(int))
+                        iz0 = np.maximum(0,np.ceil((low[:,2]-radius-z0)/cell-.5).astype(int))
+                        ix1 = np.minimum(nx-1,np.floor((high[:,0]+radius-x0)/cell-.5).astype(int))
+                        iz1 = np.minimum(nz-1,np.floor((high[:,2]+radius-z0)/cell-.5).astype(int))
+                        widths = np.maximum(0,ix1-ix0+1)
+                        counts = widths*np.maximum(0,iz1-iz0+1)
+                        total = int(counts.sum())
+                        if total > 131072 and len(faces)>1:
+                            middle=len(faces)//2;pending += [faces[middle:],faces[:middle]]
+                            continue
+                        if total:
+                            owners = np.repeat(np.arange(len(faces)),counts)
+                            offsets = np.arange(total)-np.repeat(np.cumsum(counts)-counts,counts)
+                            ix = ix0[owners]+offsets%widths[owners]
+                            iz = iz0[owners]+offsets//widths[owners]
+                            px,pz = x0+(ix+.5)*cell,z0+(iz+.5)*cell
+                            selected = faces[owners]
+                            distance2 = np.full(total,math.inf)
+                            signs=[]
+                            for a,b in ((0,1),(1,2),(2,0)):
+                                ax,az = selected[:,a,0],selected[:,a,2]
+                                dx,dz = selected[:,b,0]-ax,selected[:,b,2]-az
+                                fraction=np.clip(((px-ax)*dx+(pz-az)*dz)/np.maximum(1e-20,dx*dx+dz*dz),0,1)
+                                distance2=np.minimum(distance2,(px-ax-fraction*dx)**2+(pz-az-fraction*dz)**2)
+                                signs.append(dx*(pz-az)-dz*(px-ax))
+                            area=(selected[:,1,0]-selected[:,0,0])*(selected[:,2,2]-selected[:,0,2])-(selected[:,1,2]-selected[:,0,2])*(selected[:,2,0]-selected[:,0,0])
+                            inside=((np.minimum.reduce(signs)>=-1e-8)|(np.maximum.reduce(signs)<=1e-8))&(np.abs(area)>1e-8)
+                            covered=inside|(distance2<=radius*radius)
+                            normal=np.cross(selected[:,1]-selected[:,0],selected[:,2]-selected[:,0])
+                            horizontal=np.abs(normal[:,1])>np.hypot(normal[:,0],normal[:,2])
+                            plane_y=selected[:,0,1]-(normal[:,0]*(px-selected[:,0,0])+normal[:,2]*(pz-selected[:,0,2]))/np.where(horizontal,normal[:,1],1.)
+                            # Broad vertical faces use their height interval. A
+                            # shallow surface uses its plane, avoiding false walls
+                            # where a mesh follows an ordinary terrain slope.
+                            bottom=np.where(horizontal,plane_y,low[owners,1])
+                            top=np.where(horizontal,plane_y,high[owners,1])
+                            ground=heights[iz,ix]
+                            hit=covered&(top>ground+.28)&(bottom<ground+height)
+                            marked[iz[hit],ix[hit]]=True
+                        yield
             if key is None:
                 blocked |= marked
             else:
