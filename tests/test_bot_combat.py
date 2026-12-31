@@ -22,6 +22,21 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_off_center_route_does_not_pay_for_climbing_the_bank_beside_it(self):
+        director, bot, _, _ = self.scene()
+        nav = director.navigation
+        nav.heights[:, 19] = 1.
+        costs = nav.actor_climb_costs[bot.entity_id] = nav._uphill_costs(.4)
+        start = (.75, 0., .5)
+        goal = (.5, 0., 35.5)
+        route = nav.request(bot.entity_id, start, goal)
+        nav.step(1024)
+        point, _ = nav.waypoint(route, start, 3.)
+        self.assertGreater(point[2], 10.)
+        nav.walkable[25, 20] = False
+        nav._update_edges()
+        self.assertIsNone(nav._segment_effort(start, goal, climb_costs=costs))
+
     def test_group_push_uses_a_seen_shot_and_aborts_on_a_second_contact(self):
         lead = vehicle(200, 1, (0., 0., 0.))
         wing = vehicle(201, 1, (17., 0., 0.))
