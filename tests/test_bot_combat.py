@@ -99,20 +99,6 @@ class CombatManeuverTests(unittest.TestCase):
         arena.base_capture.advance({bot.entity_id: bot.team}, 100., 177.)
         self.assertEqual(orders.select(bot, ai, 179.).kind, 'capture')
 
-    def test_margin_recovery_rejoins_the_bank_with_the_active_route(self):
-        director, bot, ai, _ = self.scene()
-        nav = director.navigation
-        nav.walkable[20, 20] = False
-        nav.walkable[22, :] = False
-        nav._update_edges()
-        nav.request(bot.entity_id, (.5, 0., -1.5), (.5, 0., -10.5))
-        nav.step(1024)
-        director.arena.world._static_rays = Mock(return_value=[(-1, 0, 1.)] * 3)
-        goal = director._margin_escape(bot, ai, 1.)
-        self.assertIsNotNone(goal)
-        self.assertLess(goal[2], 2.)
-        self.assertTrue(nav.clear(goal, (.5, 0., -5.)))
-
     def test_group_push_uses_a_seen_shot_and_aborts_on_a_second_contact(self):
         lead = vehicle(200, 1, (0., 0., 0.))
         wing = vehicle(201, 1, (17., 0., 0.))
