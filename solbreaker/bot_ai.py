@@ -1337,7 +1337,8 @@ class BotDirector:
                 if node is None:
                     continue
                 point = (px, nav.point(node)[1], pz)
-                if self._maneuver_clear(bot, ai, point, now) and self._traffic_corridor_clear(bot, point):
+                if (self._maneuver_clear(bot, ai, point, now)
+                        and self._traffic_corridor_clear(bot, point, leave_wreck=bool(pitch_sign))):
                     candidates.append(point)
         if not candidates:
             return None
@@ -1487,7 +1488,7 @@ class BotDirector:
             point = move.goal
             at_position = math.hypot(point[0] - bot.pose.position[0], point[2] - bot.pose.position[2]) <= 1.5
             if (now >= move.expires_at or at_position or ai.sighted is not None
-                    or not self._traffic_corridor_clear(bot, point)):
+                    or not self._traffic_corridor_clear(bot, point, leave_wreck=True)):
                 ai.firing_position = None
                 return 0
             if now >= move.check_at or move.generation != self.navigation.generation:
@@ -1932,7 +1933,7 @@ class BotDirector:
         sine,cosine=abs(math.sin(angle)),abs(math.cos(angle))
         return width+ow*cosine+ol*sine+.4,length+ol*cosine+ow*sine+.4
 
-    def _traffic_corridor_clear(self, bot, goal, *, start=None):
+    def _traffic_corridor_clear(self, bot, goal, *, start=None, leave_wreck=False):
         """Check two local detours against known hulls, not only the map."""
         nav=self.navigation;ai=self.arena.training_bots[bot.entity_id]
         x,y,z=bot.pose.position if start is None else start
@@ -1950,7 +1951,13 @@ class BotDirector:
             # Match the tangent's .2 m margin; roundoff at its exact point
             # of tangency must not reject both otherwise clear candidates.
             clearance=own+radius+.2-1e-6
-            if (ox-x-fraction*dx)**2+(oz-z-fraction*dz)**2<clearance*clearance:return False
+            if (ox-x-fraction*dx)**2 + (oz-z-fraction*dz)**2 < clearance*clearance:
+                # A wreck can already overlap the conservative turning
+                # circle. Permit only an outward leg ending fully clear.
+                if (leave_wreck and not other.alive and fraction == 0.
+                        and (ox-goal[0])**2 + (oz-goal[2])**2 >= clearance*clearance):
+                    continue
+                return False
         return True
 
     def _rear_clear(self, bot, distance=5.):

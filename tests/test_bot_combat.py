@@ -22,6 +22,28 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_pitch_blocked_firing_move_can_leave_a_known_wrecks_turning_margin(self):
+        director, bot, ai, _ = self.scene(distance=40.)
+        wreck = director.arena.vehicles[301] = vehicle(301, 2, (.5, 0., -2.5))
+        director.navigation.footprints[301] = (.8, 1.6)
+        director.arena.world._static_rays.side_effect = lambda starts, ends: [(-1, 0, 1.)] * len(starts)
+        bot.reload_at = 0.
+        for i in range(5):
+            ai.observe_pitch_limit(300, 1, i / 4.)
+        ai.visible.add(301)
+        self.assertIsNone(director._find_firing_position(bot, ai, 300, 1.))
+        wreck.alive = False
+        ai.visible.remove(301)
+        ai.seen_obstacles.add(301)
+        director._reposition_to_fire(bot, ai, 300, 1., 12.)
+        self.assertIsNotNone(ai.firing_position)
+        self.assertGreater(ai.firing_position.goal[2], bot.pose.position[2])
+        director._reposition_to_fire(bot, ai, 300, 1.1, 12.)
+        self.assertIsNotNone(ai.firing_position)
+        clear = director._traffic_corridor_clear
+        self.assertFalse(clear(bot, (.5, 0., -7.), leave_wreck=True))
+        self.assertFalse(clear(bot, (.5, 0., .6), leave_wreck=True))
+
     def test_following_ally_does_not_cancel_a_clear_firing_move(self):
         director, bot, ai, enemy = self.scene(distance=45.)
         peer = director.arena.vehicles[201] = vehicle(201, 1, (.5, 0., 10.5))
