@@ -22,6 +22,28 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_pitch_blocked_capturer_only_moves_to_a_feasible_shot_inside_the_base(self):
+        for radius, distance, contested in ((25., 50., False), (10., 50., False),
+                                            (25., 20., False), (25., 50., True)):
+            director, bot, ai, enemy = self.scene(distance=distance)
+            point = CapturePoint(bot.pose.position, radius)
+            director.arena.base_capture = BaseCapture(point)
+            director.arena.base_capture.blocked = contested
+            bot.reload_at = 0.
+            ai.target_id = enemy.entity_id
+            director.arena.world._static_rays.side_effect = lambda starts, ends: [(-1, 0, 1.)] * len(starts)
+            director._pitch_excess_at = lambda bot, pos, aim: max(0., 12. - pos[2])
+            for i in range(5):
+                ai.observe_pitch_limit(enemy.entity_id, 1, i / 4.)
+            director._drive(bot, ai, 1.)
+            if radius == 25. and distance == 50. and not contested:
+                self.assertIsNotNone(ai.firing_position)
+                self.assertEqual(ai.firing_position.goal, (.5, 0., 12.5))
+                self.assertTrue(bot.flags & ai.FORWARD)
+            else:
+                self.assertIsNone(ai.firing_position)
+                self.assertEqual(bot.flags, 0)
+
     def test_idle_scan_limits_pitch_changes_but_still_levels_in_a_turn(self):
         director, bot, ai, _ = self.scene()
         ai.visible.clear()

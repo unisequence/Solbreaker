@@ -1304,7 +1304,7 @@ class BotDirector:
             return (low + .02) - required
         return 0.
 
-    def _find_firing_position(self, bot, ai, target, now):
+    def _find_firing_position(self, bot, ai, target, now, *, circle=None):
         nav = self.navigation
         x, _, z = bot.pose.position
         enemy = ai.known[target][0]
@@ -1330,6 +1330,10 @@ class BotDirector:
                 if key in seen_xy:
                     continue
                 seen_xy.add(key)
+                if circle is not None and (
+                        math.hypot(px - circle.position[0], pz - circle.position[2]) > circle.radius - 2.
+                        or math.hypot(px - enemy[0], pz - enemy[2]) < ai.STOP_DISTANCE):
+                    continue
                 node = nav.node((px, 0., pz))
                 if node is None:
                     continue
@@ -1352,6 +1356,8 @@ class BotDirector:
                        dh.heat(bot.team, p, now) if dh is not None else 0.,
                        math.dist(p, bot.pose.position), p) for p in clear]
             feasible = [row for row in scored if row[0] <= 0.]
+            if not feasible and circle is not None:
+                return None
             pool = feasible if feasible else scored
             return min(pool, key=lambda r: (r[0], r[1], r[2]))[3]
         if dh is None:
@@ -1458,8 +1464,11 @@ class BotDirector:
         self.stats['kite_ticks'] += 1
         return ai.REVERSE | turn
 
-    def _reposition_to_fire(self, bot, ai, target, now, braking):
+    def _reposition_to_fire(self, bot, ai, target, now, braking, *, circle=None):
         move = ai.firing_position
+        if move is not None and circle is not None and not circle.contains(move.goal):
+            ai.firing_position = None
+            return None
         pitch_sign = ai.pitch_limit_blocked(target, now)
         if move is None and (now < ai.next_firing_position or abs(bot.speed) > 1.5
                              or (not ai.firing_lane_blocked(target, now) and not pitch_sign)):
@@ -1469,7 +1478,7 @@ class BotDirector:
             return None
         if move is None:
             ai.next_firing_position = now + (2. if pitch_sign else 4.)
-            point = self._find_firing_position(bot, ai, target, now)
+            point = self._find_firing_position(bot, ai, target, now, circle=circle)
             if point is None:
                 return None
             ai.firing_position = FiringMove(point, now + 6., now + .35, self.navigation.generation)
@@ -2721,6 +2730,17 @@ class BotDirector:
             # Holding a point is intentional. A jammed hull turn must not
             # trigger the route recovery reverse and leave the capture zone.
             ai.check_at = ai.check_position = ai.check_yaw = None
+            if ai.route_watch_pause_at is None:
+                ai.route_watch_pause_at = now
+            # While scoring, a crest can keep a distant target below
+            # the gun stop. Find a shot without leaving the circle.
+            if (capture is not None and nav is not None and not capture.blocked
+                    and (ai.firing_position is not None
+                         or distance > ai.STOP_DISTANCE and ai.pitch_limit_blocked(chosen, now))):
+                move = self._reposition_to_fire(bot, ai, chosen, now, braking, circle=capture.point)
+                if move is not None:
+                    bot.flags = move
+                    return
             bot.flags = 0
             # A turret can track while a neighbouring hull occupies our
             # turning circle. Casemates still need the tracks to aim.
@@ -2729,8 +2749,6 @@ class BotDirector:
                 bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])
                 err = wrap(bearing - bot.pose.yaw)
                 bot.flags = ai.RIGHT if err > .04 else ai.LEFT if err < -.04 else 0
-            if ai.route_watch_pause_at is None:
-                ai.route_watch_pause_at = now
             return
         if nav is None:
             self._reset_maneuver(ai)
