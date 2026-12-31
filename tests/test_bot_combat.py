@@ -22,6 +22,32 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_stalled_detour_stops_braking_for_a_known_wreck_past_the_bend(self):
+        director, bot, ai, _ = self.scene(distance=40.)
+        wreck = vehicle(201, 1, (.5, 0., 10.5))
+        wreck.alive = False
+        director.arena.vehicles[201] = wreck
+        nav = director.navigation
+        nav.footprints[201] = (.8, 1.6)
+        nav.clear = Mock(return_value=False)  # No direct pass across the bend.
+        ai.route_bad_cells[nav.node(wreck.pose.position)] = 40.
+        bend = (.5, 0., 8.)
+        self.assertFalse(director._avoid(bot, bend, ai.FORWARD, 0.) & ai.FORWARD)
+        nav.request(bot.entity_id, bot.pose.position, (8.5, 0., 18.5), blocked=ai.route_bad_cells)
+        nav.step(1024)
+        ai.route_watch_at = 0.
+        self.assertFalse(director._avoid(bot, bend, ai.FORWARD, 1.) & ai.FORWARD)
+        ai.route_watch_goal = nav.node((4.5, 0., 8.))
+        self.assertFalse(director._avoid(bot, bend, ai.FORWARD, 2.) & ai.FORWARD)
+        ai.route_watch_goal = nav.node(bend)
+        ai.route_kind, ai.order_kind = 'combat', 'investigate'
+        self.assertFalse(director._avoid(bot, bend, ai.FORWARD, 2.1) & ai.FORWARD)
+        ai.route_kind = ai.order_kind
+        self.assertEqual(director._avoid(bot, bend, ai.FORWARD, 2.15), ai.FORWARD)
+        self.assertFalse(director._avoid(bot, (.5, 0., 14.), ai.FORWARD, 2.2) & ai.FORWARD)
+        bot.speed = 10.
+        self.assertFalse(director._avoid(bot, bend, ai.FORWARD, 3.) & ai.FORWARD)
+
     def test_travel_scan_eases_elevation_across_track_corrections(self):
         director, bot, ai, _ = self.scene()
         ai.visible.clear()

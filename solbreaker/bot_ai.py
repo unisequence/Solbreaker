@@ -2113,6 +2113,18 @@ class BotDirector:
             # Retain room for both hulls, braking and an oncoming vehicle.
             reach=min(horizon,route_distance+length+braking_distance)
             if 0<forward<reach+approaching and abs(lateral)<width:
+                # Let a stalled detour reach its bend before braking for a
+                # known wreck beyond it. Only trust the current order's route.
+                if (not other.alive and ai.route_bad_cells and ai.passing is None
+                        and ai.route_watch_at is not None and ai.route_watch_pause_at is None
+                        and now - ai.route_watch_at >= ai.STUCK_CHECK_SECONDS
+                        and bot.entity_id not in self.traffic.by_entity
+                        and forward > max(length + 2., route_distance) + braking_distance
+                        and ai.route_kind == ai.order_kind and ai.route_watch_goal == nav.node(waypoint)):
+                    route = nav.searches.get(bot.entity_id)
+                    if (route is not None and route.path and route.generation == nav.generation
+                            and nav.node(other.pose.position) in route.blocked):
+                        continue
                 # The long head-on horizon used to send a whole column into
                 # passing and back-out leases at spawn. Keep a braking gap
                 # behind a moving ally. A stopped leader can still be passed.
