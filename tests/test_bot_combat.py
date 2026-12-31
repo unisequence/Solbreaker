@@ -22,6 +22,24 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_casemate_can_finish_checking_a_blocked_lane_before_recovery(self):
+        director, bot, ai, enemy = self.scene()
+        bot.reload_at = 0.
+        bot.gun.yaw_limits = (-.15, .15)
+        ai.target_id = enemy.entity_id
+        ai.stall_anchor, ai.stall_since = (.5, .5), 1.
+        check = director._check_anti_stall
+        for i in range(17):
+            ai.observe_firing_lane(enemy.entity_id, True, 5. + i / 4)
+        self.assertIsNone(check(bot, ai, enemy.pose.position, False, 9., threshold=8.))
+        for i in range(1, 9):
+            ai.observe_firing_lane(enemy.entity_id, True, 9. + i / 4)
+        self.assertTrue(ai.firing_lane_blocked(enemy.entity_id, 11.))
+        self.assertIsNotNone(check(bot, ai, enemy.pose.position, False, 11., threshold=8.))
+        ai.stall_since = 6.
+        ai.observe_firing_lane(enemy.entity_id, True, 14.)
+        self.assertIsNotNone(check(bot, ai, enemy.pose.position, False, 14.1, threshold=8.))
+
     def test_stalled_casemate_aims_at_target_instead_of_waypoint(self):
         director, bot, ai, enemy = self.scene(distance=55.)
         ai.vehicle_class = 'AT-SPG'

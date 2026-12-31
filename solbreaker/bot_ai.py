@@ -359,12 +359,15 @@ class TrainingBot:
                  and now - previous[2] <= 2 * self.SHOT_CHECK_SECONDS else now)
         self.blocked_fire = (target, since, now)
 
+    def firing_lane_age(self, target, now):
+        if self.blocked_fire is not None:
+            entity, since, sampled_at = self.blocked_fire
+            if entity == target and now - sampled_at <= 2 * self.SHOT_CHECK_SECONDS:
+                return now - since
+        return 0.
+
     def firing_lane_blocked(self, target, now):
-        if self.blocked_fire is None:
-            return False
-        entity, since, sampled_at = self.blocked_fire
-        return (entity == target and now - since >= self.BLOCKED_FIRE_SECONDS
-                and now - sampled_at <= 2 * self.SHOT_CHECK_SECONDS)
+        return self.firing_lane_age(target, now) >= self.BLOCKED_FIRE_SECONDS
 
     def observe_pitch_limit(self, target, sign, now):
         previous = self.pitch_blocked
@@ -1694,8 +1697,17 @@ class BotDirector:
             ai.stall_anchor = (bx, bz)
             ai.stall_since = now
             return None
-        if now - ai.stall_since < threshold:
+        elapsed = now - ai.stall_since
+        if elapsed < threshold:
             return None
+        # Reversing a casemate interrupts the gun's obstruction samples.
+        # Let an imminent firing move finish its check within one stall interval.
+        if (ai.target_id in ai.visible and elapsed < threshold + ai.STUCK_CHECK_SECONDS
+                and bot.gun.yaw_limits[1] - bot.gun.yaw_limits[0] < math.tau - .01
+                and now >= ai.next_firing_position):
+            left = ai.BLOCKED_FIRE_SECONDS - ai.firing_lane_age(ai.target_id, now)
+            if 0. < left <= ai.STUCK_CHECK_SECONDS:
+                return None
         ai.clear_cover()
         ai.firing_position = None
         ai.next_firing_position = 0.
