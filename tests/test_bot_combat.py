@@ -22,6 +22,26 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_reload_waits_for_turning_room_before_leaving_a_shared_capture(self):
+        director, bot, ai, _ = self.scene(distance=45.)
+        ai.visible.clear()
+        director.arena.base_capture = BaseCapture(CapturePoint(bot.pose.position))
+        director.arena.base_capture.blocked = True
+        bot.pose = Pose(bot.pose.position, math.pi / 2)
+        director.arena.vehicles[201] = vehicle(201, 1, (3.8, 0., .5))
+        director.navigation.footprints[201] = (.8, 1.6)
+        director.navigation.waypoint = Mock(return_value=((.5, 0., 12.), 45.))
+        director._drive(bot, ai, 1.)
+        self.assertEqual(ai.order_kind, 'investigate')
+        self.assertEqual(bot.flags, 0)
+        director.arena.base_capture.blocked = False
+        director._drive(bot, ai, 1.05)
+        self.assertEqual(bot.flags, ai.LEFT)
+        director.arena.base_capture.blocked = True
+        bot.reload_at = 0.
+        director._drive(bot, ai, 1.1)
+        self.assertEqual(bot.flags, ai.LEFT)
+
     def test_pitch_blocked_capturer_only_moves_to_a_feasible_shot_inside_the_base(self):
         for radius, distance, contested in ((25., 50., False), (10., 50., False),
                                             (25., 20., False), (25., 50., True)):

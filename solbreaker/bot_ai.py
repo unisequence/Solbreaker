@@ -2725,7 +2725,12 @@ class BotDirector:
             if ai.route_watch_pause_at is None:
                 ai.route_watch_pause_at = now
             return
-        if holding and seen and now >= ai.reverse_until and ai.passing is None:
+        # A contested point still needs defending after a brief sight
+        # loss. Avoid turning through a neighbour during the reload.
+        crowded_reload = (holding and not seen and capture is not None and capture.blocked
+                          and kind in ('investigate', 'patrol') and self._ready_at(bot) > now
+                          and nav is not None and not self._traffic_corridor_clear(bot, bot.pose.position))
+        if holding and (seen or crowded_reload) and now >= ai.reverse_until and ai.passing is None:
             self._reset_maneuver(ai)
             # Holding a point is intentional. A jammed hull turn must not
             # trigger the route recovery reverse and leave the capture zone.
