@@ -22,6 +22,28 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_idle_scan_limits_pitch_changes_but_still_levels_in_a_turn(self):
+        director, bot, ai, _ = self.scene()
+        ai.visible.clear()
+        ai.known.clear()
+        ai.scan_angle, ai.scan_pitch, ai.scan_until = .6, .07, 6.
+        def commanded_pitch():
+            point = bot.gun.set_point.call_args.args[0]
+            height = bot.pose.position[1] + bot.gun.TURRET[1] + bot.gun.GUN[1]
+            return math.atan2(point[1] - height, 40.)
+        for i in range(5):
+            director._travel_aim(bot, ai, i / 15.)
+        self.assertAlmostEqual(commanded_pitch(), ai.scan_pitch)
+        bot.flags = ai.FORWARD | ai.LEFT
+        director._travel_aim(bot, ai, 5. / 15.)
+        self.assertAlmostEqual(commanded_pitch(), ai.scan_pitch - ai.TRAVEL_LOOK_RATE / 15.)
+        for i in range(6, 9):
+            director._travel_aim(bot, ai, i / 15.)
+        self.assertAlmostEqual(commanded_pitch(), 0.)
+        ai.target_id = 300
+        director._travel_aim(bot, ai, 1.)
+        self.assertEqual(bot.gun.set_point.call_count, 9)
+
     def test_margin_recovery_crosses_a_disconnected_patch_before_rejoining_ground(self):
         director, bot, ai, _ = self.scene()
         nav = director.navigation

@@ -205,6 +205,7 @@ class TrainingBot:
         self.maneuver_generation = None
         self.maneuver_stable_until = 0.
         self.travel_look = 0.
+        self.travel_pitch = 0.
         self.travel_look_at = None
         self.travel_look_active = False
         self.scan_angle = 0.
@@ -2214,6 +2215,7 @@ class BotDirector:
         if (ai.target_id is not None or high-low < math.tau-.01
                 or ai.blind_threat is not None and now < ai.blind_threat[1]):
             ai.travel_look=0.
+            ai.travel_pitch=0.
             ai.travel_look_at=now
             ai.travel_look_active=False
             return
@@ -2274,7 +2276,14 @@ class BotDirector:
         ai.travel_look_active=bool(wanted or ai.travel_look)
         x,y,z=bot.pose.position
         angle=bot.pose.yaw+ai.travel_look
-        pitch_offset = math.tan(scan_pitch) * 40. if not turn else 0.
+        # Limit the scan command on both axes. Preserve the level sight
+        # on long turns and hand it straight back to a known contact.
+        elevation = 0. if turn else scan_pitch
+        if pre_aim is None:
+            ai.travel_pitch += max(-limit, min(limit, elevation - ai.travel_pitch))
+        else:
+            ai.travel_pitch = 0.
+        pitch_offset = math.tan(ai.travel_pitch) * 40.
         bot.gun.set_point((x+math.sin(angle)*40.,y+bot.gun.TURRET[1]+bot.gun.GUN[1]+pitch_offset,
                            z+math.cos(angle)*40.),False)
 
