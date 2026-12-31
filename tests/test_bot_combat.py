@@ -22,6 +22,28 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_scoring_capturer_keeps_the_last_chance_to_finish(self):
+        director, bot, ai, enemy = self.scene(distance=75.)
+        ai.visible.clear()
+        ai.known[enemy.entity_id] = (enemy.pose.position, 70.)
+        arena = director.arena
+        arena.started, arena.battle_seconds = 1., 180.
+        arena.base_capture = BaseCapture(CapturePoint((.5, 0., 12.)))
+        arena.base_capture.advance({bot.entity_id: bot.team}, 15., 75.)
+        orders = director.orders
+        self.assertEqual(orders.select(bot, ai, 75.).kind, 'investigate')
+        self.assertEqual(orders.select(bot, ai, 85.).kind, 'capture')
+        ai.visible.add(enemy.entity_id)
+        self.assertIsNone(orders.select(bot, ai, 85.1, enemy.entity_id))
+        ai.visible.clear()
+        arena.base_capture.advance({bot.entity_id: bot.team}, .8, 93.5)
+        self.assertEqual(orders.select(bot, ai, 93.5).kind, 'capture')
+        arena.base_capture.reset(bot.entity_id)
+        self.assertEqual(orders.select(bot, ai, 94.).kind, 'investigate')
+        ai.known[enemy.entity_id] = (enemy.pose.position, 177.)
+        arena.base_capture.advance({bot.entity_id: bot.team}, 100., 177.)
+        self.assertEqual(orders.select(bot, ai, 179.).kind, 'capture')
+
     def test_margin_recovery_rejoins_the_bank_with_the_active_route(self):
         director, bot, ai, _ = self.scene()
         nav = director.navigation

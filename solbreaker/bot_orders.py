@@ -180,8 +180,26 @@ class BotOrders:
             state.regroup_ally=entity
         return Order('regroup', state.regroup_goal, self.REGROUP_STOP)
 
+    def _finish_capture(self, bot, now):
+        """Keep earned points when there is no time for another solo cap."""
+        arena = self.director.arena
+        capture = getattr(arena, 'base_capture', None)
+        if (capture is None or not capture.point.contains(bot.pose.position)
+                or getattr(arena, 'endless', False) or getattr(arena, 'practice_clock_repeats', False)):
+            return False
+        # Displayed whole points would flip the order every second in a
+        # close race. Use our team's own accrued progress through confirmation.
+        points = capture.totals[bot.team-1]
+        if capture.pending_team == bot.team:
+            return True
+        if not points:
+            return False
+        rate = min(capture.point.points_per_second, capture.point.max_points_per_second)
+        remaining = arena.started + arena.battle_seconds - now - capture.CONFIRM_SECONDS
+        return capture.TARGET - points <= remaining * rate < capture.TARGET
+
     def select(self, bot, ai, now, chosen=None):
-        """Combat > public defence > investigation > capture > forward regroup > patrol."""
+        """Combat > defence or finishing cap > investigation > capture > regroup > patrol."""
         if not bot.alive:
             self.states.pop(bot.entity_id, None)
             return None
@@ -193,7 +211,8 @@ class BotOrders:
             state.last_kind = None
             return None
         objective = self.objective(bot, ai, now, selected)
-        if objective is not None and objective.kind == 'defend':
+        if objective is not None and (objective.kind == 'defend'
+                or objective.kind == 'capture' and self._finish_capture(bot, now)):
             self._end_regroup(state, now)
             state.last_kind = objective.kind
             return objective
