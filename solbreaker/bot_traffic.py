@@ -90,6 +90,15 @@ class TrafficController:
         if (len(self.leases) >= self.MAX_LEASES
                 or bot.entity_id in self.by_entity or other.entity_id in self.by_entity):
             return False
+        # Do not freeze a peer already driving out of a grid margin away
+        # from us. The applicant still brakes through ordinary avoidance.
+        driver = self.director.arena.training_bots[other.entity_id]
+        if (driver.margin_goal is not None and now < driver.margin_until
+                and other.speed > 0. and other.flags & driver.FORWARD):
+            dx = other.pose.position[0] - bot.pose.position[0]
+            dz = other.pose.position[2] - bot.pose.position[2]
+            if dx * math.sin(other.pose.yaw) + dz * math.cos(other.pose.yaw) > 0.:
+                return False
         # Prefer the participant which can actually back away from its peer.
         # Equal cases use a stable ID, independent of decision order or speed.
         candidates = []

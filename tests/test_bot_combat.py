@@ -22,6 +22,20 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_right_of_way_does_not_interrupt_an_outgoing_margin_escape(self):
+        director, bot, ai, _ = self.scene()
+        ally = vehicle(201, 1, (.5, 0., 10.5))
+        director.arena.vehicles[201] = ally
+        driver = director.arena.training_bots[201] = TrainingBot(201)
+        driver.margin_goal, driver.margin_until = (4., 0., 12.5), 3.
+        ally.pose = Pose(ally.pose.position, 1.)
+        ally.speed, ally.flags = .7, ai.FORWARD | ai.LEFT
+        traffic = director.traffic
+        self.assertFalse(traffic.request(bot, ally, 1.))
+        self.assertFalse(traffic.by_entity)
+        self.assertEqual(ally.flags, ai.FORWARD | ai.LEFT)
+        self.assertTrue(traffic.request(bot, ally, 3.))
+
     def test_stalled_detour_stops_braking_for_a_known_wreck_past_the_bend(self):
         director, bot, ai, _ = self.scene(distance=40.)
         wreck = vehicle(201, 1, (.5, 0., 10.5))
