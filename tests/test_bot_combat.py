@@ -22,6 +22,22 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_margin_recovery_crosses_a_disconnected_patch_before_rejoining_ground(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        nav.walkable[19:22, 19:23] = False
+        nav.walkable[20, 20:22] = True
+        nav._update_edges()
+        goal = ai.margin_goal = (.5, 0., 4.5)
+        ai.margin_until = 3.
+        self.assertEqual(director._margin_escape(bot, ai, 1.), goal)
+        bot.pose = Pose((.5, 0., 2.5), 0.)
+        self.assertIsNone(director._margin_escape(bot, ai, 2.))
+        self.assertIsNone(ai.margin_goal)
+        bot.pose = Pose((.5, 0., .5), 0.)
+        ai.margin_goal = goal
+        self.assertIsNone(director._margin_escape(bot, ai, 3.))
+
     def test_right_of_way_does_not_interrupt_an_outgoing_margin_escape(self):
         director, bot, ai, _ = self.scene()
         ally = vehicle(201, 1, (.5, 0., 10.5))
