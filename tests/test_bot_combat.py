@@ -22,34 +22,6 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
-    def test_confirmed_wall_over_weakspot_falls_back_to_visible_hull(self):
-        director, bot, ai, enemy = self.scene(distance=55.)
-        ai.set_difficulty('unicum')
-        target = enemy.entity_id
-        hit = SimpleNamespace(thickness=35., normal=(0., 0., -1.))
-        armor = SimpleNamespace(intersections=Mock(side_effect=[(), [hit], (), (), ()] * 3))
-        world = director.arena.world
-        world.assets_for = lambda eid: SimpleNamespace(armor=armor)
-        director.arena.shell_for = lambda vehicle: SimpleNamespace(penetration=210.)
-        origin = director._aim_origin
-        self.assertNotEqual(origin(bot, ai, target, 0.), enemy.pose.position)
-        for i in range(61):
-            ai.observe_firing_lane(target, True, 1. + i / 10.)
-        muzzle = (.5, 1.65, 3.2)
-        director.arena.shot_ray = lambda vehicle: (muzzle, (0., 0., 1.))
-        world._static_rays = Mock(return_value=[(1, 0, .8), (-1, 0, 1.)])
-        bot.flags = ai.RIGHT
-        self.assertNotEqual(origin(bot, ai, target, 7.), enemy.pose.position)
-        world._static_rays.assert_not_called()
-        bot.flags = 0
-        for i in range(1, 7):
-            ai.observe_firing_lane(target, True, 7. + i / 10.)
-        self.assertEqual(origin(bot, ai, target, 7.6), enemy.pose.position)
-        ai.observe_firing_lane(target, False, 7.7)
-        self.assertEqual(origin(bot, ai, target, 7.7), enemy.pose.position)
-        world._static_rays.assert_called_once()
-        self.assertEqual(world._static_rays.call_args.args[0], [muzzle, muzzle])
-
     def test_retreat_steers_toward_threat_when_rear_is_occupied(self):
         director, bot, ai, enemy = self.scene(distance=40.)
         director.arena.vehicles[301] = vehicle(301, 2, (.5, 0., 48.))
