@@ -17,7 +17,7 @@ USSR_430U_BRANCH_SPECS: dict[str, TrackedSpec] = {
         engine_template='V-55', default_engine='V-55',
         speed_fwd=50, speed_bwd=18, hull_hp=1320, turret_hp=330, armor_mm=120,
         reload_s=10.2, aim_s=2.2, disp=0.40, vision_m=245, price=3550000,
-        tree_row=12, tex_stem='Object_430', icon_pad=0.75,
+        tree_row=11, tex_stem='Object_430', icon_pad=0.75,
         parent_unlock=('T-44', 165000),
         next_unlock=('R148_Object_430_U', 250000),
         rotation_speed=44, turret_rotation_speed=36,
@@ -47,7 +47,7 @@ USSR_430U_BRANCH_SPECS: dict[str, TrackedSpec] = {
         engine_template='V-55', default_engine='V-55',
         speed_fwd=50, speed_bwd=18, hull_hp=1560, turret_hp=390, armor_mm=160,
         reload_s=10.6, aim_s=2.1, disp=0.39, vision_m=250, price=6100000,
-        tree_row=12, tex_stem='Object_430_U', icon_pad=0.76,
+        tree_row=11, tex_stem='Object_430_U', icon_pad=0.76,
         rotation_speed=42, turret_rotation_speed=35,
         fit_track_chains=True, use_wheel_bones=True,
         custom_shells=(
