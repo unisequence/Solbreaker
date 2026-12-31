@@ -843,8 +843,13 @@ class Navigation:
         return z * self.nx + x if 0 <= x < self.nx and 0 <= z < self.nz else None
 
     def has_exit(self, node):
-        """A walkable cell can still have no traversable edge to its neighbours."""
-        return bool(self._edges_mv[node])
+        """Recovery ends on ground with a way out, including the tip of a road."""
+        mask = self._edges_mv[node]
+        if mask.bit_count() != 1:
+            return bool(mask)
+        # Two cells pointing only at each other form an isolated pocket.
+        neighbour = node + self._offsets[mask.bit_length() - 1]
+        return self._edges_mv[neighbour].bit_count() > 1
 
     def nearest(self, position, rings=6, *, blocked=(), component=0):
         node = self.node(position)

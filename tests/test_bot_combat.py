@@ -22,6 +22,20 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_isolated_pair_is_not_an_exit_but_a_road_with_one_way_out_is(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        node = nav.node(bot.pose.position)
+        nav.walkable[19:22, 19:23] = False
+        nav.walkable[20, 20:22] = True
+        nav._update_edges()
+        self.assertFalse(nav.has_exit(node))
+        self.assertFalse(nav.has_exit(node + 1))
+        nav.walkable[20, 22] = True
+        nav._update_edges()
+        self.assertTrue(nav.has_exit(node))
+        self.assertTrue(nav.has_exit(node + 1))
+
     def test_routes_can_cross_crushable_sensors_but_not_solid_geometry(self):
         faces = np.array(((0, 1, 2), (0, 2, 3)), dtype=np.int32)
         fence = np.array(((-12., 0., 0.), (12., 0., 0.), (12., 2., 0.), (-12., 2., 0.)))
