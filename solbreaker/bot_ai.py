@@ -1682,33 +1682,53 @@ class BotDirector:
                     return self._avoid(bot, esc, flags, now)
         return None
 
-    def _check_anti_stall(self, bot, ai, goal, holding, now):
-        """Nudge a motionless bot that hasn't moved >2.5m or fired for 11s out of a dead pocket."""
+    def _check_anti_stall(self, bot, ai, goal, holding, now, *, threshold=10.):
+        """Nudge a motionless bot that hasn't moved >2.5m or fired out of a dead pocket."""
         if (holding or abs(getattr(bot, 'speed', 0.)) >= .6
                 or now - getattr(ai, 'last_shot_at', -999.) < 8.):
             ai.stall_anchor = (bot.pose.position[0], bot.pose.position[2])
             ai.stall_since = now
             return None
-        bx, _, bz = bot.pose.position
+        bx, by, bz = bot.pose.position
         if ai.stall_anchor is None or math.hypot(bx - ai.stall_anchor[0], bz - ai.stall_anchor[1]) > 2.5:
             ai.stall_anchor = (bx, bz)
             ai.stall_since = now
             return None
-        if now - ai.stall_since < 11.:
+        if now - ai.stall_since < threshold:
             return None
         ai.clear_cover()
         ai.firing_position = None
         ai.next_firing_position = 0.
+        ai.next_margin_check = 0.
         ai.patrol_index += 1
         if self.navigation is not None:
             self.navigation.cancel(bot.entity_id)
         ai.next_plan = 0.
-        ai.reverse_until = now + 1.1
-        ai.recovery_turn = ai.RIGHT if ai.entity_id % 2 else ai.LEFT
-        ai.recovery_replan = True
+        count = getattr(ai, 'anti_stall_count', 0) + 1
+        ai.anti_stall_count = count
+        turn = ai.RIGHT if (ai.entity_id + count) % 2 else ai.LEFT
         ai.stall_anchor = (bx, bz)
         ai.stall_since = now
         self.stats['anti_stalls'] += 1
+        # If rear is blocked, pivot toward the widest open lane instead of stalling on REVERSE->0.
+        if self.navigation is not None and not self._rear_clear(bot, 1.5):
+            fan = self._fan_scan_180(bot, ai, now, reach=14.)
+            if fan:
+                best_ang, best_dist = max(fan, key=lambda row: row[1])
+                if best_dist >= 5.:
+                    esc = (bx + math.sin(best_ang) * min(9., best_dist - 1.5),
+                           by, bz + math.cos(best_ang) * min(9., best_dist - 1.5))
+                    ai.passing = esc
+                    ai.passing_until = now + 3.5
+                    err = wrap(best_ang - bot.pose.yaw)
+                    return ai.RIGHT if err > .1 else ai.LEFT if err < -.1 else ai.FORWARD
+            ai.reverse_until = now + 1.1
+            ai.recovery_turn = turn
+            ai.recovery_replan = True
+            return turn
+        ai.reverse_until = now + 1.1
+        ai.recovery_turn = turn
+        ai.recovery_replan = True
         return self._avoid(bot, goal, ai.REVERSE | ai.recovery_turn, now)
 
     def _maneuver(self, bot, ai, threat, chosen, eligible, now, braking):
@@ -1943,7 +1963,7 @@ class BotDirector:
         return True
 
     def _margin_escape(self, bot, ai, now):
-        """Leave a conservative disc margin along the hull's current heading."""
+        """Leave a conservative disc margin toward the nearest clear walkable heading."""
         nav=self.navigation;node=nav.node(bot.pose.position)
         if node is None or nav.walkable.ravel()[node]:
             ai.margin_goal=None
@@ -1956,24 +1976,30 @@ class BotDirector:
         ai.next_margin_check=now+.5
         rays=getattr(self.arena.world,'_static_rays',None)
         if rays is None:return None
-        dx,dz=math.sin(bot.pose.yaw),math.cos(bot.pose.yaw)
         width=self._traffic_size(bot)[0];offsets=(-width,0.,width)
-        # A straight exit needs less space than pivoting the enclosing disc.
-        # Check two finite distances; never steer through an unavailable A*.
-        for distance in (nav.radius*2.,nav.radius*3.):
-            end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
-            if target is None or not nav.walkable.ravel()[target]:continue
-            end=(end[0],nav.point(target)[1],end[2])
-            if not self._traffic_corridor_clear(bot,end):continue
-            hits=rays([(x+dz*d,y+.8,z-dx*d) for d in offsets],
-                [(end[0]+dz*d,end[1]+.8,end[2]-dx*d) for d in offsets])
-            self.stats['perception_rays']+=len(offsets)
-            if any(h[0]>=0 and h[2]<.999 for h in hits):continue
-            ai.margin_goal=end;ai.margin_until=now+3.
-            ai.reverse_until=now;ai.recovery_replan=False
-            ai.check_at=ai.check_position=ai.check_yaw=None
-            ai.next_plan=0.
-            return end
+        # Prefer the hull's current heading first; if blocked by a wall/rock,
+        # fan out to the nearest unobstructed walkable cell so the bot doesn't freeze.
+        ray_checks=0
+        for delta in (0., .55, -.55, 1.15, -1.15, 1.85, -1.85, math.pi):
+            heading=bot.pose.yaw+delta
+            dx,dz=math.sin(heading),math.cos(heading)
+            for distance in (nav.radius*2.,nav.radius*3.):
+                end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
+                if target is None or not nav.walkable.ravel()[target]:continue
+                end=(end[0],nav.point(target)[1],end[2])
+                if not self._traffic_corridor_clear(bot,end):continue
+                ray_checks+=1
+                hits=rays([(x+dz*d,y+.8,z-dx*d) for d in offsets],
+                    [(end[0]+dz*d,end[1]+.8,end[2]-dx*d) for d in offsets])
+                self.stats['perception_rays']+=len(offsets)
+                if any(h[0]>=0 and h[2]<.999 for h in hits):
+                    if ray_checks>=3:return None
+                    continue
+                ai.margin_goal=end;ai.margin_until=now+3.
+                ai.reverse_until=now;ai.recovery_replan=False
+                ai.check_at=ai.check_position=ai.check_yaw=None
+                ai.next_plan=0.
+                return end
         return None
 
     def _local_approach(self, bot, ai, goal, stop, now, blocked):
@@ -2045,7 +2071,9 @@ class BotDirector:
             speed=max(0.,-bot.speed)
             deceleration=max(.5,self.arena._training_bot_braking_acceleration(bot)*ai.BRAKING_SAFETY_FACTOR)
             distance=max(1.,speed*ai.BRAKING_REACTION_SECONDS+speed*speed/(2*deceleration))
-            return flags if self._rear_clear(bot,distance) else 0
+            if self._rear_clear(bot,distance):
+                return flags
+            return flags&(TrainingBot.LEFT|TrainingBot.RIGHT)
         if not flags&TrainingBot.FORWARD and ai.passing is None:return flags
         radius=nav.radius
         deceleration=max(.5,self.arena._training_bot_braking_acceleration(bot)*ai.BRAKING_SAFETY_FACTOR)
@@ -2165,46 +2193,46 @@ class BotDirector:
         reversing=bool(bot.flags&ai.REVERSE) or bot.speed < -.4
         turn=(bool(bot.flags&ai.RIGHT)-bool(bot.flags&ai.LEFT)) if not reversing else 0
         scan_pitch = 0.
-        if turn:
-            wanted = turn * ai.TRAVEL_LOOK_ANGLE
+        # Pre-aim toward the nearest recent known contact (<=12s) within +-105 deg
+        # like a player holding a corner; otherwise scan left/right naturally
+        # without letting small hull steering adjustments snap the turret back.
+        pre_aim = None
+        if ai.known:
+            bx, _, bz = bot.pose.position
+            best_d2 = math.inf
+            for _, (kpos, kstamp) in ai.known.items():
+                if 0. <= now - kstamp <= 12.:
+                    d2 = (kpos[0] - bx) ** 2 + (kpos[2] - bz) ** 2
+                    if 16. < d2 < best_d2:
+                        rel = wrap(math.atan2(kpos[0] - bx, kpos[2] - bz) - bot.pose.yaw)
+                        if abs(rel) <= 1.83:
+                            best_d2 = d2
+                            pre_aim = rel
+        if pre_aim is not None:
+            wanted = pre_aim
+            scan_pitch = 0.
         else:
-            # Pre-aim toward the nearest recent known contact (<=12s) within +-105 deg
-            # like a player holding a corner; otherwise scan left/right naturally.
-            pre_aim = None
-            if ai.known:
-                bx, _, bz = bot.pose.position
-                best_d2 = math.inf
-                for _, (kpos, kstamp) in ai.known.items():
-                    if 0. <= now - kstamp <= 12.:
-                        d2 = (kpos[0] - bx) ** 2 + (kpos[2] - bz) ** 2
-                        if 16. < d2 < best_d2:
-                            rel = wrap(math.atan2(kpos[0] - bx, kpos[2] - bz) - bot.pose.yaw)
-                            if abs(rel) <= 1.83:
-                                best_d2 = d2
-                                pre_aim = rel
-            if pre_aim is not None:
-                wanted = pre_aim
-                scan_pitch = 0.
-            else:
-                if now >= getattr(ai, 'scan_until', 0.):
-                    seq = getattr(ai, 'scan_seq', 0) + 1
-                    ai.scan_seq = seq
-                    step = seq * 13 + ai.entity_id * 17
-                    h = ((step * 2654435761) & 0xFFFFFFFF) / 4294967296.
-                    h2 = (((step + 7) * 2246822519) & 0xFFFFFFFF) / 4294967296.
-                    h3 = (((step + 19) * 3266489917) & 0xFFFFFFFF) / 4294967296.
-                    stationary = abs(getattr(bot, 'speed', 0.)) < .8
-                    if h < .24:
-                        ai.scan_angle = (h2 - .5) * math.radians(14.)
-                    else:
-                        prev_side = 1. if getattr(ai, 'scan_angle', 0.) >= 0. else -1.
-                        side = -prev_side if h < .78 else prev_side
-                        lo_deg, hi_deg = (30., 65.) if stationary else (26., 52.)
-                        ai.scan_angle = side * math.radians(lo_deg + (hi_deg - lo_deg) * h2)
-                    ai.scan_pitch = math.radians(-3.0 + 7.5 * h3)
-                    ai.scan_until = now + ((1.8 + 1.8 * h2) if stationary else (1.5 + 1.7 * h2))
-                wanted = getattr(ai, 'scan_angle', 0.)
-                scan_pitch = getattr(ai, 'scan_pitch', 0.)
+            if now >= getattr(ai, 'scan_until', 0.):
+                seq = getattr(ai, 'scan_seq', 0) + 1
+                ai.scan_seq = seq
+                step = seq * 13 + ai.entity_id * 17
+                h = ((step * 2654435761) & 0xFFFFFFFF) / 4294967296.
+                h2 = (((step + 7) * 2246822519) & 0xFFFFFFFF) / 4294967296.
+                h3 = (((step + 19) * 3266489917) & 0xFFFFFFFF) / 4294967296.
+                stationary = abs(getattr(bot, 'speed', 0.)) < .8
+                if h < .24:
+                    ai.scan_angle = (h2 - .5) * math.radians(14.)
+                else:
+                    prev_side = 1. if getattr(ai, 'scan_angle', 0.) >= 0. else -1.
+                    side = -prev_side if h < .78 else prev_side
+                    lo_deg, hi_deg = (30., 65.) if stationary else (26., 52.)
+                    ai.scan_angle = side * math.radians(lo_deg + (hi_deg - lo_deg) * h2)
+                ai.scan_pitch = math.radians(-3.0 + 7.5 * h3)
+                ai.scan_until = now + ((1.8 + 1.8 * h2) if stationary else (1.5 + 1.7 * h2))
+            wanted = getattr(ai, 'scan_angle', 0.)
+            scan_pitch = getattr(ai, 'scan_pitch', 0.)
+            if turn and abs(wanted) < math.radians(10.):
+                wanted = turn * ai.TRAVEL_LOOK_ANGLE
         dt=1/15 if ai.travel_look_at is None else max(0.,min(.25,now-ai.travel_look_at))
         ai.travel_look_at=now
         if not wanted and not ai.travel_look_active:return
@@ -2841,7 +2869,7 @@ class BotDirector:
         stop=order.stop_distance if order is not None else ai.STOP_DISTANCE if seen and not travelling else 1.
         following=nav.waypoint(search,bot.pose.position,bot.speed)
         if following is None:
-            nudge = self._check_anti_stall(bot, ai, goal, holding, now)
+            nudge = self._check_anti_stall(bot, ai, goal, holding, now, threshold=6.5)
             if nudge is not None:
                 bot.flags = nudge
                 return
@@ -2920,6 +2948,10 @@ class BotDirector:
         if self._watch_route(bot,ai,goal,waypoint,remaining,now,
                              attempted_forward=bool(flags&ai.FORWARD)):
             bot.flags=self._avoid(bot,goal,ai.REVERSE,now)
+        else:
+            nudge = self._check_anti_stall(bot, ai, goal, holding, now, threshold=8.0)
+            if nudge is not None:
+                bot.flags = nudge
 
     def step_prebattle(self, now, prebattle_end):
         """Animate bot turrets and barrels during the prebattle countdown."""
