@@ -1,4 +1,5 @@
 """Mandatory World of Tanks asset preparation in the desktop launcher."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import threading
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout,
+    QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout,
 )
 
 from .desktop import button, label
@@ -25,11 +26,12 @@ class AssetInstall(QThread):
     status = Signal(str)
     steam_line = Signal(bytes)
 
-    def __init__(self, lab, packages, parent, *, cache_dir=None):
+    def __init__(self, lab, packages, parent, *, cache_dir=None, keep_cache=False):
         super().__init__(parent)
         self.lab = lab
         self.packages = packages
         self.cache_dir = cache_dir
+        self.keep_cache = keep_cache
         self.result = False
         self.error = ''
         self.process = None
@@ -81,7 +83,7 @@ class AssetInstall(QThread):
         try:
             install_required(self.lab, packages=self.packages, cache_dir=self.cache_dir,
                              run_download=self.steam, report=self.status.emit,
-                             cancelled=self.isInterruptionRequested)
+                             cancelled=self.isInterruptionRequested, keep_cache=self.keep_cache)
         except Exception as error:
             self.error = ('Установка остановлена.' if self.isInterruptionRequested() else str(error))
         else:
@@ -114,6 +116,11 @@ class RequiredAssetsDialog(QDialog):
         cache_row.addWidget(self.change_cache)
         cache_row.addWidget(self.clear_cache_btn)
         layout.addLayout(cache_row)
+        self.keep_cache = QCheckBox(tr('Не удалять кеш после установки'))
+        self.keep_cache.setChecked(
+            os.environ.get('SOLBREAKER_KEEP_WOT_CACHE', '').strip().lower() in ('1', 'true', 'yes', 'on')
+        )
+        layout.addWidget(self.keep_cache)
         self._update_cache_label()
         self.status = label('', 'muted')
         self.status.setTextFormat(Qt.PlainText)
@@ -225,10 +232,13 @@ class RequiredAssetsDialog(QDialog):
         self.use_folder.setEnabled(False)
         self.change_cache.setEnabled(False)
         self.clear_cache_btn.setEnabled(False)
+        self.keep_cache.setEnabled(False)
         self.close_button.setText(tr('Остановить'))
         self.progress.setRange(0, 0)
         self.progress.show()
-        self.worker = AssetInstall(self.lab, packages, self, cache_dir=self.cache_dir)
+        self.worker = AssetInstall(
+            self.lab, packages, self, cache_dir=self.cache_dir, keep_cache=self.keep_cache.isChecked()
+        )
         self.worker.status.connect(self.report)
         self.worker.steam_line.connect(self.show_steam_line)
         self.worker.finished.connect(self.finished_install)
@@ -311,6 +321,7 @@ class RequiredAssetsDialog(QDialog):
         self.use_folder.setEnabled(True)
         self.change_cache.setEnabled(True)
         self.clear_cache_btn.setEnabled(True)
+        self.keep_cache.setEnabled(True)
         self.close_button.setEnabled(True)
         self.close_button.setText(tr('Закрыть'))
         self._update_cache_label()

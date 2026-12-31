@@ -639,6 +639,7 @@ ENGLISH = {
     'Вход в Steam выполнен, получаем список файлов…': 'Signed in to Steam, fetching file list…',
     'Очистить кеш': 'Clear cache',
     'Очистить кеш ({size})': 'Clear cache ({size})',
+    'Не удалять кеш после установки': 'Keep package cache after installation',
     'Недостаточно места на диске. Выбери другую папку загрузки.': 'Not enough disk space. Choose another download folder.',
     'Нет доступа к сборке в Steam. Добавь игру в библиотеку на этом аккаунте и повтори.': 'No access to this depot in Steam. Add the game to your Steam library on this account and try again.',
     'Истёк таймаут подключения или QR-кода. Повтори попытку.': 'Connection or QR code timed out. Try again.',

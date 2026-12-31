@@ -145,7 +145,7 @@ def current_cache_dir(lab):
 
 
 def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
-                     report=print, cancelled=lambda: False, check_disk_space=True):
+                     report=print, cancelled=lambda: False, check_disk_space=True, keep_cache=False):
     """Finish the shared asset prerequisite before handing control back to Play."""
     lab = Path(lab).expanduser().resolve(strict=True)
     with client_configuration_access(lab):
@@ -221,7 +221,7 @@ def install_required(lab, *, packages=None, cache_dir=None, run_download=None,
         from .. import client_practice_picker
         with suppress(OSError, ValueError):
             client_practice_picker.install(lab, force=True)
-        if managed:
+        if managed and not keep_cache:
             retire_import_packages(lab, cache=cache)
 
 
