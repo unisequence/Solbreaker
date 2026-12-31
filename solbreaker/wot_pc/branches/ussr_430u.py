@@ -27,7 +27,7 @@ USSR_430U_BRANCH_SPECS: dict[str, TrackedSpec] = {
             engine_stock_id=1019, engine_top_id=1020,
             engine_stock_tag='_5TD_430', engine_top_tag='_5TDF_430',
             engine_power_stock=580, engine_power_top=640, engine_xp=28000,
-            gun_id=2025, gun_tag='_100mm_D_54TS_430', gun_template='_100mm_D54',
+            gun_id=2025, gun_tag='_100mm_D_54TS_430', gun_template='_100mm_D54_obr_45',
             gun_prim='Gun_01', gun_reload_s=8.2, gun_aim_s=2.1, gun_disp=0.36, gun_xp=42000,
         ),
         custom_shells=(
