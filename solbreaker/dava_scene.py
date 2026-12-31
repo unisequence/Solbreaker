@@ -236,11 +236,61 @@ class Archive:
         return self._unpack(layout)[0]
 
     def value(self, kind, version):
-        val, self.pos = _read_value(self.data, self.pos, len(self.data), kind, version, self.strings)
-        return val
+        if type(self) is Archive:
+            val, self.pos = _read_value(self.data, self.pos, len(self.data), kind, version, self.strings)
+            return val
+        if kind == 0:
+            return None
+        layout = _SCALAR_LAYOUTS.get(kind)
+        if layout is not None:
+            return self._unpack(layout)[0]
+        if kind in (4, 5, 18, 20):
+            if version != 1:
+                return self.strings[self.number('I')]
+            return self.string(self.number('I'))
+        if kind == 6:
+            return self.take(self.number('I'))
+        if kind == 8:
+            child = type(self)(self.take(self.number('I')), self.strings)
+            result = child.load()
+            if child.pos != len(child.data):
+                raise ValueError('Trailing nested archive data')
+            return result
+        layout = _VECTOR_LAYOUTS.get(kind)
+        if layout is not None:
+            return self._unpack(layout)
+        if kind == 27:
+            count = self.number('I')
+            if count > len(self.data) - self.pos:
+                raise ValueError('Invalid archive array length')
+            return [self.value(self.number('B'), version) for _ in range(count)]
+        raise ValueError(f'Unsupported DAVA variant {kind}')
 
     def load(self):
-        result, self.pos, self.strings = _load_archive(self.data, self.pos, len(self.data), self.strings)
+        if type(self) is Archive:
+            result, self.pos, self.strings = _load_archive(self.data, self.pos, len(self.data), self.strings)
+            return result
+        if self.take(2) != b'KA':
+            raise ValueError('Invalid KeyedArchive magic')
+        version = self.number('H')
+        if version == 0xff02 and self.pos == len(self.data):
+            return {}  # Native compact empty-archive marker KA 02 FF.
+        if version not in (1, 2, 258):
+            raise ValueError(f'Unsupported KeyedArchive version {version}')
+        if self.pos == len(self.data):
+            return {}  # Empty nested archives can contain only the header.
+        count = self.number('I')
+        if count > len(self.data):
+            raise ValueError('Invalid KeyedArchive count')
+        if version == 2:
+            strings = [self.string(self.number('H')) for _ in range(count)]
+            self.strings = {self.number('I'): value for value in strings}
+            count = self.number('I')
+        result = {}
+        for _ in range(count):
+            key = (self.value(self.number('B'), version) if version == 1
+                   else self.strings[self.number('I')])
+            result[key] = self.value(self.number('B'), version)
         return result
 
 
