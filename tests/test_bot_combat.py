@@ -22,6 +22,24 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_turret_holds_a_shared_capture_without_pivoting_into_ally(self):
+        director, bot, ai, enemy = self.scene(distance=45.)
+        director.arena.base_capture = BaseCapture(CapturePoint(bot.pose.position))
+        bot.pose = Pose(bot.pose.position, math.pi / 2)
+        ally = vehicle(201, 1, (3.8, 0., .5))
+        director.arena.vehicles[201] = ally
+        director.navigation.footprints[201] = (.8, 1.6)
+        director._drive(bot, ai, 1.)
+        self.assertEqual(bot.flags, 0)
+        self.assertEqual(ai.target_id, enemy.entity_id)
+        bot.gun.yaw_limits = (-.15, .15)
+        director._drive(bot, ai, 1.1)
+        self.assertEqual(bot.flags, ai.LEFT)
+        bot.gun.yaw_limits = (-math.pi, math.pi)
+        ally.pose = Pose((8., 0., .5), 0.)
+        director._drive(bot, ai, 1.2)
+        self.assertEqual(bot.flags, ai.LEFT)
+
     def test_pullout_prefers_open_side_in_forward_cone(self):
         for yaw, blocked in ((-2.1, False), (-2.1, True), (-2.9, False)):
             director, bot, ai, _ = self.scene()

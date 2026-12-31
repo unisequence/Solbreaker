@@ -2690,7 +2690,10 @@ class BotDirector:
             # trigger the route recovery reverse and leave the capture zone.
             ai.check_at = ai.check_position = ai.check_yaw = None
             bot.flags = 0
-            if align:
+            # A turret can track while a neighbouring hull occupies our
+            # turning circle. Casemates still need the tracks to aim.
+            if align and (not full_turret or nav is None
+                          or self._traffic_corridor_clear(bot, bot.pose.position)):
                 bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])
                 err = wrap(bearing - bot.pose.yaw)
                 bot.flags = ai.RIGHT if err > .04 else ai.LEFT if err < -.04 else 0
