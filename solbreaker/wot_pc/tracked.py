@@ -105,6 +105,7 @@ class TrackedSpec:
     recoil_mask_depth: float | None = None
     fit_track_chains: bool = False
     detailed_tracks: bool = False
+    use_wheel_bones: bool = False
     module_names: dict[str, str] = field(default_factory=dict)
     hydropneumatic_pitch: tuple[float, float] | None = None
     pitch_limits: tuple[float, float] | None = None
@@ -536,7 +537,7 @@ def install_tracked_vehicle(
         chassis_lods = ('lod0', *vis_lods) if spec.detailed_tracks else vis_lods
         chassis_lod, chassis_meshes = read_part_primitives(pool, meta.base_path, 'Chassis', chassis_lods)
         bone_palettes = {}
-        if spec.detailed_tracks:
+        if spec.detailed_tracks or spec.use_wheel_bones:
             visual = parse_packed_xml(pool.read(f'{meta.base_path}/normal/{chassis_lod}/Chassis.visual_processed'))
             bone_palettes = {
                 render.findtext('geometry/vertices', '').removesuffix('.vertices'):

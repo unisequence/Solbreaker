@@ -21,7 +21,7 @@ USSR_430U_BRANCH_SPECS: dict[str, TrackedSpec] = {
         parent_unlock=('T-44', 165000),
         next_unlock=('R148_Object_430_U', 250000),
         rotation_speed=44, turret_rotation_speed=36,
-        flip_chassis=True, fit_track_chains=True,
+        fit_track_chains=True, use_wheel_bones=True,
         stock=StockSpec(
             chassis_id=2025, chassis_xp=24000,
             engine_stock_id=1019, engine_top_id=1020,
@@ -49,7 +49,7 @@ USSR_430U_BRANCH_SPECS: dict[str, TrackedSpec] = {
         reload_s=10.6, aim_s=2.1, disp=0.39, vision_m=250, price=6100000,
         tree_row=12, tex_stem='Object_430_U', icon_pad=0.76,
         rotation_speed=42, turret_rotation_speed=35,
-        flip_chassis=True, fit_track_chains=True,
+        fit_track_chains=True, use_wheel_bones=True,
         custom_shells=(
             ShellOverride('_122mm_AP_430U', 2407, 440, 252, 238, caliber_mm=122),
             ShellOverride('_122mm_HEAT_430U', 2408, 380, 330, 330, caliber_mm=122),
