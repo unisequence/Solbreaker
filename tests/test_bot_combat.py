@@ -22,6 +22,42 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_defender_can_switch_from_a_visible_low_target_to_a_feasible_shot(self):
+        from solbreaker.aiming import GunAim
+
+        director, bot, ai, enemy = self.scene(distance=18.)
+        bot.gun = GunAim()
+        director.arena.shell_for = lambda _: None
+        bot.reload_at = 0.
+        ai.vehicle_class = 'lightTank'
+        capture = director.arena.base_capture = BaseCapture(CapturePoint(bot.pose.position, 24.))
+        ai.visible_points[enemy.entity_id] = (.5, -4., 18.5)
+        for eid, distance in ((301, 22.), (302, 45.)):
+            other = director.arena.vehicles[eid] = vehicle(eid, 2, (.5, 0., distance))
+            ai.known[eid] = (other.pose.position, .9)
+        ai.visible.add(302)
+        director._drive(bot, ai, .25)
+        self.assertEqual(ai.target_id, enemy.entity_id)
+        capture.blocked = True
+        bot.reload_at = 2.
+        director._drive(bot, ai, .5)
+        self.assertEqual(ai.target_id, enemy.entity_id)
+        bot.reload_at = 0.
+        enemy.speed = 4.
+        director._drive(bot, ai, .75)
+        self.assertEqual(ai.target_id, enemy.entity_id)
+        enemy.speed = 0.
+        ai.vehicle_class = 'mediumTank'
+        director._drive(bot, ai, .9)
+        self.assertEqual(ai.target_id, enemy.entity_id)
+        ai.vehicle_class = 'lightTank'
+        director._drive(bot, ai, 1.)
+        self.assertEqual(ai.target_id, 302)
+        self.assertEqual((bot.gun.desired_yaw, bot.gun.desired_pitch), (0., 0.))
+        ai.visible.remove(302)
+        director._drive(bot, ai, 1.2)
+        self.assertEqual(ai.target_id, enemy.entity_id)
+
     def test_passing_checks_only_reachable_hulls_and_keeps_the_nearest_one(self):
         director, bot, ai, _ = self.scene(distance=90.)
         for eid, distance in ((202, 7.), (203, -4.), (201, 7.)):

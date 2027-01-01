@@ -2611,6 +2611,29 @@ class BotDirector:
                          and any(point.contains(position) for point in threatened)]
             if capturers:
                 candidates = capturers
+        # A scout pinned on a contested point cannot circle a stationary
+        # blocker on the far slope. Use the firing check's angle tolerance
+        # to find another visible shot without leaving the circle.
+        if (ai.vehicle_class == 'lightTank' and len(candidates) > 1 and visible
+                and capture is not None and capture.blocked
+                and capture.point.contains(bot.pose.position) and abs(bot.speed) < 1.5
+                and self._ready_at(bot) <= now
+                and bot.gun.yaw_limits[1] - bot.gun.yaw_limits[0] >= math.tau - .01
+                and hasattr(bot.gun, 'point_angles')):
+            reachable = []
+            stalemate = False
+            pose = bot.pose
+            for eid, point in candidates:
+                aim = ai.visible_points.get(eid, (point[0], point[1] + ai.AIM_HEIGHT, point[2]))
+                angles = bot.gun.point_angles(aim, pose.position, pose.yaw, pose.pitch, pose.roll)
+                if angles is not None:
+                    low, high = bot.gun.pitch_limits(angles[0])
+                    if low - .025 <= angles[1] <= high + .025:
+                        reachable.append((eid, point))
+                    elif capture.point.contains(point) and abs(a.vehicles[eid].speed) < 1.5:
+                        stalemate = True
+            if stalemate and reachable:
+                candidates = reachable
         previous_target=ai.target_id
         weights = None
         if len(candidates) > 1 and visible:

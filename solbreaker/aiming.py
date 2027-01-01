@@ -189,23 +189,30 @@ class GunAim:
         duration = FULL_SETTLE_TIME_CONSTANTS * settling_time(config, aim_factor)
         self.aim_progress = max(0., min(1., 1. - seconds / duration))
 
+    def point_angles(self, point, position, hull_yaw, hull_pitch=0., hull_roll=0., *, local=False):
+        """Requested angles for a point, without slewing or mutating gun state."""
+        x, y, z = point
+        if not local:
+            x, y, z = (v - o for v, o in zip(point, position))
+        # Cell method 4 removes only vehicle translation, not rotation:
+        # 0x1e0f0fb reconstructs its world point with vector addition.
+        if self.hull_aim_compensation:
+            x, y, z = matrix(hull_yaw,hull_pitch,hull_roll).T @ (x,y,z)
+        x, y, z = x-self.TURRET[0], y-self.TURRET[1], z-self.TURRET[2]
+        radius = math.hypot(x, z)
+        if radius > .1:
+            yaw = wrap(math.atan2(x, z) - math.asin(
+                max(-1, min(1, self.GUN[0] / radius))))
+            forward = math.sqrt(max(0, radius*radius-self.GUN[0]**2))-self.GUN[2]
+            return yaw, math.atan2(self.GUN[1]-y, forward)
+        return None
+
     def tick(self, dt, position, hull_yaw, hull_pitch=0., hull_roll=0., hull_omega=0.):
         """Slew one fixed simulation step at the current configured rates."""
         if self.point is not None:
-            x, y, z = self.point
-            if not self.local:
-                x, y, z = (v - o for v, o in zip(self.point, position))
-            # Cell method 4 removes only vehicle translation, not rotation:
-            # 0x1e0f0fb reconstructs its world point with vector addition.
-            if self.hull_aim_compensation:
-                x, y, z = matrix(hull_yaw,hull_pitch,hull_roll).T @ (x,y,z)
-            x, y, z = x-self.TURRET[0], y-self.TURRET[1], z-self.TURRET[2]
-            radius = math.hypot(x, z)
-            if radius > .1:
-                self.desired_yaw = wrap(math.atan2(x, z) - math.asin(
-                    max(-1, min(1, self.GUN[0] / radius))))
-                forward = math.sqrt(max(0, radius*radius-self.GUN[0]**2))-self.GUN[2]
-                self.desired_pitch = math.atan2(self.GUN[1]-y, forward)
+            angles = self.point_angles(self.point, position, hull_yaw, hull_pitch, hull_roll, local=self.local)
+            if angles is not None:
+                self.desired_yaw, self.desired_pitch = angles
         if self.yaw_limits == (-math.pi,math.pi):
             yaw_error = wrap(self.desired_yaw-self.yaw)
         else:
