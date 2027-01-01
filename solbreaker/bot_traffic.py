@@ -178,9 +178,17 @@ class TrafficController:
             preferred = 1. if bot.entity_id % 2 else -1.
         else:
             preferred = 1. if facing > 0. else -1.
-        # At most two static corridor checks per attempt, at most once a second.
+        # Wait for an inside pullout if earning back our share alone
+        # would take longer than the whole remaining right-of-way window.
+        capture = getattr(self.director.arena, 'base_capture', None)
+        scoring = False
+        if capture is not None and capture.point.contains(bot.pose.position):
+            solo_rate = min(capture.point.points_per_second, capture.point.max_points_per_second)
+            scoring = capture.points.get(bot.entity_id, 0.) > (lease.deadline - now) * solo_rate
         for side in (preferred, -preferred):
             goal = (x+az*side*distance, y, z-ax*side*distance)
+            if scoring and not capture.point.contains(goal):
+                continue
             if self._static_clear(bot, goal) and self._vehicles_clear(bot, ai, goal):
                 lease.parking_goal = goal
                 lease.phase = 'parking'

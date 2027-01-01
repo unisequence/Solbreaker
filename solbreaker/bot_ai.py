@@ -2158,24 +2158,30 @@ class BotDirector:
         braking_distance=abs(bot.speed)*ai.BRAKING_REACTION_SECONDS+bot.speed**2/(2*deceleration)
         horizon=max(radius*6.,braking_distance+radius*2)
         route_distance=math.hypot(waypoint[0]-x,waypoint[2]-z)
-        threats=[]
-        following=None
+        nearest = None
+        following = None
         for other in self.arena.vehicles.values():
             if other.entity_id==bot.entity_id:continue
             if (other.team!=bot.team and other.entity_id not in ai.visible
                     and other.entity_id not in ai.seen_obstacles):continue
             ox,oy,oz=other.pose.position
             if abs(oy-y)>4.:continue
-            forward=(ox-x)*dx+(oz-z)*dz
-            lateral=(ox-x)*dz-(oz-z)*dx
+            # Neither a crossing nor a static obstruction can affect the
+            # pass outside this interval. Delay projecting the two hulls.
+            forward = (ox-x)*dx + (oz-z)*dz
+            if forward <= 0.:
+                continue
             along = other.speed * (math.sin(other.pose.yaw)*dx + math.cos(other.pose.yaw)*dz)
             approaching = max(0., -along)
-            width,length=self._traffic_bounds(bot,other)
+            if forward >= horizon + approaching:
+                continue
+            lateral = (ox-x)*dz - (oz-z)*dx
+            width, length = self._traffic_bounds(bot, other)
             # A tangent around the present hull can cut across a moving ally.
             # Check its signed velocity (including reverse) when our noses
             # first overlap, while we still have room to brake.
             if (other.team == bot.team and other.alive and bot.speed > .5 and abs(other.speed) > .5
-                    and 0. < forward < horizon + approaching and bot.speed > along):
+                    and bot.speed > along):
                 across = other.speed * math.sin(other.pose.yaw - bot.pose.yaw)
                 entry = max(0., forward - length) / (bot.speed - along)
                 if (abs(across) > .5 and entry <= braking_distance / bot.speed
@@ -2187,7 +2193,7 @@ class BotDirector:
             # straight passing corridor beyond the current route segment.
             # Retain room for both hulls, braking and an oncoming vehicle.
             reach=min(horizon,route_distance+length+braking_distance)
-            if 0<forward<reach+approaching and abs(lateral)<width:
+            if forward < reach + approaching and abs(lateral) < width:
                 # Let a stalled detour reach its bend before braking for a
                 # known wreck beyond it. Only trust the current order's route.
                 if (not other.alive and ai.route_bad_cells and ai.passing is None
@@ -2212,24 +2218,28 @@ class BotDirector:
                         if following is None or (forward, other.entity_id) < following:
                             following = forward, other.entity_id
                         continue
-                threats.append((forward,other.entity_id))
-        if following is not None and (not threats or following < min(threats)):
+                rank = forward, other.entity_id
+                if nearest is None or rank < nearest:
+                    nearest = rank
+                    clearance_length = length + .6
+        if following is not None and (nearest is None or following < nearest):
             ai.route_watch_entity = following[1]
             ai.route_watch_obstacle = self.arena.vehicles[following[1]].pose.position
             ai.check_at = ai.check_position = ai.check_yaw = None
             return flags & ~ai.FORWARD
-        if not threats and ai.passing is None:return flags
-        self.stats['avoidance']+=1
-        if threats:
-            ai.route_watch_entity=min(threats)[1]
-            ai.route_watch_obstacle=self.arena.vehicles[ai.route_watch_entity].pose.position
+        if nearest is None and ai.passing is None:
+            return flags
+        self.stats['avoidance'] += 1
+        if nearest is not None:
+            other = self.arena.vehicles[nearest[1]]
+            ai.route_watch_entity = other.entity_id
+            ai.route_watch_obstacle = other.pose.position
         # Prefer the normal right-hand pass. A wall on that side must not
         # hide a usable left corridor around a stationary vehicle or wreck.
         if ai.passing is None:
             if now<ai.next_pass_check:return flags&~TrainingBot.FORWARD
             ai.next_pass_check=now+1.
-            other=self.arena.vehicles[min(threats)[1]]
-            obstacle=other.pose.position
+            obstacle = other.pose.position
             separation=math.hypot(obstacle[0]-x,obstacle[2]-z)
             sizes=nav.footprints
             clearance=(math.hypot(*self._traffic_size(bot))+math.hypot(*self._traffic_size(other))+.2
@@ -2268,8 +2278,20 @@ class BotDirector:
         if math.hypot(side[0]-x,side[2]-z)<3.:
             ai.passing=None;return flags
         if self._corridor_clear(bot,bot.pose.position,side):
+            # A teammate may have stopped on the passing point to cap
+            # after we chose it. Drop the stale tangent and brake before
+            # requesting a new side through the usual bounded pass check.
+            if nearest is not None:
+                capture = getattr(self.arena, 'base_capture', None)
+                if (other.team == bot.team and other.alive and abs(other.speed) < .5
+                        and capture is not None and not capture.blocked
+                        and capture.points.get(other.entity_id, 0.) >= 1.
+                        and math.hypot(side[0] - other.pose.position[0], side[2] - other.pose.position[2])
+                        < radius + self.navigation_for(other).radius):
+                    ai.passing = None
+                    return flags & ~ai.FORWARD
             error=wrap(math.atan2(side[0]-x,side[2]-z)-bot.pose.yaw)
-            safe=not threats or min(threats)[0]>self._traffic_bounds(bot,self.arena.vehicles[min(threats)[1]])[1]+.6
+            safe = nearest is None or nearest[0] > clearance_length
             # The ordinary steering dead zone can stop a close tangent turn
             # just before it gains clearance, leaving both tracks idle.
             deadzone=.12 if safe else .02

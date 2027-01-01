@@ -22,6 +22,51 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_passing_checks_only_reachable_hulls_and_keeps_the_nearest_one(self):
+        director, bot, ai, _ = self.scene(distance=90.)
+        for eid, distance in ((202, 7.), (203, -4.), (201, 7.)):
+            director.arena.vehicles[eid] = vehicle(eid, 1, (.5, 0., distance))
+        ai.passing = (.5, 0., 15.)
+        ai.passing_until = 8.
+        bot.speed = 2.
+        director._traffic_bounds = Mock(wraps=director._traffic_bounds)
+        director._avoid(bot, ai.passing, ai.FORWARD, 2.)
+        self.assertEqual(ai.route_watch_entity, 201)
+        self.assertEqual([x.args[1].entity_id for x in director._traffic_bounds.call_args_list], [202, 201])
+
+    def test_new_capturer_can_occupy_a_previously_clear_passing_point(self):
+        director, bot, ai, enemy = self.scene(distance=90.)
+        lead = director.arena.vehicles[201] = vehicle(201, 1, (.5, 0., 8.5))
+        capture = director.arena.base_capture = BaseCapture(CapturePoint(lead.pose.position, 6.))
+        capture.advance({201: 1}, 2., 2.)
+        ai.passing_until = 8.
+        ai.passing = (.5, 0., 14.5)
+        bot.speed = 4.
+        director.arena._training_bot_braking_acceleration = lambda _: 3.
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 2.), ai.FORWARD)
+        ai.passing = (.5, 0., 9.5)
+        capture.advance({201: 1, 300: 2}, .1, 2.1)
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 2.1), ai.FORWARD)
+        capture.advance({201: 1}, .1, 2.2)
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 2.2), 0)
+        self.assertIsNone(ai.passing)
+
+    def test_pullout_protects_points_costlier_than_the_remaining_yield_time(self):
+        for elapsed, keep in ((6., False), (25., True)):
+            director, bot, ai, _ = self.scene()
+            ally = vehicle(201, 1, (.5, 0., 10.5))
+            ally.pose = Pose(ally.pose.position, -2.1)
+            director.arena.vehicles[201] = ally
+            driver = director.arena.training_bots[201] = TrainingBot(201)
+            capture = director.arena.base_capture = BaseCapture(CapturePoint((9., 0., 10.5), 10.))
+            capture.advance({201: 1}, elapsed, 30.)
+            director._rear_clear = Mock(return_value=False)
+            self.assertTrue(director.traffic.request(bot, ally, 30.))
+            director.traffic.controls(ally, driver, 30.1)
+            lease = director.traffic.leases[200, 201]
+            self.assertEqual(lease.phase, 'parking')
+            self.assertEqual(capture.point.contains(lease.parking_goal), keep)
+
     def test_sight_batch_keeps_the_first_clear_point_and_does_not_spot_a_wreck(self):
         import threading
         from solbreaker.unified_physics import UnifiedPhysics
