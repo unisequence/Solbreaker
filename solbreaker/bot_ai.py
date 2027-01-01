@@ -16,7 +16,7 @@ from .aiming import wrap
 from .orientation import matrix
 from .bot_traffic import TrafficController
 from .bot_orders import BotOrders
-from .bot_heatmap import TacticalHeatmap, DangerHeatmap, FlankBalance
+from .bot_heatmap import TacticalHeatmap, DangerHeatmap, FlankBalance, bundled_player_heatmap
 
 
 @dataclass(frozen=True)
@@ -595,8 +595,10 @@ class BotDirector:
         if capture is not None:
             points = (*points, capture.point)
         objectives = tuple((point.position[0], point.position[2]) for point in points)
+        map_key = getattr(getattr(a, 'map_spec', None), 'key', None)
         self.tactical_heatmap = TacticalHeatmap.build(
             nav, spawns, objectives=objectives, world=getattr(a, 'world', None),
+            player_heatmap=bundled_player_heatmap(map_key),
         )
         self.orders.home_centers.update(self.tactical_heatmap.spawns)
         seed = int(getattr(getattr(a, 'map_spec', None), 'map_id', 0) or 0)

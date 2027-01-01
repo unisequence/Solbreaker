@@ -985,6 +985,21 @@ class BotPersonalityAndReloadPunishTests(unittest.TestCase):
         self.assertEqual(ai.flank_hits, 2)
         self.assertEqual(ai.next_cover_check, 0.0)
 
+    def test_bundled_player_heatmap_loads_and_resolves_weather_variants(self):
+        from solbreaker.bot_heatmap import bundled_player_heatmap, load_player_heatmap, PLAYER_HEATMAPS_ASSET
+        if not PLAYER_HEATMAPS_ASSET.is_file():
+            self.skipTest('player_heatmaps.json.gz not generated yet')
+        bundle = load_player_heatmap(PLAYER_HEATMAPS_ASSET)
+        self.assertIsInstance(bundle, dict)
+        self.assertGreater(len(bundle), 0)
+        sample_key = next(iter(bundle))
+        layers = bundled_player_heatmap(sample_key)
+        self.assertIsInstance(layers, dict)
+        self.assertTrue(any(':' in k for k in layers))
+        if 'rudniki' in bundle:
+            self.assertIs(bundled_player_heatmap('rudniki_evening'), bundled_player_heatmap('rudniki'))
+        self.assertIsNone(bundled_player_heatmap('nonexistent_map_xyz'))
+
 
 if __name__ == '__main__':
     unittest.main()

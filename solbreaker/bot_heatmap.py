@@ -9,6 +9,8 @@ be blended on top.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+import gzip
 import json
 import math
 from pathlib import Path
@@ -712,10 +714,42 @@ def _resample_2d(arr: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
     return arr[np.ix_(ys, xs)].astype(np.float32)
 
 
+PLAYER_HEATMAPS_ASSET = Path(__file__).resolve().parent / 'assets' / 'player_heatmaps.json.gz'
+
+
 def load_player_heatmap(path: Path) -> dict | None:
-    """Load an optional recorded player heatmap JSON file if present."""
+    """Load an optional recorded player heatmap JSON (or .json.gz) file if present."""
+    p = Path(path)
     try:
-        data = json.loads(Path(path).read_text(encoding='utf-8'))
+        if p.suffix == '.gz':
+            with gzip.open(p, 'rt', encoding='utf-8') as f:
+                data = json.load(f)
+        else:
+            data = json.loads(p.read_text(encoding='utf-8'))
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, TypeError, RecursionError):
         return None
+
+
+@lru_cache(maxsize=1)
+def _bundled_player_heatmaps() -> dict[str, dict]:
+    data = load_player_heatmap(PLAYER_HEATMAPS_ASSET)
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def bundled_player_heatmap(map_key: str | None) -> dict | None:
+    """Return bundled real-player tactical heatmap layers for ``map_key``, if available."""
+    if not map_key or not isinstance(map_key, str):
+        return None
+    bundle = _bundled_player_heatmaps()
+    if not bundle:
+        return None
+    if map_key in bundle:
+        return bundle[map_key]
+    from .map_catalog import WEATHER_MAPS
+    weather = WEATHER_MAPS.get(map_key)
+    if weather is not None:
+        return bundle.get(weather[1])
+    return None

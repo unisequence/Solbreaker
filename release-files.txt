@@ -358,6 +358,7 @@ solbreaker/assets/market-80.png
 solbreaker/assets/market-81.png
 solbreaker/assets/market-82.png
 solbreaker/assets/megaphone-icon.packed.webp
+solbreaker/assets/player_heatmaps.json.gz
 solbreaker/assets/plunger-icon.packed.webp
 solbreaker/assets/proving-ground-structures.webp
 solbreaker/assets/proving-ground-surfaces.webp
