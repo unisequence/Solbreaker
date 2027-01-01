@@ -6,13 +6,15 @@ import socket
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from solbreaker.base import BaseEndpoint
 from solbreaker.benchmark_report import build_html, convert, html_output
 from solbreaker.benchmark_submission import SubmissionError, public_summary
+from solbreaker.bot_roster import _catalog
 from solbreaker.cipher import decrypt_packet, encrypt_packet
 from solbreaker.datagram import SourceDatagramTransport, open_datagram
+from solbreaker.map_catalog import load_map_spec
 from solbreaker.mercury import base_elements, encode_packet, parse_packet
 from solbreaker.server_benchmark import (_control_offsets, _wait_for_battle, MotionSample,
                                          BenchmarkControl, BenchmarkStopped, Peer, Timeline,
@@ -237,14 +239,19 @@ class MetadataPreloadTests(unittest.IsolatedAsyncioTestCase):
         spec = object()
 
         async def finish_battle(_):
+            # The roster can warm up during battle. Map decoding must wait.
+            worker.assert_awaited_once_with(_catalog, endpoint.game)
             self.assertEqual(endpoint.map_specs, {})
             arena.finished_at = 1
 
         with (patch('solbreaker.base.asyncio.sleep', side_effect=finish_battle) as pause,
-              patch('solbreaker.base.asyncio.to_thread', new=AsyncMock(return_value=spec)) as decode):
+              patch('solbreaker.base.asyncio.to_thread', new=AsyncMock(side_effect=[(), spec])) as worker):
             await BaseEndpoint._preload_map_metadata(endpoint)
         pause.assert_awaited_once()
-        decode.assert_awaited_once()
+        self.assertEqual(worker.await_args_list, [
+            call(_catalog, endpoint.game),
+            call(load_map_spec, endpoint.game, 'map'),
+        ])
         self.assertEqual(endpoint.map_specs, {2: spec})
 
 class BenchmarkReadyTests(unittest.IsolatedAsyncioTestCase):
