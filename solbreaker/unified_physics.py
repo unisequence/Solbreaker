@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes as C
 import json
 import math
+import struct
 import threading
 
 import numpy as np
@@ -84,6 +85,15 @@ class UnifiedRayOutput(C.Structure):
         ('point', C.c_double * 3),
         ('normal', C.c_double * 3),
     ]
+
+
+# Read the same native records in bulk. Visibility batches can contain
+# hundreds of hits. Repeated ctypes field access allocates temporary arrays
+# for each component of the impact point and normal.
+_RAY_START_END = struct.Struct('@6d')
+_RAY_HIT = struct.Struct('@iid6d')
+assert _RAY_START_END.size == C.sizeof(UnifiedRayInput)
+assert _RAY_HIT.size == C.sizeof(UnifiedRayOutput)
 
 
 _UNIFIED_LIB = None
@@ -500,24 +510,15 @@ class UnifiedPhysics:
         in_arr = (UnifiedRayInput * count)()
         out_arr = (UnifiedRayOutput * count)()
         for i, (s, e) in enumerate(zip(starts, ends)):
-            in_arr[i].start[:] = (float(s[0]), float(s[1]), float(s[2]))
-            in_arr[i].end[:] = (float(e[0]), float(e[1]), float(e[2]))
+            _RAY_START_END.pack_into(in_arr, i * _RAY_START_END.size, s[0], s[1], s[2], e[0], e[1], e[2])
         with self._lock:
             if not self.handle:
                 raise RuntimeError('Unified physics world is closed')
             status = self.lib.solbreaker_unified_cast_rays(self.handle, in_arr, out_arr, count)
             if status != 0:
                 raise RuntimeError(f'Unified raycast failed ({status}): {self.error()}')
-        return [
-            (
-                int(row.body),
-                int(row.link),
-                float(row.fraction),
-                (float(row.point[0]), float(row.point[1]), float(row.point[2])),
-                (float(row.normal[0]), float(row.normal[1]), float(row.normal[2])),
-            )
-            for row in out_arr
-        ]
+        return [(hit[0], hit[1], hit[2], hit[3:6], hit[6:])
+                for hit in _RAY_HIT.iter_unpack(out_arr)]
 
     def _sync_limits(self, world):
         for entity in world.poses:

@@ -22,6 +22,190 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_perception_rays_preserve_hit_order_normals_and_visibility_cutoff(self):
+        import threading
+        from solbreaker.unified_physics import UnifiedPhysics
+
+        starts = [(1., 2., 3.), (-3., -2., -1.)]
+        ends = [(2., .1, -3.), (6., 1., 90.)]
+        def cast(handle, rays, hits, count):
+            self.assertEqual(count, 2)
+            for i, hit in enumerate(hits):
+                self.assertEqual(tuple(rays[i].start), starts[i])
+                self.assertEqual(tuple(rays[i].end), ends[i])
+                hit.body, hit.link = (12, -3) if i == 0 else (-1, -1)
+                hit.fraction = .999 if i == 0 else 1.
+                hit.point[:] = ends[i]
+                hit.normal[:] = starts[i]
+            return 0
+
+        engine = SimpleNamespace(_lock=threading.Lock(), handle=1,
+                                 lib=SimpleNamespace(solbreaker_unified_cast_rays=cast))
+        self.assertEqual(UnifiedPhysics.cast_rays(engine, starts, ends),
+                         [(12, -3, .999, ends[0], starts[0]), (-1, -1, 1., ends[1], starts[1])])
+        self.assertEqual(UnifiedPhysics.cast_rays(engine, [], []), [])
+
+    def test_sight_samples_follow_turret_motion_pose_and_replaced_assets(self):
+        director, _, _, enemy = self.scene()
+        world = director.arena.world
+        hull = ('hull', np.array([-1., 0., -3.]), np.array([1., 1., 3.]))
+        turret = ('turret', np.array([0., 0., 0.]), np.array([2., 1., 1.]))
+        bounds = (hull, turret)
+        assets = SimpleNamespace(turret_node='turret', definition=SimpleNamespace(
+            aiming=SimpleNamespace(turret_position=(0., 1., 0.))))
+        world.assets_for = lambda _: assets
+        world._component_bounds = lambda _: bounds
+        enemy.gun.yaw = 0.
+        first = director._visibility_points(enemy)
+        enemy.gun.yaw = math.pi
+        second = director._visibility_points(enemy)
+        self.assertEqual(first[:-1], second[:-1])
+        self.assertNotEqual(first[-1], second[-1])
+        enemy.pose = Pose((3., 1., 9.), .7)
+        self.assertNotEqual(second[0], director._visibility_points(enemy)[0])
+        bounds = (hull,)
+        self.assertAlmostEqual(director._visibility_points(enemy)[-1][1], 1.8)
+        bounds = ()
+        self.assertEqual(director._visibility_points(enemy), ())
+
+    def test_passing_bot_brakes_for_an_ally_reversing_across_its_path(self):
+        director, bot, ai, enemy = self.scene(distance=40.)
+        ally = vehicle(201, 1, (4.5, 0., 10.))
+        ally.pose = Pose(ally.pose.position, math.pi / 2)
+        director.arena.vehicles[201] = ally
+        director.navigation.footprints[201] = (.8, 1.6)
+        bot.speed, ally.speed = 10., -6.
+        ai.passing = (.5, 0., 16.)
+        ai.passing_until = 8.
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 1.), 0)
+        self.assertEqual(ai.route_watch_entity, ally.entity_id)
+        ally.speed = 6.
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 1.2), ai.FORWARD)
+
+    def test_route_join_keeps_first_index_on_map_edge_and_honours_exclusions(self):
+        shape = (12, 12)
+        nav = Navigation((0., 0., 12., 12.), np.zeros(shape), np.zeros(shape, bool), cell=1.)
+        route = SimpleNamespace(path=(1, 0), points=(nav.point(1), nav.point(0)), reverse_index={1: 1, 0: 0})
+        self.assertEqual(nav._nearest_route_index(route, (1., 0., .5)), 0)
+        self.assertEqual(nav._nearest_route_index(route, (.99, 0., .5)), 1)
+        self.assertIsNone(nav._nearest_route_index(route, (.5, 0., 6.)))
+        self.assertEqual(nav.nearest(nav.point(0)), 0)
+        self.assertEqual(nav.nearest(nav.point(0), blocked={0}), 1)
+        self.assertIsNone(nav.nearest(nav.point(0), blocked={0}, rings=0))
+
+    def test_funnel_rounds_a_grid_bend_only_with_valid_legs_and_uphill_budget(self):
+        wall = np.zeros((4, 5), dtype=bool)
+        wall[1, :2] = True
+        nav = Navigation((0., 0., 5., 4.), np.zeros_like(wall, dtype=float), wall, cell=1.)
+        start, end = nav.point(0), nav.point(7)
+        route = nav.request(200, start, end)
+        while not route.done:
+            nav.step()
+        self.assertEqual(route.path, (0, 1, 2, 7))
+        self.assertFalse(nav.clear(start, end))
+        bend, distance = nav.waypoint(route, start, 4.)
+        self.assertNotIn(bend, route.route.points)
+        self.assertLess(distance, route.route.remaining[0])
+        self.assertTrue(nav.clear(start, bend) and nav.clear(bend, end))
+        costs = bytearray([16] * (wall.size * 8))
+        costs[4] = 255  # A steep diagonal at the origin.
+        nav.actor_climb_costs[201] = bytes(costs)
+        heavy = nav.request(201, start, end)
+        while not heavy.done:
+            nav.step()
+        self.assertEqual(nav.waypoint(heavy, start, 4.)[0], nav.point(2))
+
+    def test_following_target_does_not_replace_a_fresh_route_every_poll(self):
+        director, bot, ai, enemy = self.scene(distance=140.)
+        ai.visible.clear()
+        nav = director.navigation
+
+        def follow(now, distance):
+            bot.pose = Pose((.5, 0., now * 5.), 0.)
+            ai.known[enemy.entity_id] = ((.5, 0., distance + .5), now)
+            director._drive(bot, ai, now)
+            while nav.queue:
+                nav.step()
+            return nav.searches[bot.entity_id]
+
+        first = follow(1., 140.)
+        adjusted = follow(1.8, 130.)
+        self.assertIsNot(adjusted, first)
+        self.assertIs(follow(2.6, 120.), adjusted)
+        changed = follow(3.4, 119.)
+        self.assertIsNot(changed, adjusted)
+        self.assertIsNot(follow(4.2, 95.), changed)
+
+    def test_scout_prefers_passing_room_without_turning_a_lane_into_a_wall(self):
+        shape = (7, 12)
+        grid = Navigation((0., 0., 12., 7.), np.zeros(shape), np.zeros(shape, bool), cell=1.)
+        narrow = np.zeros(shape, bool)
+        narrow[3, 3:8] = True
+        grid._price_tight_cells(narrow, [200])
+        start, end = grid.point(37), grid.point(46)
+        self.assertTrue(grid.clear(start, end))
+        search = grid.request(200, start, end)
+        while not search.done:
+            grid.step()
+        self.assertFalse(any(narrow.flat[node] for node in search.path))
+        self.assertNotEqual(grid.waypoint(search, start, 4.)[0][2], start[2])
+        self.assertGreater(search.route.effort_remaining[0], 9.)
+
+    def test_clearance_follows_hull_from_request_to_steering_and_destruction(self):
+        def wall(*spans):
+            vertices, faces = [], []
+            for x, low, high in spans:
+                i = len(vertices)
+                vertices.extend([(x, y, z) for y in (0., 4.) for z in (low, high)])
+                faces.extend(((i, i+1, i+2), (i+2, i+1, i+3)))
+            return SimpleNamespace(vertices=np.array(vertices), triangles=np.array(faces))
+
+        scene = wall((47., 0., 31.6), (47., 38.4, 72.))
+        scene.bounds = (0., 0., 96., 72.)
+        scene.destructibles = {7: wall((67., 30., 42.))}
+        lengths = {200: 2.5, 201: 3.3, 202: 4.8}
+
+        def hull(eid):
+            length = lengths[eid]
+            shape = np.array([(-1.3, 0., -length), (1.3, 2., length)])
+            return SimpleNamespace(tank_shapes=(('hull', shape),), turret_node=None, max_slope=.5)
+
+        world = SimpleNamespace(assets=scene, assets_for=hull, _terrain_heights=lambda x, z: np.zeros_like(x))
+        builder = Navigation.build(world, lengths)
+        with self.assertRaises(StopIteration) as done:
+            while True:
+                next(builder)
+        nav = done.exception.value
+        scout, medium = nav.for_actor(200), nav.for_actor(201)
+        self.assertLess(scout.radius, medium.radius)
+        self.assertLess(medium.radius, nav.radius)
+        start, gap, goal = (27., 0., 35.), (47., 0., 35.), (57., 0., 35.)
+        self.assertTrue(scout.clear(start, goal))
+        self.assertFalse(medium.clear(start, goal))
+        self.assertFalse(nav.clear(start, goal))
+        first = nav.request(200, start, goal)
+        second = nav.request(202, start, goal)
+        while nav.queue:
+            self.assertLessEqual(nav.step(13), 13)
+        self.assertIsNotNone(nav.waypoint(first, gap, 3.))
+        self.assertFalse(second and second.path)
+        self.assertNotIn(first.goal, nav.routes)
+
+        director, bot, ai, _ = self.scene()
+        director.navigation = nav
+        bot.pose = Pose(gap, math.pi / 2)
+        self.assertIsNone(director._margin_escape(bot, ai, 1.))
+        self.assertTrue(director._rear_clear(bot))
+        self.assertTrue(director.traffic._static_clear(bot, goal))
+        self.assertEqual(director._avoid(bot, goal, ai.FORWARD, 1.), ai.FORWARD)
+        prop = (67., 0., 35.)
+        for grid in (scout, medium, nav):
+            self.assertFalse(grid.clear(prop, prop))
+        nav.refresh({7})
+        for grid in (scout, medium, nav):
+            self.assertTrue(grid.clear(goal, prop))
+            self.assertEqual(grid.generation, 1)
+
     def test_budgeted_route_matches_reference_on_ramp_corner_and_cached_tail(self):
         # The fortification ends at a slope. A slower tank should prefer
         # the flat detour, even when a shorter route already exists.

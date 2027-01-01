@@ -467,11 +467,22 @@ class TacticalHeatmap:
         # Min squared distance to an already assigned ally, per stage.
         separation = np.full((3, g, g), np.inf)
         priority = {'AT-SPG': 0, 'heavyTank': 1, 'mediumTank': 2, 'lightTank': 3}
+        # Score shared firing positions once. A smaller hull can reach them
+        # through a different component, whose labels are private to its grid.
+        components = {self._nav: self.components}
         for eid, kind, spawn in sorted(bots, key=lambda row: (priority.get(row[1], 2), row[0])):
-            component = self._nav.start_component(spawn)
+            grid = self._nav.for_actor(eid)
+            component = grid.start_component(spawn)
             if not component:
                 continue
-            valid = self.components == component
+            if grid not in components:
+                cells = self.components != 0
+                ix = ((x[cells] - x0) / grid.cell).astype(np.intp)
+                iz = ((z[cells] - z0) / grid.cell).astype(np.intp)
+                labels = np.zeros_like(self.components)
+                labels[cells] = grid.route_components((iz, ix))
+                components[grid] = labels
+            valid = components[grid] == component
             if not valid.any():
                 continue
             kind = kind if kind in CLASSES else 'mediumTank'

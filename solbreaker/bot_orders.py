@@ -289,7 +289,7 @@ class BotOrders:
 
     def _base_order(self, actor, point, kind, preferred, stop=2.):
         """Use a reachable capture cell. Defenders may also cover the near bank."""
-        nav = self.director.navigation
+        nav = self.director.navigation_for(actor)
         if nav is None:
             return Order(kind, preferred, stop)
         goal = nav.objective_goal(actor.pose.position, preferred, point.position, point.radius,

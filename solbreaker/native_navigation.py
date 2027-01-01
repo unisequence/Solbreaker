@@ -46,6 +46,41 @@ def begin(nav, search):
     return Frontier(api, nav, search, fields)
 
 
+@lru_cache(maxsize=1)
+def _pull_api():
+    from .native_physics import load_library
+    try:
+        pull = load_library().solbreaker_route_pull
+    except (RuntimeError, AttributeError):
+        return None
+    ptr, uint, real = C.c_void_p, C.c_uint32, C.c_double
+    pull.argtypes = (uint, uint, real, real, real, ptr, ptr, uint, C.c_char_p,
+                     ptr, ptr, uint, real, real, real, real)
+    pull.restype = C.c_int32
+    return pull
+
+
+def pull(nav, route, position, nearest, join, lookahead, blocked, climb_edges, climb_costs):
+    """Probe up to 27 shortcuts in one call. Keep the explicit legacy edge policy in Python."""
+    check = _pull_api()
+    if check is None or climb_edges is not None or len(blocked) > 32:
+        return None
+    if climb_costs is not None and (not isinstance(climb_costs, bytes)
+                                     or len(climb_costs) != nav._edges.size * 8):
+        return None
+    ahead = slice(nearest, nearest + 28)
+    nodes = array('I', route.path[ahead])
+    excluded = array('I', blocked)
+    effort = array('d', route.effort_remaining[ahead]) if climb_costs is not None else None
+    if nodes.itemsize != 4 or (effort is not None and len(effort) != len(nodes)):
+        return None
+    step = check(nav.nx, nav._edges.size, nav.bounds[0], nav.bounds[1], nav.cell, nav._edges.ctypes.data,
+                 *excluded.buffer_info(), climb_costs, nodes.buffer_info()[0],
+                 effort.buffer_info()[0] if effort else None, len(nodes),
+                 position[0], position[2], join, lookahead)
+    return nearest + step if step >= 0 else None
+
+
 class Frontier:
     """Hold references to the grid buffers while Rust borrows them per slice."""
     PENDING = -1

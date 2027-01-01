@@ -245,9 +245,223 @@ pub unsafe extern "C" fn solbreaker_route_destroy(handle: *mut Search) {
         drop(Box::from_raw(handle));
     }
 }
+
+/// A bounded, borrowed slice of a directed cell route. Edges already gate
+/// both orthogonal neighbours of a diagonal, including terrain and props.
+struct Corridor<'a> {
+    width: usize,
+    origin: (f64, f64),
+    size: f64,
+    edges: &'a [u8],
+    blocked: &'a [u32],
+    costs: Option<&'a [u8]>,
+}
+
+fn direction(x: i32, z: i32) -> usize {
+    match (x, z) {
+        (1, 0) => 0,
+        (0, 1) => 1,
+        (-1, 0) => 2,
+        (0, -1) => 3,
+        (1, 1) => 4,
+        (-1, 1) => 5,
+        (-1, -1) => 6,
+        (1, -1) => 7,
+        _ => unreachable!("non-unit grid transition"),
+    }
+}
+
+impl Corridor<'_> {
+    fn centre(&self, node: usize) -> (f64, f64) {
+        (
+            self.origin.0 + ((node % self.width) as f64 + 0.5) * self.size,
+            self.origin.1 + ((node / self.width) as f64 + 0.5) * self.size,
+        )
+    }
+
+    fn cell(&self, x: f64, z: f64) -> Option<usize> {
+        let scale = 1.0 / self.size;
+        let col = ((x - self.origin.0) * scale).floor();
+        let row = ((z - self.origin.1) * scale).floor();
+        if !(col >= 0.0
+            && col < self.width as f64
+            && row >= 0.0
+            && row < (self.edges.len() / self.width) as f64)
+        {
+            return None;
+        }
+        Some(row as usize * self.width + col as usize)
+    }
+
+    // Same quarter-cell probe spacing and cost direction as _segment_effort.
+    // The start and join have already been checked on the current grid.
+    fn effort(&self, start: (f64, f64), end: (f64, f64), distance: f64) -> Option<f64> {
+        let mut previous = self.cell(start.0, start.1)?;
+        let samples = ((distance / (self.size * 0.25)).ceil() as usize).max(1);
+        let dx = end.0 - start.0;
+        let dz = end.1 - start.1;
+        let step = (dx / samples as f64, dz / samples as f64);
+        let sign = |v: f64| (v > 0.0) as i32 - (v < 0.0) as i32;
+        let bearing = if distance == 0.0 {
+            0
+        } else {
+            direction(sign(dx), sign(dz))
+        };
+        let unit = distance / samples as f64 / 16.0;
+        let mut effort = 0.0;
+        for i in 1..=samples {
+            let next = self.cell(start.0 + step.0 * i as f64, start.1 + step.1 * i as f64)?;
+            if next != previous {
+                let x = next % self.width;
+                let z = next / self.width;
+                let px = previous % self.width;
+                let pz = previous / self.width;
+                if x.abs_diff(px) > 1 || z.abs_diff(pz) > 1 {
+                    return None;
+                }
+                let bit = direction(x as i32 - px as i32, z as i32 - pz as i32);
+                if self.edges[previous] & (1 << bit) == 0
+                    || self.blocked.contains(&(next as u32))
+                    || (x != px
+                        && z != pz
+                        && (self.blocked.contains(&((pz * self.width + x) as u32))
+                            || self.blocked.contains(&((z * self.width + px) as u32))))
+                {
+                    return None;
+                }
+            }
+            if let Some(costs) = self.costs {
+                effort += unit * costs[previous * 8 + bearing] as f64;
+            }
+            previous = next;
+        }
+        Some(effort)
+    }
+
+    fn pull(
+        &self,
+        start: (f64, f64),
+        nodes: &[u32],
+        remaining: &[f64],
+        join: f64,
+        lookahead: f64,
+    ) -> i32 {
+        let mut last = 0;
+        for (i, &id) in nodes.iter().enumerate().skip(1) {
+            let end = self.centre(id as usize);
+            let distance = (end.0 - start.0).hypot(end.1 - start.1);
+            // Excessive displacement is a failed join or invalid geometry.
+            if distance > 64.0 * self.size {
+                return INVALID;
+            }
+            let Some(effort) = self.effort(start, end, distance) else {
+                break;
+            };
+            if i > 1 && self.costs.is_some() && effort > join + remaining[0] - remaining[i] + 1e-6 {
+                break;
+            }
+            last = i as i32;
+            if distance >= lookahead {
+                break;
+            }
+        }
+        last
+    }
+}
+
+/// # Safety
+/// Edges contain cells bytes. Costs, if present, contain 8 * cells bytes and
+/// require a corresponding remaining-effort value for every input node.
+/// All input arrays are read only for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn solbreaker_route_pull(
+    width: u32,
+    cells: u32,
+    x0: f64,
+    z0: f64,
+    cell: f64,
+    edges: *const u8,
+    blocked: *const u32,
+    n_blocked: u32,
+    costs: *const u8,
+    nodes: *const u32,
+    remaining: *const f64,
+    count: u32,
+    x: f64,
+    z: f64,
+    join: f64,
+    lookahead: f64,
+) -> i32 {
+    if width == 0
+        || cells == 0
+        || cells > 262144
+        || cells % width != 0
+        || edges.is_null()
+        || nodes.is_null()
+        || count == 0
+        || count > 28
+        || n_blocked > 32
+        || (n_blocked != 0 && blocked.is_null())
+        || (!costs.is_null() && remaining.is_null())
+        || !cell.is_finite()
+        || cell <= 0.0
+        || ![x0, z0, x, z, join, lookahead]
+            .iter()
+            .all(|v| v.is_finite())
+    {
+        return INVALID;
+    }
+    catch_unwind(|| {
+        let nodes = slice::from_raw_parts(nodes, count as usize);
+        if nodes.iter().any(|&node| node >= cells) {
+            return INVALID;
+        }
+        let grid = Corridor {
+            width: width as usize,
+            origin: (x0, z0),
+            size: cell,
+            edges: slice::from_raw_parts(edges, cells as usize),
+            blocked: if n_blocked == 0 {
+                &[]
+            } else {
+                slice::from_raw_parts(blocked, n_blocked as usize)
+            },
+            costs: (!costs.is_null()).then(|| slice::from_raw_parts(costs, cells as usize * 8)),
+        };
+        let effort = if costs.is_null() {
+            &[][..]
+        } else {
+            slice::from_raw_parts(remaining, count as usize)
+        };
+        grid.pull((x, z), nodes, effort, join, lookahead)
+    })
+    .unwrap_or(INVALID)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_joins_respect_diagonal_gates_and_uphill_effort() {
+        let mut grid = Corridor {
+            width: 4,
+            origin: (0., 0.),
+            size: 1.,
+            edges: &[255; 16],
+            blocked: &[1],
+            costs: None,
+        };
+        let start = (0.5, 0.5);
+        assert!(grid.effort(start, (1.5, 1.5), DIAGONAL).is_none());
+        grid.blocked = &[];
+        let path = [0, 4, 5, 6];
+        assert_eq!(grid.pull(start, &path, &[], 0., 4.), 3);
+        let mut costs = [16; 128];
+        costs[4] = 255;
+        grid.costs = Some(&costs);
+        assert_eq!(grid.pull(start, &path, &[3., 2., 1., 0.], 0., 4.), 1);
+    }
 
     #[test]
     fn budgets_and_uphill_costs_survive_between_calls() {

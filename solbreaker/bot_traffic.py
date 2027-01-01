@@ -139,7 +139,7 @@ class TrafficController:
         x, y, z = bot.pose.position
         dx, dz = goal[0]-x, goal[2]-z
         length2 = dx*dx+dz*dz
-        clearance2 = (2*self.director.navigation.radius+.4)**2
+        radius = self.director.navigation_for(bot).radius
         for other in self.director.arena.vehicles.values():
             if other.entity_id == bot.entity_id:
                 continue
@@ -151,6 +151,7 @@ class TrafficController:
                 continue
             fraction = max(0., min(1., ((ox-x)*dx+(oz-z)*dz)/length2)) if length2 else 0.
             closest2 = (ox-x-fraction*dx)**2+(oz-z-fraction*dz)**2
+            clearance2 = (radius + self.director.navigation_for(other).radius + .4)**2
             if closest2 < clearance2:
                 initial2 = (ox-x)**2+(oz-z)**2
                 end2 = (ox-goal[0])**2+(oz-goal[2])**2
@@ -166,10 +167,10 @@ class TrafficController:
         if now < lease.next_parking:
             return
         lease.next_parking = now+self.PARKING_INTERVAL
-        nav = self.director.navigation
+        nav = self.director.navigation_for(bot)
         x, y, z = bot.pose.position
         ax, az = lease.lane_axis
-        distance = 2*nav.radius+2.
+        distance = nav.radius + self.director.navigation.for_actor(lease.owner).radius + 2.
         # Take the pullout already inside our forward steering cone.
         # In a head-on meeting keep the stable side for repeated attempts.
         facing = math.sin(bot.pose.yaw) * az - math.cos(bot.pose.yaw) * ax
@@ -191,7 +192,7 @@ class TrafficController:
                 return
 
     def _static_clear(self, bot, goal):
-        nav=self.director.navigation
+        nav=self.director.navigation_for(bot)
         mask=getattr(nav,'actor_climb_edges',{}).get(bot.entity_id)
         return (nav.clear(bot.pose.position,goal,climb_edges=mask) if mask is not None
                 else nav.clear(bot.pose.position,goal))
@@ -215,12 +216,13 @@ class TrafficController:
             return None
         if lease.phase == 'cooldown':
             return None
+        clearance = nav.for_actor(lease.owner).radius + nav.for_actor(lease.yielder).radius
         if lease.phase == 'parking':
             x, _, z = yielding.pose.position
             ox, _, oz = lease.origin
             ax, az = lease.lane_axis
             lateral = abs((x-ox)*az-(z-oz)*ax)
-            if (lateral >= 2*nav.radius+.4
+            if (lateral >= clearance+.4
                     and math.hypot(x-lease.parking_goal[0], z-lease.parking_goal[2]) < 1.5):
                 lease.phase = 'parked'
                 lease.owner_position = owner.pose.position
@@ -228,12 +230,12 @@ class TrafficController:
         if lease.phase == 'parked':
             x, _, z = yielding.pose.position
             ox, _, oz = owner.pose.position
-            passed = (ox-x)*lease.lane_axis[0]+(oz-z)*lease.lane_axis[1] > 2*nav.radius+.8
+            passed = (ox-x)*lease.lane_axis[0]+(oz-z)*lease.lane_axis[1] > clearance+.8
             dx, dz = ox-lease.owner_origin[0], oz-lease.owner_origin[2]
             ax, az = lease.lane_axis
             left_lane = (dx*ax+dz*az < -self.MIN_BACKOUT
-                         or abs(dx*az-dz*ax) > 2*nav.radius+.8)
-            separated = math.hypot(ox-x, oz-z) > 2*nav.radius+.8
+                         or abs(dx*az-dz*ax) > clearance+.8)
+            separated = math.hypot(ox-x, oz-z) > clearance+.8
             if passed or left_lane and separated or now >= lease.deadline:
                 self._remove(key)
                 return None

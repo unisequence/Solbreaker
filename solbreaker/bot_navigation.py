@@ -67,6 +67,8 @@ class Search:
     effort_back: list = field(default_factory=list)
     climb_costs: bytes | None = None
     landmark_terms: tuple = ()
+    replanned_at: float = -math.inf
+    actor_id: int | None = None
     native: native_navigation.Frontier | None = None
 
     def release(self):
@@ -135,6 +137,11 @@ class Navigation:
     COST_SCALE = 16
     MAX_UPHILL_COST = 255 / COST_SCALE
     JOIN_RINGS = 4
+    _JOIN_OFFSETS = tuple(
+        tuple((dx, dz) for dz in range(-r, r+1) for dx in range(-r, r+1)
+              if max(abs(dx), abs(dz)) == r)
+        for r in range(JOIN_RINGS + 1)
+    )
     MAX_ROUTE_JOIN_CHECKS = 8
     LANDMARK_SCALE = 256
     LANDMARK_INFINITY = 2**32-1
@@ -168,6 +175,8 @@ class Navigation:
         self.walkable = ~self.base
         self.breakables = {}
         self.footprints = {}
+        self._actor_grids = {}
+        self._children = []
         self.actor_slopes = {}
         # Retained for explicit legacy callers; an engine estimate is never
         # installed as a hard gate by build(). XML/static slope stays hard.
@@ -197,6 +206,21 @@ class Navigation:
         self.stats = dict(native_expanded=0,expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0,
                           path_work=0,max_work_per_step=0,reused=0,waypoint_probes=0)
 
+    def for_actor(self, entity):
+        """Return the clearance grid for an arena actor. Unknown hulls keep the widest disc."""
+        return self._actor_grids.get(entity, self)
+
+    def _attach(self, grid, members):
+        # Only the agenda and vehicle data are global. Connectivity, destruction,
+        # admissible heuristics and route tails all depend on the clearance.
+        grid.queue, grid.searches, grid.stats = self.queue, self.searches, self.stats
+        grid.footprints, grid.actor_slopes = self.footprints, self.actor_slopes
+        grid.actor_climb_edges = self.actor_climb_edges
+        grid.actor_climb_costs = self.actor_climb_costs
+        self._children.append(grid)
+        for entity in members:
+            self._actor_grids[entity] = grid
+
     @classmethod
     def build(cls, world, entities, goals=None, *, defer_landmarks=False):
         """Build incrementally. An arena goal callback may settle the formation."""
@@ -204,10 +228,11 @@ class Navigation:
         assets = [world.assets_for(e) for e in entities]
         # A disc enclosing the chassis permits turning at a waypoint without
         # clipping a long nose through the corner of a building.
-        radius, height = 0., 0.
-        footprints={}
+        height = 0.
+        footprints = {}
+        radii = {}
         for entity,scene in zip(entities,assets):
-            half_width=half_length=0.
+            half_width = half_length = radius = 0.
             for name, vertices in scene.tank_shapes:
                 if name == scene.turret_node:
                     continue
@@ -218,6 +243,7 @@ class Navigation:
                                                max(abs(low[2]),abs(high[2]))))
                 height = max(height, float(high[1])+1.)
             footprints[entity]=(half_width+.3,half_length+.3)
+            radii[entity] = radius + .3
         # Humans are traffic obstacles too. Their dimensions do not enlarge
         # the NPC navigation disc, but must not fall back to that largest disc
         # as if it were their actual half-width and half-length.
@@ -230,11 +256,17 @@ class Navigation:
                 half_width=max(half_width,float(max(abs(low[0]),abs(high[0]))))
                 half_length=max(half_length,float(max(abs(low[2]),abs(high[2]))))
             footprints[entity]=(half_width+.3,half_length+.3)
-        radius += .3
         slope = min(s.max_slope for s in assets)*.85
         bounds = world.assets.bounds
         cell,nx,nz = cls.dimensions(bounds)
-        radius=max(radius,cell*.72)
+        # Three bounded size bands, independent of the tank's tactical role.
+        # Always round clearance UP to the largest actual chassis in its band.
+        groups = {}
+        for entity, radius in radii.items():
+            radius = max(radius, cell * .72)
+            band = 'light' if radius <= 3.5 else 'medium' if radius <= 4.2 else 'heavy'
+            groups.setdefault(band, {})[entity] = radius
+        layers = sorted(((max(group.values()), tuple(group)) for group in groups.values()), reverse=True)
         if nx*nz > cls.MAX_CELLS or min(nx,nz) < 2:
             raise ValueError('Map exceeds navigation grid budget')
 
@@ -253,26 +285,34 @@ class Navigation:
             heights = world._terrain_heights(xs.ravel(),zs.ravel()).reshape(nz,nx)
         else:
             heights = yield from cache.heights(bounds, cell, nx, nz, world._terrain_heights)
-        grid_key = None
-        build = lambda: cls._raster(world, bounds, cell, nx, nz, radius, height, slope, heights)
-        if cache is None:
-            raster = yield from build()
-        else:
-            grid_key = cache.key('raster', cell, nx, nz, radius, height, slope)
-            raster = yield from cache.get(grid_key, build)
-        nav = cls(bounds, heights, raster['base'], cell=cell, radius=radius, slope=slope)
-        offsets, indices = raster['offsets'], raster['indices']
-        for index, key in enumerate(raster['keys']):
-            # Unified physics registers these props as crushable sensors.
-            # Physics still decides when they break and stop blocking shots.
-            if getattr(world, '_unified_physics', None) is not None and world.object_bodies.get(int(key)):
-                continue
-            cells = indices[offsets[index]:offsets[index+1]]
-            nav.breakables[int(key)] = cells
-            nav.counts.ravel()[cells] += 1
-        nav.walkable=~nav.base&(nav.counts==0)
-        nav._update_edges()
-        nav.footprints=footprints
+        grids = []
+        for radius, members in layers:
+            def build():
+                return cls._raster(world, bounds, cell, nx, nz, radius, height, slope, heights)
+
+            grid_key = None
+            if cache is None:
+                raster = yield from build()
+            else:
+                grid_key = cache.key('clearance', cell, nx, nz, radius, height, slope)
+                raster = yield from cache.get(grid_key, build)
+            if not grids:
+                ground = raster['terrain']
+                blocked = raster['base']
+            else:
+                # A narrower street is useful. A cliff missed by shorter
+                # terrain samples is not. Keep both sets of slope probes.
+                blocked = raster['base'] | ground
+                grid_key = (grid_key, layers[0][0])
+            grid = cls(bounds, heights, blocked, cell=cell, radius=radius, slope=slope)
+            grid._load_breakables(world, raster)
+            if not grids:
+                nav = grid
+                nav.footprints = footprints
+            else:
+                nav._attach(grid, members)
+            grids.append((grid, members, grid_key))
+            yield
         climb_costs={}
         for entity,scene in zip(entities,assets):
             angle=nav._configured_uphill_slope(getattr(scene,'definition',None))
@@ -293,19 +333,22 @@ class Navigation:
                         arrays = yield from cache.get(key, build_costs)
                         climb_costs[angle] = arrays['table'].tobytes()
                 nav.actor_climb_costs[entity]=climb_costs[angle]
+        for grid, members, _ in grids[1:]:
+            grid._price_tight_cells(nav.base, members)
         # Resolve formation changes before collecting landmark seeds or
         # warming routes. The arena only publishes nav once loading finishes.
         if callable(goals):
             goals = goals(nav)
             yield
         landmark_started = time.monotonic()
-        poses=getattr(world,'poses',{})
-        spawns = tuple((entity, getattr(poses.get(entity), 'position', None)) for entity in entities)
-        if defer_landmarks:
-            nav._shared_landmarks = True
-            nav._landmark_builder = nav._prepare_landmarks(spawns, policies=(None,))
-        else:
-            yield from nav._prepare_landmarks(spawns, cache=cache, grid_key=grid_key)
+        poses = getattr(world, 'poses', {})
+        for grid, members, grid_key in grids:
+            spawns = tuple((e, getattr(poses.get(e), 'position', None)) for e in members)
+            if defer_landmarks:
+                grid._shared_landmarks = True
+                grid._landmark_builder = grid._prepare_landmarks(spawns, policies=(None,))
+            else:
+                yield from grid._prepare_landmarks(spawns, cache=cache, grid_key=grid_key)
         route_started = time.monotonic()
         for entity,goal in (goals or {}).items():
             nav.request(entity,world.poses[entity].position,goal)
@@ -318,6 +361,40 @@ class Navigation:
         if cache is not None:
             nav.build_timings.update(nav_cache_hits=cache.hits, nav_cache_misses=cache.misses)
         return nav
+
+    def _price_tight_cells(self, wide, members):
+        """Prefer passing room if a wider detour costs less than slowing down."""
+        tight = np.flatnonzero(wide & ~self.base)
+        if not len(tight):
+            return
+        tables = {}
+        for entity in members:
+            base = self.actor_climb_costs.get(entity)
+            if base not in tables:
+                if base is None:
+                    costs = np.full((self._edges.size, 8), self.COST_SCALE, dtype=np.uint8)
+                else:
+                    costs = np.frombuffer(base, dtype=np.uint8).reshape(-1, 8).copy()
+                # Model half-speed travel in a single-file lane. Preserve the
+                # reserved 255 marker for slopes that need a rolling start.
+                old = costs[tight].astype(np.uint16)
+                costs[tight] = np.where(old == 255, old, np.minimum(old + self.COST_SCALE, 254))
+                tables[base] = costs.tobytes()
+            self.actor_climb_costs[entity] = tables[base]
+
+    def _load_breakables(self, world, raster):
+        offsets, indices = raster['offsets'], raster['indices']
+        for index, key in enumerate(raster['keys']):
+            # Unified physics handles crushable sensors itself.
+            if getattr(world, '_unified_physics', None) is not None and world.object_bodies.get(int(key)):
+                continue
+            cells = indices[offsets[index]:offsets[index+1]]
+            self.breakables[int(key)] = cells
+            self.counts.ravel()[cells] += 1
+        if self.breakables:
+            # Keep the backing array of _walkable_mv alive and current.
+            self.walkable[:] = ~self.base & (self.counts == 0)
+            self._update_edges()
 
     @staticmethod
     def _raster(world, bounds, cell, nx, nz, radius, height, slope, heights):
@@ -332,6 +409,7 @@ class Navigation:
             blocked |= np.abs(other-heights) > math.tan(slope)*math.hypot(dx,dz)
             yield
         blocked |= (xs<x0+radius)|(xs>x1-radius)|(zs<z0+radius)|(zs>z1-radius)
+        terrain = blocked.copy()
         keys, object_offsets, all_indices = [], [0], []
         objects = [(None,world.assets.vertices,world.assets.triangles)]
         objects += [(key,obj.vertices,obj.triangles) for key,obj in world.assets.destructibles.items()]
@@ -410,7 +488,7 @@ class Navigation:
                 keys.append(key)
                 object_offsets.append(object_offsets[-1]+len(indices))
                 all_indices.append(indices)
-        return dict(base=blocked, keys=np.asarray(keys, dtype=np.int64),
+        return dict(base=blocked, terrain=terrain, keys=np.asarray(keys, dtype=np.int64),
                     offsets=np.asarray(object_offsets, dtype=np.intp),
                     indices=np.concatenate(all_indices) if all_indices else np.empty(0, dtype=np.intp))
 
@@ -535,9 +613,10 @@ class Navigation:
         for search in self.searches.values():
             search.release()
         self.queue.clear()
-        if self._landmark_builder is not None:
-            self._landmark_builder.close()
-            self._landmark_builder = None
+        for grid in (self, *self._children):
+            if grid._landmark_builder is not None:
+                grid._landmark_builder.close()
+                grid._landmark_builder = None
 
     @staticmethod
     def _field_from_array(values):
@@ -560,6 +639,10 @@ class Navigation:
         return fields
 
     def refresh(self, destroyed):
+        for grid in (self, *self._children):
+            grid._refresh(destroyed, self)
+
+    def _refresh(self, destroyed, root):
         changed=sorted(set(destroyed)-self.removed)
         touched=[]
         for key in changed:
@@ -581,7 +664,8 @@ class Navigation:
         previous = self.generation
         self.generation+=1
         for search in self.searches.values():
-            if not search.done and search.generation == previous:
+            if (not search.done and search.generation == previous
+                    and root.for_actor(search.actor_id) is self):
                 search.generation = self.generation
         # Completed routes keep their generation so later requests can find
         # newly opened shortcuts while following the existing valid route.
@@ -882,6 +966,12 @@ class Navigation:
         walkable_mv = self._walkable_mv
         comp = self._component
         prefer_multi = self._component_sizes.get(self._main_component, 0) >= 1000
+        # The current cell is the only candidate on ring zero. Keep the
+        # fallback search for single exits, temporary bans and other banks.
+        if rings >= 0 and walkable_mv[node] and node not in blocked:
+            mask = edges_mv[node]
+            if (int(comp[node]) == component if component else not prefer_multi or mask & (mask - 1)):
+                return node
         bx0, bz0 = self.bounds[0], self.bounds[1]
         cell = self.cell
         px, pz = position[0], position[2]
@@ -1066,6 +1156,9 @@ class Navigation:
 
         Explicit restart reconnects from the live position to a compatible tail.
         """
+        grid = self.for_actor(entity)
+        if grid is not self:
+            return grid.request(entity, start, goal, blocked=blocked, restart=restart)
         blocked=self._blocked_snapshot(blocked)
         a=self.nearest(start,blocked=blocked)
         start_comp=int(self._component[a]) if a is not None else 0
@@ -1092,7 +1185,7 @@ class Navigation:
         terms=tuple((forward,reverse,forward[b],reverse[b]) for forward,reverse in fields)
         search=Search(a,b,self.generation,[(self._estimate(a,b,terms),0.,a)],{a:0.},
                       blocked=blocked,climb_edges=climb_edges,climb_costs=climb_costs,
-                      landmark_terms=terms)
+                      landmark_terms=terms, actor_id=entity)
         previous_tail=None
         if (old is not None and old.goal==b and old.route is not None
                 and old.climb_edges is climb_edges and old.climb_costs is climb_costs):
@@ -1203,7 +1296,8 @@ class Navigation:
                 current_entity = entity
                 current_used = 0
             if s is None or s.done:continue
-            if s.generation!=self.generation:
+            grid = self.for_actor(entity)
+            if s.generation != grid.generation:
                 # Leave a completed fallback available until the director
                 # requests a fresh search from the vehicle's live position.
                 continue
@@ -1251,8 +1345,10 @@ class Navigation:
                     s.release()
                     s.nodes_back.clear();s.points_back.clear();s.remaining_back.clear()
                     s.effort_back.clear()
-                    self.routes[s.goal]=s.route;self.routes.move_to_end(s.goal)
-                    if len(self.routes)>self.MAX_CACHED_ROUTES:self.routes.popitem(last=False)
+                    grid.routes[s.goal] = s.route
+                    grid.routes.move_to_end(s.goal)
+                    if len(grid.routes) > self.MAX_CACHED_ROUTES:
+                        grid.routes.popitem(last=False)
                     self.stats['completed']+=1
                 elif current_used < quantum:
                     self.queue.appendleft(entity)
@@ -1270,7 +1366,7 @@ class Navigation:
                 used, node = s.native.advance(count)
                 self.stats['native_expanded'] += used
             else:
-                used, node = self._expand(s, count)
+                used, node = grid._expand(s, count)
             expanded += used
             work += used
             current_used += used
@@ -1294,11 +1390,14 @@ class Navigation:
         self.stats['expanded']+=expanded
         self.stats['max_expanded_per_step']=max(self.stats['max_expanded_per_step'],expanded)
         self.stats['max_work_per_step']=max(self.stats['max_work_per_step'],work)
-        if work < budget and self._landmark_builder is not None:
-            try:
-                next(self._landmark_builder)
-            except StopIteration:
-                self._landmark_builder = None
+        if work < budget:
+            for grid in (self, *self._children):
+                if grid._landmark_builder is not None:
+                    try:
+                        next(grid._landmark_builder)
+                    except StopIteration:
+                        grid._landmark_builder = None
+                    break
         return work
 
     def _nearest_route_index(self, route, position):
@@ -1308,18 +1407,24 @@ class Navigation:
         # A route point is a cell centre. Once the closest candidate lies
         # inside the distance to all unvisited rings, it is the exact nearest
         # point (including the original first-index tie break).
-        for r in range(self.JOIN_RINGS+1):
-            for dz in range(-r,r+1):
-                for dx in range(-r,r+1):
-                    if max(abs(dx),abs(dz))!=r:continue
-                    xx,zz=x+dx,z+dz
-                    if not (0<=xx<self.nx and 0<=zz<self.nz):continue
-                    self.stats['waypoint_probes']+=1
-                    reverse=route.reverse_index.get(zz*self.nx+xx)
-                    if reverse is None:continue
-                    index=len(route.path)-1-reverse;point=route.points[index]
-                    rank=((position[0]-point[0])**2+(position[2]-point[2])**2,index)
-                    if best is None or rank<best:best=rank
+        nx, nz = self.nx, self.nz
+        lookup = route.reverse_index.get
+        for r, offsets in enumerate(self._JOIN_OFFSETS):
+            probes = 0
+            for dx, dz in offsets:
+                xx, zz = x + dx, z + dz
+                if not (0 <= xx < nx and 0 <= zz < nz):
+                    continue
+                probes += 1
+                reverse = lookup(zz * nx + xx)
+                if reverse is None:
+                    continue
+                index = len(route.path) - 1 - reverse
+                point = route.points[index]
+                rank = ((position[0] - point[0])**2 + (position[2] - point[2])**2, index)
+                if best is None or rank < best:
+                    best = rank
+            self.stats['waypoint_probes'] += probes
             left=self.bounds[0]+(x-r-.5)*self.cell
             right=self.bounds[0]+(x+r+1.5)*self.cell
             low=self.bounds[1]+(z-r-.5)*self.cell
@@ -1330,6 +1435,9 @@ class Navigation:
 
     def waypoint(self, search, position, speed):
         if not search or search.done and not search.path:return None
+        grid = self.for_actor(search.actor_id)
+        if grid is not self:
+            return grid.waypoint(search, position, speed)
         if search.path:
             following=self._route_waypoint(search.route,position,speed,
                 blocked=search.blocked,climb_edges=search.climb_edges,climb_costs=search.climb_costs)
@@ -1374,6 +1482,58 @@ class Navigation:
             if effort is not None:return index,effort
         return None
 
+    @staticmethod
+    def _funnel_corner(position, points, first, last):
+        """First taut corner through ordered cell portals, relative to the live hull."""
+        x, _, z = position
+        left = right = None
+        a, _, b = points[first]
+        for i in range(first + 1, last + 2):
+            # Two adjacent cells form one portal. For a diagonal the side
+            # cells are already gated by the edge mask. Inset the endpoints
+            # from the outer corners and close the funnel at the destination.
+            c, _, d = points[i] if i <= last else points[last]
+            mx, mz = .5 * (a + c) - x, .5 * (b + d) - z
+            dx, dz = .4 * (c - a), .4 * (d - b)
+            a, b = c, d
+            lx, lz = mx - dz, mz + dx
+            rx, rz = mx + dz, mz - dx
+            if left is not None:
+                if left[0] * rz > left[1] * rx:
+                    return x + left[0], z + left[1]
+                if right[0] * lz < right[1] * lx:
+                    return x + right[0], z + right[1]
+            if left is None or left[0] * lz < left[1] * lx:
+                left = lx, lz
+            if right is None or right[0] * rz > right[1] * rx:
+                right = rx, rz
+        return None
+
+    def _smooth_bend(self, route, position, nearest, target, budget, blocked, climb_edges, climb_costs):
+        corner = self._funnel_corner(position, route.points, nearest, target)
+        if corner is None:
+            return None
+        x, z = corner
+        end = route.points[target]
+        approach = math.hypot(x - position[0], z - position[2])
+        distance = approach + math.hypot(x - end[0], z - end[2])
+        previous = route.points[target - 1]
+        via = (math.hypot(previous[0] - position[0], previous[2] - position[2])
+               + math.hypot(previous[0] - end[0], previous[2] - end[2]))
+        if approach < self.cell or distance >= via - 1e-6:
+            return None
+        node = self.node((x, 0., z))
+        if node is None:
+            return None
+        point = (x, self.point(node)[1], z)
+        for start, finish in ((position, point), (point, end)):
+            cost = self._segment_effort(start, finish, blocked=blocked,
+                                        climb_edges=climb_edges, climb_costs=climb_costs)
+            if cost is None or cost > budget + 1e-6:
+                return None
+            budget -= cost
+        return point, distance + route.remaining[target]
+
     def _route_waypoint(self, route, position, speed, *, blocked=(), climb_edges=None, climb_costs=None):
         points=route.points
         if self.node(position) in blocked:
@@ -1401,22 +1561,36 @@ class Navigation:
                 climb_edges=climb_edges,climb_costs=climb_costs)
             if reachable is None:return None
             nearest,join=reachable
-        index=nearest
         lookahead=max(14.,abs(speed)*1.35)
-        for i in range(nearest+1,min(len(points),nearest+28)):
-            effort=self._segment_effort(position,points[i],blocked=blocked,
-                                        climb_edges=climb_edges,climb_costs=climb_costs,
-                                        allow_blocked_start=True)
-            if effort is None:break
-            if climb_costs is not None:
-                along=join+route.effort_remaining[nearest]-route.effort_remaining[i]
-                # Always permit the first actual route edge. Off-centre
-                # steering may sample a different local slope direction;
-                # rejecting this edge strands the tank at a cell centre.
-                # Cost only governs shortcuts across subsequent route edges.
-                if i>nearest+1 and effort>along+1e-6:break
-            index=i
-            if math.hypot(points[i][0]-position[0],points[i][2]-position[2])>=lookahead:break
+        index = native_navigation.pull(self, route, position, nearest, join, lookahead,
+                                       blocked, climb_edges, climb_costs)
+        if index is None:
+            index=nearest
+            for i in range(nearest+1,min(len(points),nearest+28)):
+                effort=self._segment_effort(position,points[i],blocked=blocked,
+                                            climb_edges=climb_edges,climb_costs=climb_costs,
+                                            allow_blocked_start=True)
+                if effort is None:break
+                if climb_costs is not None:
+                    along=join+route.effort_remaining[nearest]-route.effort_remaining[i]
+                    # Always permit the first actual route edge. Off-centre
+                    # steering may sample a different local slope direction;
+                    # rejecting this edge strands the tank at a cell centre.
+                    # Cost only governs shortcuts across subsequent route edges.
+                    if i>nearest+1 and effort>along+1e-6:break
+                index=i
+                if math.hypot(points[i][0]-position[0],points[i][2]-position[2])>=lookahead:break
         remaining=math.hypot(points[index][0]-position[0],points[index][2]-position[2])
+        # A visible straight corridor already has its best steering point.
+        # Only pull a bend when a cell centre fails inside the lookahead.
+        target = index + 1
+        if (remaining < lookahead and index > nearest and target < min(len(points), nearest + 28)
+                and self.node(position) == route.path[nearest]):
+            budget = math.inf if climb_costs is None else (
+                join + route.effort_remaining[nearest] - route.effort_remaining[target])
+            bend = self._smooth_bend(route, position, nearest, target, budget,
+                                     blocked, climb_edges, climb_costs)
+            if bend is not None:
+                return bend
         remaining+=route.remaining[index]
         return points[index],remaining

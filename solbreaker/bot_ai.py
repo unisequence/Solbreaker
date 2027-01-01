@@ -490,6 +490,7 @@ class BotDirector:
     def __init__(self, arena):
         self.arena = arena
         self.navigation = None
+        self._visibility_shapes = {}
         self.traffic = TrafficController(self)
         self.orders = BotOrders(self)
         self.finishers = {}
@@ -638,9 +639,30 @@ class BotDirector:
         world = self.arena.world
         if not hasattr(world, '_component_bounds'):
             return ()
-        bounds = {name: (low, high) for name, low, high in world._component_bounds(target.entity_id)}
-        if 'hull' not in bounds:
+        # Component dimensions are immutable per collision asset. Only the
+        # local offsets are reusable. Every observer still tests the current pose
+        # and turret yaw against the live map on every perception update.
+        source = world._component_bounds(target.entity_id)
+        assets = world.assets_for(target.entity_id) if hasattr(world, 'assets_for') else None
+        shape = self._visibility_shapes.get(target.entity_id)
+        if shape is None or shape[0] is not source or shape[1] is not assets:
+            points, turret_sample = self._visibility_shape(source, getattr(assets, 'turret_node', None))
+            shape = self._visibility_shapes[target.entity_id] = (source, assets, points, turret_sample)
+        _, _, points, turret_sample = shape
+        if points is None:
             return ()
+        if turret_sample is not None:
+            points = points.copy()
+            points[-1] = matrix(target.gun.yaw) @ turret_sample + assets.definition.aiming.turret_position
+        rotation = matrix(target.pose.yaw, target.pose.pitch, target.pose.roll)
+        transformed = target.pose.position + (rotation @ points[..., None])[..., 0]
+        return tuple(map(tuple, transformed.tolist()))
+
+    @staticmethod
+    def _visibility_shape(source, turret):
+        bounds = {name: (low, high) for name, low, high in source}
+        if 'hull' not in bounds:
+            return None, None
         low, high = bounds['hull']
         center = (low + high) * .5
         height = low[1] + (high[1] - low[1]) * .65
@@ -648,19 +670,14 @@ class BotDirector:
         points[:-1, 0] = center[0] + _HULL_VISIBILITY_OFFSETS[:, 0] * ((high[0] - low[0]) * .35)
         points[:-1, 1] = height
         points[:-1, 2] = center[2] + _HULL_VISIBILITY_OFFSETS[:, 1] * ((high[2] - low[2]) * .35)
-        top = (center[0], high[1] - (high[1] - low[1]) * .2, center[2])
-        assets = world.assets_for(target.entity_id) if hasattr(world, 'assets_for') else None
-        turret = getattr(assets, 'turret_node', None)
+        point = None
         if turret in bounds:
             t_low, t_high = bounds[turret]
             point = (t_low + t_high) * .5
             point[1] = t_low[1] + (t_high[1] - t_low[1]) * .8
-            top = (matrix(target.gun.yaw) @ point + assets.definition.aiming.turret_position)
-        points[-1] = top
-        rotation = matrix(target.pose.yaw, target.pose.pitch, target.pose.roll)
-        # Batch the same matrix-vector products, preserving the ray order.
-        transformed = target.pose.position + (rotation @ points[..., None])[..., 0]
-        return tuple(map(tuple, transformed.tolist()))
+        else:
+            points[-1] = (center[0], high[1] - (high[1] - low[1]) * .2, center[2])
+        return points, point
 
     def _perceive(self, due, now):
         if not due:
@@ -735,19 +752,24 @@ class BotDirector:
                 observer=a.vehicles[ai.entity_id].pose.position
                 if target.entity_id not in points:
                     points[target.entity_id]=self._visibility_points(target)
-                for point in points[target.entity_id]:
-                    starts.append((observer[0],observer[1]+1.4,observer[2]))
-                    ends.append(point)
-                    samples.append((ai,target,point))
+                offsets = points[target.entity_id]
+                if offsets:
+                    samples.append((ai, target, len(ends)))
+                    starts.extend([(observer[0], observer[1]+1.4, observer[2])] * len(offsets))
+                    ends.extend(offsets)
             if samples:
-                hits=rays(starts,ends)
-                self.stats['perception_rays']+=len(samples)
-                for (ai,target,point),hit in zip(samples,hits):
-                    if target.entity_id not in ai.visible and (hit[0]<0 or hit[2]>=.999):
-                        ai.visible.add(target.entity_id)
-                        ai.seen_obstacles.add(target.entity_id)
-                        ai.known[target.entity_id]=(target.pose.position,now)
-                        ai.visible_points[target.entity_id]=point
+                hits = rays(starts, ends)
+                self.stats['perception_rays'] += len(ends)
+                for ai, target, start in samples:
+                    eid = target.entity_id
+                    for i, point in enumerate(points[eid], start):
+                        hit = hits[i]
+                        if hit[0] < 0 or hit[2] >= .999:
+                            ai.visible.add(eid)
+                            ai.seen_obstacles.add(eid)
+                            ai.known[eid] = (target.pose.position, now)
+                            ai.visible_points[eid] = point
+                            break
         for eid in due:
             ai=a.training_bots[eid]
             if ai.target_id not in ai.visible:ai.sighted=None
@@ -837,8 +859,11 @@ class BotDirector:
             return 0.
         return min(1., (elapsed - 90.) / 120.)
 
+    def navigation_for(self, bot):
+        return self.navigation.for_actor(bot.entity_id) if self.navigation is not None else None
+
     def _cover(self, bot, ai, threat, now):
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         ready = self._ready_at(bot)
         tempo = self._battle_tempo()
         min_reload = (ai.personality.cover_min_reload if hasattr(ai, 'personality') else 3.) + 2.2 * tempo
@@ -939,7 +964,7 @@ class BotDirector:
             flags = ai.controls(bot.pose, origin, now, closing_speed=max(0., bot.speed),
                                 braking_acceleration=braking, stop_distance=.8)
             return self._avoid(bot, origin, flags, now)
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         x,_,z=bot.pose.position
         dx,dz=goal[0]-x,goal[2]-z
         distance=math.hypot(dx,dz)
@@ -996,7 +1021,7 @@ class BotDirector:
         return 0
 
     def _maneuver_clear(self, bot, ai, point, now, *, start=None):
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         self.stats['combat_corridor_checks']+=1
         return nav.clear(bot.pose.position if start is None else start,point,
             blocked=tuple(node for node,until in ai.route_bad_cells.items() if now<until),
@@ -1306,7 +1331,7 @@ class BotDirector:
         return 0.
 
     def _find_firing_position(self, bot, ai, target, now, *, circle=None):
-        nav = self.navigation
+        nav = self.navigation_for(bot)
         x, _, z = bot.pose.position
         enemy = ai.known[target][0]
         dx, dz = enemy[0] - x, enemy[2] - z
@@ -1478,12 +1503,13 @@ class BotDirector:
         if bot.reload_at or bot.burst_pending or bot.ammo <= 0 or bot.pump_times and not bot.clip:
             ai.firing_position = None
             return None
+        nav = self.navigation_for(bot)
         if move is None:
             ai.next_firing_position = now + (2. if pitch_sign else 4.)
             point = self._find_firing_position(bot, ai, target, now, circle=circle)
             if point is None:
                 return None
-            ai.firing_position = FiringMove(point, now + 6., now + .35, self.navigation.generation)
+            ai.firing_position = FiringMove(point, now + 6., now + .35, nav.generation)
             ai.next_firing_position = now + (4. if pitch_sign else 12.)
             self.stats['firing_repositions'] += 1
         else:
@@ -1493,12 +1519,12 @@ class BotDirector:
                     or not self._traffic_corridor_clear(bot, point, leave_wreck=True)):
                 ai.firing_position = None
                 return 0
-            if now >= move.check_at or move.generation != self.navigation.generation:
+            if now >= move.check_at or move.generation != nav.generation:
                 if not self._maneuver_clear(bot, ai, point, now):
                     ai.firing_position = None
                     return 0
                 move.check_at = now + .35
-                move.generation = self.navigation.generation
+                move.generation = nav.generation
         flags = ai.controls(bot.pose, point, now, closing_speed=max(0., bot.speed),
                             braking_acceleration=braking, stop_distance=.75)
         return self._avoid(bot, point, flags, now)
@@ -1549,7 +1575,7 @@ class BotDirector:
             return None
         reloading = (bot.reload_at > now + 1.4 and getattr(bot, 'clip', 0) == 0)
         if reloading and crest_cover < 1.35:
-            nav = self.navigation
+            nav = self.navigation_for(bot)
             back_pt = (bx - ux * 5.0, h_back, bz - uz * 5.0)
             if nav is not None and nav.clear(bot.pose.position, back_pt):
                 ai.hull_down_until = now + .6
@@ -1625,7 +1651,7 @@ class BotDirector:
         """Reverse out of a 1v2/1v3 ambush when outnumbered with no nearby ally support."""
         if ai.difficulty == 'easy' or ai.vehicle_class == 'AT-SPG':
             return None
-        nav = self.navigation
+        nav = self.navigation_for(bot)
         if nav is None:
             return None
         a = self.arena
@@ -1762,7 +1788,7 @@ class BotDirector:
         checks are cached briefly; nearby known hulls are checked every drive
         decision. No rays, nearest-node searches or A* requests are added.
         """
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         if (not eligible or nav is None or now<ai.reverse_until or ai.recovery_replan
                 or ai.passing is not None or bot.entity_id in self.traffic.by_entity):
             self._reset_maneuver(ai)
@@ -1838,11 +1864,11 @@ class BotDirector:
         return (ai.FORWARD if ai.maneuver_direction>0 else ai.REVERSE)|turn
 
     def _traffic_size(self, bot):
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         return nav.footprints.get(bot.entity_id,(nav.radius,nav.radius))
 
     def _corridor_clear(self, bot, start, end):
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         mask=getattr(nav,'actor_climb_edges',{}).get(bot.entity_id)
         return nav.clear(start,end,climb_edges=mask) if mask is not None else nav.clear(start,end)
 
@@ -1871,7 +1897,7 @@ class BotDirector:
             if ai.route_watch_pause_at is None:ai.route_watch_pause_at=now
             return False
         if not bot.flags&ai.FORWARD and not attempted_forward:return False
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         x,_,z=bot.pose.position;dx,dz=waypoint[0]-x,waypoint[2]-z
         length=math.hypot(dx,dz)
         if length<1e-6:return False
@@ -1937,7 +1963,7 @@ class BotDirector:
 
     def _traffic_corridor_clear(self, bot, goal, *, start=None, leave_wreck=False):
         """Check two local detours against known hulls, not only the map."""
-        nav=self.navigation;ai=self.arena.training_bots[bot.entity_id]
+        nav=self.navigation_for(bot);ai=self.arena.training_bots[bot.entity_id]
         x,y,z=bot.pose.position if start is None else start
         dx,dz=goal[0]-x,goal[2]-z
         length2=dx*dx+dz*dz
@@ -1963,7 +1989,7 @@ class BotDirector:
         return True
 
     def _rear_clear(self, bot, distance=5.):
-        nav=self.navigation;ai=self.arena.training_bots[bot.entity_id]
+        nav=self.navigation_for(bot);ai=self.arena.training_bots[bot.entity_id]
         x,y,z=bot.pose.position;dx,dz=math.sin(bot.pose.yaw),math.cos(bot.pose.yaw)
         end=(x-dx*distance,y,z-dz*distance)
         if not self._corridor_clear(bot,bot.pose.position,end):
@@ -1994,7 +2020,7 @@ class BotDirector:
 
     def _margin_escape(self, bot, ai, now):
         """Leave a conservative disc margin toward the nearest clear walkable heading."""
-        nav=self.navigation;node=nav.node(bot.pose.position)
+        nav=self.navigation_for(bot);node=nav.node(bot.pose.position)
         # A patch of disconnected cells along the checked corridor is
         # not the end of the escape. Keep the original time limit.
         active = ai.margin_goal if now < ai.margin_until else None
@@ -2037,7 +2063,7 @@ class BotDirector:
 
     def _local_approach(self, bot, ai, goal, stop, now, blocked):
         """Follow a short walkable leg while the global route is unavailable."""
-        nav = self.navigation
+        nav = self.navigation_for(bot)
         origin = bot.pose.position
         climb = nav.actor_climb_edges.get(bot.entity_id)
         course = ai.approach_ground
@@ -2091,7 +2117,7 @@ class BotDirector:
         return None
 
     def _avoid(self, bot, waypoint, flags, now):
-        nav=self.navigation
+        nav=self.navigation_for(bot)
         if nav is None:return flags
         x,y,z=bot.pose.position;dx,dz=math.sin(bot.pose.yaw),math.cos(bot.pose.yaw)
         ai=self.arena.training_bots[bot.entity_id]
@@ -2126,8 +2152,21 @@ class BotDirector:
             if abs(oy-y)>4.:continue
             forward=(ox-x)*dx+(oz-z)*dz
             lateral=(ox-x)*dz-(oz-z)*dx
-            approaching=max(0.,-other.speed*(math.sin(other.pose.yaw)*dx+math.cos(other.pose.yaw)*dz))
+            along = other.speed * (math.sin(other.pose.yaw)*dx + math.cos(other.pose.yaw)*dz)
+            approaching = max(0., -along)
             width,length=self._traffic_bounds(bot,other)
+            # A tangent around the present hull can cut across a moving ally.
+            # Check its signed velocity (including reverse) when our noses
+            # first overlap, while we still have room to brake.
+            if (other.team == bot.team and other.alive and bot.speed > .5 and abs(other.speed) > .5
+                    and 0. < forward < horizon + approaching and bot.speed > along):
+                across = other.speed * math.sin(other.pose.yaw - bot.pose.yaw)
+                entry = max(0., forward - length) / (bot.speed - along)
+                if (abs(across) > .5 and entry <= braking_distance / bot.speed
+                        and abs(lateral + entry * across) < width):
+                    if following is None or (forward, other.entity_id) < following:
+                        following = forward, other.entity_id
+                    continue
             # The route may turn before a distant hull. Do not demand a
             # straight passing corridor beyond the current route segment.
             # Retain room for both hulls, braking and an oncoming vehicle.
@@ -2176,7 +2215,7 @@ class BotDirector:
             other=self.arena.vehicles[min(threats)[1]]
             obstacle=other.pose.position
             separation=math.hypot(obstacle[0]-x,obstacle[2]-z)
-            sizes=self.navigation.footprints
+            sizes=nav.footprints
             clearance=(math.hypot(*self._traffic_size(bot))+math.hypot(*self._traffic_size(other))+.2
                        if bot.entity_id in sizes and other.entity_id in sizes else radius*2+.8)
             if separation<=clearance:
@@ -2345,7 +2384,7 @@ class BotDirector:
     def _drive_route_exit(self, bot, ai, now):
         """Finish one accepted short detour before changing noncombat orders."""
         if ai.route_exit is None:return False
-        search,point=ai.route_exit;nav=self.navigation
+        search,point=ai.route_exit;nav=self.navigation_for(bot)
         distance=math.hypot(point[0]-bot.pose.position[0],point[2]-bot.pose.position[2])
         added=any(now<until and node not in search.blocked
                   for node,until in ai.route_bad_cells.items())
@@ -2512,7 +2551,7 @@ class BotDirector:
         return origin
 
     def _drive(self, bot, ai, now):
-        a=self.arena;nav=self.navigation
+        a=self.arena;nav=self.navigation_for(bot)
         ai.route_watch_obstacle=None
         ai.route_watch_entity=None
         patrol_changed=False
@@ -2913,7 +2952,7 @@ class BotDirector:
         search=nav.searches.get(bot.entity_id)
         if now>=ai.next_plan:
             plan_goal = nav.point(search.goal) if search is not None else goal
-            moved = math.hypot(plan_goal[0] - goal[0], plan_goal[2] - goal[2]) > 8.
+            shift = math.hypot(plan_goal[0] - goal[0], plan_goal[2] - goal[2])
             retry=search is not None and search.done and not search.path
             changed=search is not None and (search.generation!=nav.generation
                                             or getattr(search,'blocked',frozenset())!=blocked)
@@ -2921,9 +2960,19 @@ class BotDirector:
                 if kind=='patrol':
                     ai.patrol_index+=1;goal=self.patrol_goal(bot,ai)
                 nav.cancel(bot.entity_id);search=None
-            if search is None or changed or ai.route_kind!=kind or moved and search.done:
+            replace = search is None or changed or ai.route_kind != kind
+            # The first correction is immediate. Give a fresh route two
+            # planning intervals to settle before tracking another small
+            # displacement. Short final approaches, new tasks, obstacles and large
+            # shifts bypass it.
+            if replace or (search.done and shift > 8.
+                           and (distance <= 2. * combat_stop or shift >= 16.
+                                or now - search.replanned_at >= 1.5)):
+                previous = search
                 search=(nav.request(bot.entity_id,bot.pose.position,goal,blocked=blocked) if blocked
                         else nav.request(bot.entity_id,bot.pose.position,goal))
+                if not replace and search is not None and search is not previous:
+                    search.replanned_at = now
                 ai.route_kind=kind
                 if search is None and kind=='patrol' and not travelling and not retry:
                     ai.patrol_index+=1
