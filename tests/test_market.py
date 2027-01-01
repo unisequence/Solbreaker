@@ -1960,6 +1960,21 @@ class MarketAndProgressionTests(unittest.TestCase):
         self.assertEqual(self.push_calls[-1][1]['reward']['vehicles'], {sold['type_cd']: sold['type_cd']})
         self.assertEqual(len(self.garage.snapshot(self.account_id)['vehicles']), len(self.catalog))
 
+    def test_buy_vehicle_for_credits_grants_vehicle_and_charges_credits(self):
+        sold = self.garage.snapshot(self.account_id)['vehicles'][-1]
+        self.garage.sell_vehicle(self.account_id, sold['id'], 5000)
+        before = self._progress()['credits']
+        self.garage.buy_vehicle(
+            self.account_id,
+            sold['type_cd'],
+            {'descriptor': sold['descriptor'], 'shells': sold['shells']},
+            2500,
+            require_researched=False,
+        )
+        snap = self.garage.snapshot(self.account_id)
+        self.assertEqual(self._progress()['credits'], before - 2500)
+        self.assertIn(sold['type_cd'], {v['type_cd'] for v in snap['vehicles']})
+
     def _open_mega(self, expected_vehicles):
         endpoint, client = self._client()
         with patch('solbreaker.loadouts.native_inventory', return_value=({}, {})):

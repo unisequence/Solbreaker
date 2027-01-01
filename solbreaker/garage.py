@@ -1732,8 +1732,6 @@ class GarageStore:
                     (account_id, type_cd)).fetchone():
                 raise ValueError('Vehicle is not researched')
             ctx.charge(credits_cost)
-        if credits_refund:
-            ctx.progress['credits'] = min(MAX_INT, ctx.progress['credits'] + credits_refund)
             self._grant(ctx, type_cd, descriptor, shells, configuration, (*items, type_cd))
         return self._run(account_id, operation_id, request, action)
 
