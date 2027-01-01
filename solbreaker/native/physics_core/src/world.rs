@@ -393,22 +393,87 @@ impl UnifiedWorld {
         (terrain_y, terrain_n, false)
     }
 
+    fn static_hit(&self, ray: &Ray, dist: f64) -> Option<(ColliderHandle, RayIntersection)> {
+        // Group filters alone exclude breakable props. Match only live static
+        // geometry for both the nearest-hit and line-of-sight queries.
+        let pred = |handle: ColliderHandle, collider: &Collider| {
+            collider.is_enabled()
+                && self.collider_to_body_id.contains_key(&handle)
+                && !self.collider_to_entity.contains_key(&handle)
+        };
+        self.query_pipeline.cast_ray_and_get_normal(
+            &self.rigid_body_set,
+            &self.collider_set,
+            ray,
+            dist,
+            true,
+            QueryFilter::default().predicate(&pred),
+        )
+    }
+
+    /// Re-test recently hit faces in the same batch of nearby sight lines.
+    /// One confirmed occluder suffices. A miss always uses the full pipeline.
+    pub(crate) fn visibility_mask(&self, inputs: &[UnifiedRayInput], out: &mut [u8]) {
+        use rapier3d_f64::parry::shape::{FeatureId, Triangle};
+        const END: f64 = 0.999;
+        let probe = |rays: &[UnifiedRayInput], mask: &mut [u8]| {
+            let mut faces: [Option<(&Collider, Triangle)>; 4] = [None; 4];
+            let mut next = 0;
+            for (input, visible) in rays.iter().zip(mask) {
+                *visible = 1;
+                let start = Point3::from(input.start);
+                let delta = Point3::from(input.end) - start;
+                let dist = delta.norm();
+                if !dist.is_finite() || dist <= 1e-12 {
+                    continue;
+                }
+                let ray = Ray::new(start, delta / dist);
+                if faces.iter().flatten().any(|(collider, tri)| {
+                    tri.cast_ray(collider.position(), &ray, dist, true)
+                        .is_some_and(|t| t / dist < END)
+                }) {
+                    *visible = 0;
+                    continue;
+                }
+                let Some((handle, hit)) = self.static_hit(&ray, dist) else {
+                    continue;
+                };
+                if hit.time_of_impact / dist >= END || self.collider_to_body_id[&handle] < 0 {
+                    continue;
+                }
+                *visible = 0;
+                let FeatureId::Face(face) = hit.feature else {
+                    continue;
+                };
+                // Parry numbers back faces after the front faces.
+                let collider = &self.collider_set[handle];
+                let shape = collider.shape();
+                let tri = if let Some(mesh) = shape.as_trimesh() {
+                    Some(mesh.triangle(face % mesh.num_triangles() as u32))
+                } else if let Some(grid) = shape.as_heightfield() {
+                    grid.triangle_at_id(face % (2 * grid.nrows() * grid.ncols()) as u32)
+                } else {
+                    None
+                };
+                if let Some(tri) = tri {
+                    faces[next] = Some((collider, tri));
+                    next = (next + 1) % faces.len();
+                }
+            }
+        };
+        if inputs.len() >= 18 {
+            use rayon::prelude::*;
+            crate::physics_pool().install(|| {
+                // Nine consecutive samples usually cover one target.
+                inputs.par_chunks(9).zip(out.par_chunks_mut(9)).for_each(|(r, m)| probe(r, m));
+            });
+        } else {
+            probe(inputs, out);
+        }
+    }
+
     pub fn cast_static_rays(&self, inputs: &[UnifiedRayInput], outputs: &mut [UnifiedRayOutput]) {
-        let filter = QueryFilter::default().groups(InteractionGroups::new(
-            GROUP_STATIC_RAY,
-            GROUP_STATIC_RAY,
-        ));
-        // Note: breakable colliders have membership GROUP_BREAKABLE (in GROUP_STATIC_RAY) and filter GROUP_TANK_*.
-        // QueryPipeline checks `(col.membership & q.filter) != 0 && (q.membership & col.filter) != 0`,
-        // so use predicate instead of InteractionGroups to match all active static colliders!
-        let _ = filter;
         let cast_one = |inp: &UnifiedRayInput, out: &mut UnifiedRayOutput| {
-            let pred = |handle: ColliderHandle, collider: &Collider| {
-                collider.is_enabled()
-                    && self.collider_to_body_id.contains_key(&handle)
-                    && !self.collider_to_entity.contains_key(&handle)
-            };
-            let pred_filter = QueryFilter::default().predicate(&pred);
             let start = Point3::new(inp.start[0], inp.start[1], inp.start[2]);
             let delta = Vector3::new(
                 inp.end[0] - inp.start[0],
@@ -427,14 +492,7 @@ impl UnifiedWorld {
                 return;
             }
             let ray = Ray::new(start, delta / dist);
-            if let Some((handle, hit)) = self.query_pipeline.cast_ray_and_get_normal(
-                &self.rigid_body_set,
-                &self.collider_set,
-                &ray,
-                dist,
-                true,
-                pred_filter,
-            ) {
+            if let Some((handle, hit)) = self.static_hit(&ray, dist) {
                 let body = self.collider_to_body_id.get(&handle).copied().unwrap_or(-1);
                 let pt = start + (delta / dist) * hit.time_of_impact;
                 *out = UnifiedRayOutput {

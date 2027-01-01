@@ -144,6 +144,11 @@ def load_unified_library():
             C.c_uint32,
         ]
         lib.solbreaker_unified_cast_rays.restype = C.c_int32
+        if hasattr(lib, 'solbreaker_unified_visibility'):
+            lib.solbreaker_unified_visibility.argtypes = [
+                C.c_void_p, C.POINTER(UnifiedRayInput), C.POINTER(C.c_uint8), C.c_uint32,
+            ]
+            lib.solbreaker_unified_visibility.restype = C.c_int32
         _UNIFIED_LIB = lib
         return lib
 
@@ -503,20 +508,27 @@ class UnifiedPhysics:
     def restore_prop(self, key):
         self.command(operation='restore_prop', key=key)
 
-    def cast_rays(self, starts, ends):
+    def cast_rays(self, starts, ends, *, visibility_only=False):
         count = len(starts)
         if count == 0:
             return []
         in_arr = (UnifiedRayInput * count)()
-        out_arr = (UnifiedRayOutput * count)()
+        visibility = getattr(self.lib, 'solbreaker_unified_visibility', None) if visibility_only else None
+        result_type = C.c_uint8 if visibility is not None else UnifiedRayOutput
+        out_arr = (result_type * count)()
         for i, (s, e) in enumerate(zip(starts, ends)):
             _RAY_START_END.pack_into(in_arr, i * _RAY_START_END.size, s[0], s[1], s[2], e[0], e[1], e[2])
         with self._lock:
             if not self.handle:
                 raise RuntimeError('Unified physics world is closed')
-            status = self.lib.solbreaker_unified_cast_rays(self.handle, in_arr, out_arr, count)
+            cast = visibility if visibility is not None else self.lib.solbreaker_unified_cast_rays
+            status = cast(self.handle, in_arr, out_arr, count)
             if status != 0:
                 raise RuntimeError(f'Unified raycast failed ({status}): {self.error()}')
+        if visibility is not None:
+            return bytes(out_arr)
+        if visibility_only:  # Older native library, identical visibility threshold.
+            return bytes(h[0] < 0 or h[2] >= .999 for h in _RAY_HIT.iter_unpack(out_arr))
         return [(hit[0], hit[1], hit[2], hit[3:6], hit[6:])
                 for hit in _RAY_HIT.iter_unpack(out_arr)]
 

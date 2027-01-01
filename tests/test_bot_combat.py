@@ -44,6 +44,17 @@ class CombatManeuverTests(unittest.TestCase):
         self.assertEqual(UnifiedPhysics.cast_rays(engine, starts, ends),
                          [(12, -3, .999, ends[0], starts[0]), (-1, -1, 1., ends[1], starts[1])])
         self.assertEqual(UnifiedPhysics.cast_rays(engine, [], []), [])
+        self.assertEqual(UnifiedPhysics.cast_rays(engine, starts, ends, visibility_only=True), bytes([1, 1]))
+
+        def mask(handle, rays, visible, count):
+            self.assertEqual(count, 2)
+            self.assertEqual(tuple(rays[1].end), ends[1])
+            visible[0], visible[1] = 0, 1
+            return 0
+
+        engine.lib.solbreaker_unified_visibility = mask
+        self.assertEqual(UnifiedPhysics.cast_rays(engine, starts, ends, visibility_only=True), bytes([0, 1]))
+        self.assertEqual(UnifiedPhysics.cast_rays(engine, starts, ends)[0][3], ends[0])
 
     def test_sight_samples_follow_turret_motion_pose_and_replaced_assets(self):
         director, _, _, enemy = self.scene()

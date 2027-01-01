@@ -14,9 +14,6 @@ pub(crate) const GROUP_MAP_SOLID: Group = Group::GROUP_2;
 pub(crate) const GROUP_BREAKABLE: Group = Group::GROUP_3;
 pub(crate) const GROUP_TANK_NORMAL: Group = Group::GROUP_4;
 pub(crate) const GROUP_TANK_ZONE: Group = Group::GROUP_5;
-pub(crate) const GROUP_STATIC_RAY: Group = Group::from_bits_truncate(
-    GROUP_TERRAIN.bits() | GROUP_MAP_SOLID.bits() | GROUP_BREAKABLE.bits(),
-);
 
 pub const CMD_HAS_DRIVE: u32 = 1 << 0;
 pub const CMD_INSTANT_BRAKE: u32 = 1 << 1;

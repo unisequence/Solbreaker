@@ -502,6 +502,12 @@ class CollisionWorld(_CollisionDynamicsMixin):
     def _static_ray(self, start, end):
         return self._static_rays([start], [end], _single=True)[0]
 
+    def _visibility_mask(self, starts, ends):
+        """One clear/occluded flag per sight line, in sample order."""
+        if self._unified_physics is not None:
+            return self._unified_physics.cast_rays(starts, ends, visibility_only=True)
+        return bytes(h[0] < 0 or h[2] >= .999 for h in self._visibility_rays(starts, ends))
+
     def _visibility_rays(self, starts, ends):
         """Trace sight lines against the same terrain and live props as movement."""
         return self._static_rays(starts, ends)

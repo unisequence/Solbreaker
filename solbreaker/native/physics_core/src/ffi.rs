@@ -186,6 +186,29 @@ pub unsafe extern "C" fn solbreaker_unified_cast_rays(
     }
 }
 
+/// Same endpoints and terrain as cast_rays, returning visibility only.
+#[no_mangle]
+pub unsafe extern "C" fn solbreaker_unified_visibility(
+    handle: *mut c_void,
+    inputs: *const UnifiedRayInput,
+    outputs: *mut u8,
+    count: u32,
+) -> i32 {
+    if handle.is_null() || (count > 0 && (inputs.is_null() || outputs.is_null() || !inputs.is_aligned())) {
+        return -1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    let world = &*handle.cast::<UnifiedWorld>();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let rays = std::slice::from_raw_parts(inputs, count as usize);
+        let mask = std::slice::from_raw_parts_mut(outputs, count as usize);
+        world.visibility_mask(rays, mask);
+    }));
+    if result.is_ok() { 0 } else { -4 }
+}
+
 /// Fast Wavefront OBJ writer for PyBullet collision mesh staging.
 ///
 /// Writes `vert_count` 3D vertices (`f64`, stride 3) and `tri_count` 0-based
@@ -691,6 +714,24 @@ mod tests {
             "entities": []
         });
         let world = UnifiedWorld::create(&cfg, &heights, &[]).expect("create world");
+        // A visible ray next to a blocked sample must still get a full
+        // query. Include both faces, degenerate lines and a partial chunk.
+        let rays: Vec<_> = (0..121)
+            .map(|i| {
+                let h = if i % 4 == 0 { -18. } else { 18. };
+                UnifiedRayInput {
+                    start: [-10., h, -8.],
+                    end: [-10. + (i % 7) as f64, if i % 3 == 0 { h } else { -h }, -8.],
+                }
+            })
+            .collect();
+        let mut hits = vec![UnifiedRayOutput::default(); rays.len()];
+        let mut mask = vec![0; rays.len()];
+        world.cast_static_rays(&rays, &mut hits);
+        world.visibility_mask(&rays, &mut mask);
+        for (i, hit) in hits.iter().enumerate() {
+            assert_eq!(mask[i] != 0, hit.body < 0 || hit.fraction >= 0.999);
+        }
         for &(tx, tz) in &[(18.3, -27.4), (-35.1, 19.8), (0.0, 0.0)] {
             let expected = world.heightfield.height(tx, tz);
             let mut out = [UnifiedRayOutput::default(); 1];

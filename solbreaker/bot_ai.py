@@ -758,13 +758,14 @@ class BotDirector:
                     starts.extend([(observer[0], observer[1]+1.4, observer[2])] * len(offsets))
                     ends.extend(offsets)
             if samples:
-                hits = rays(starts, ends)
+                mask = getattr(world, '_visibility_mask', None)
+                clear = (mask(starts, ends) if mask is not None else
+                         [h[0] < 0 or h[2] >= .999 for h in rays(starts, ends)])
                 self.stats['perception_rays'] += len(ends)
                 for ai, target, start in samples:
                     eid = target.entity_id
                     for i, point in enumerate(points[eid], start):
-                        hit = hits[i]
-                        if hit[0] < 0 or hit[2] >= .999:
+                        if clear[i]:
                             ai.visible.add(eid)
                             ai.seen_obstacles.add(eid)
                             ai.known[eid] = (target.pose.position, now)
