@@ -374,20 +374,26 @@ class TacticalHeatmap:
                 + 0.06 * self.walkable_frac
             )
 
-            for cls_name, raw in (
-                ('heavyTank', heavy),
-                ('mediumTank', med),
-                ('lightTank', lt),
-                ('AT-SPG', td),
+            for cls_name, band, raw in (
+                ('heavyTank', heavy_band, heavy),
+                ('mediumTank', med_band, med),
+                ('lightTank', lt_band, lt),
+                ('AT-SPG', td_band, td),
             ):
                 grid = np.where(valid, raw, 0.0).astype(np.float32)
                 mx = float(grid.max())
                 if mx > 1e-6:
                     grid /= mx
-                # Blend optional player/replay heatmap if present
+                # Blend optional player/replay heatmap if present, weighted by
+                # the class frontline band so spawn-exit traffic selects flanks
+                # without pulling opening rollouts back to base.
                 player_grid = self.player_layers.get((team, cls_name))
                 if player_grid is not None and player_grid.shape == grid.shape:
-                    grid = np.where(valid, 0.55 * grid + 0.45 * player_grid, 0.0).astype(np.float32)
+                    shaped = np.where(valid, player_grid * band, 0.0).astype(np.float32)
+                    pmx = float(shaped.max())
+                    if pmx > 1e-6:
+                        shaped /= pmx
+                    grid = np.where(valid, 0.75 * grid + 0.25 * shaped, 0.0).astype(np.float32)
                     mx2 = float(grid.max())
                     if mx2 > 1e-6:
                         grid /= mx2
