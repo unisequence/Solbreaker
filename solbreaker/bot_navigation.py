@@ -16,6 +16,7 @@ import time
 
 import numpy as np
 
+from . import native_navigation
 from .mobility import engine_acceleration, rolling_acceleration
 from .navigation_cache import NavigationCache, sample_coordinates
 
@@ -66,6 +67,15 @@ class Search:
     effort_back: list = field(default_factory=list)
     climb_costs: bytes | None = None
     landmark_terms: tuple = ()
+    native: native_navigation.Frontier | None = None
+
+    def release(self):
+        if self.native is not None:
+            self.native.close()
+            self.native = None
+        self.frontier.clear()
+        self.costs.clear()
+        self.parents.clear()
 
 
 _NATIVE_NAV_RASTER = False
@@ -184,7 +194,7 @@ class Navigation:
         self._search_directions = tuple((dx, dz * self.nx, length)
                                         for dx, dz, length in self.NEIGHBOURS)
         self._update_edges()
-        self.stats = dict(expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0,
+        self.stats = dict(native_expanded=0,expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0,
                           path_work=0,max_work_per_step=0,reused=0,waypoint_probes=0)
 
     @classmethod
@@ -522,6 +532,9 @@ class Navigation:
         self._landmark_fields=prepared
 
     def close(self):
+        for search in self.searches.values():
+            search.release()
+        self.queue.clear()
         if self._landmark_builder is not None:
             self._landmark_builder.close()
             self._landmark_builder = None
@@ -1115,13 +1128,18 @@ class Navigation:
                 and cached.path and cached.path[-1]==b and cached.generation==self.generation
                 and cached.cost_policy is climb_costs):
             search.reuse=cached
+        search.native = native_navigation.begin(self, search)
+        if old is not None:
+            old.release()
         self.searches[entity]=search
         if entity not in self.queue:self.queue.append(entity)
         self.stats['requests']+=1
         return search
 
     def cancel(self, entity):
-        self.searches.pop(entity,None)
+        search = self.searches.pop(entity, None)
+        if search is not None:
+            search.release()
         try:self.queue.remove(entity)
         except ValueError:pass
 
@@ -1140,6 +1158,38 @@ class Navigation:
             if to_goal!=self.LANDMARK_INFINITY and to_node!=self.LANDMARK_INFINITY:
                 value=max(value,(to_node-to_goal)/self.LANDMARK_SCALE)
         return value
+
+    def _expand(self, s, count):
+        """Reference backend when the native route ABI is unavailable."""
+        for used in range(count):
+            if not s.frontier:
+                return used, native_navigation.Frontier.EXHAUSTED
+            _, cost, node = heapq.heappop(s.frontier)
+            if cost != s.costs[node]:
+                continue
+            if node == s.goal or s.reuse is not None and node in s.reuse.reverse_index:
+                return used + 1, node
+            mask=int(self._edges[node])
+            if s.climb_edges is not None:mask &= int(s.climb_edges[node])
+            blocked, climb_costs, costs = s.blocked, s.climb_costs, s.costs
+            for bit in _DIRECTIONS_BY_MASK[mask]:
+                dx, row_offset, length = self._search_directions[bit]
+                other=node+self._offsets[bit]
+                if blocked and (other in blocked or dx and row_offset and
+                        (node+dx in blocked or node+row_offset in blocked)):
+                    continue
+                multiplier=climb_costs[node*8+bit]/self.COST_SCALE if climb_costs is not None else 1.
+                new=cost+length*multiplier
+                previous = costs.get(other)
+                if previous is None:
+                    if len(costs)>=self.MAX_SEARCH_NODES:continue
+                elif new>=previous:
+                    continue
+                costs[other]=new;s.parents[other]=node
+                h = (self._estimate(other, s.goal, s.landmark_terms) if s.landmark_terms
+                     else self.heuristic(other, s.goal))
+                heapq.heappush(s.frontier,(new+h,new,other))
+        return count, native_navigation.Frontier.PENDING
 
     def step(self, budget=EXPANSIONS_PER_STEP):
         expanded=work=0
@@ -1163,7 +1213,7 @@ class Navigation:
                 work+=1;current_used+=1;self.stats['path_work']+=1
                 if len(s.nodes_back)>=self.MAX_PATH_NODES:
                     s.done=True;s.tracing=False;s.reuse=None
-                    s.frontier.clear();s.costs.clear();s.parents.clear()
+                    s.release()
                     s.nodes_back.clear();s.points_back.clear();s.remaining_back.clear();s.reverse_index.clear()
                     s.effort_back.clear()
                     self.stats['failed']+=1
@@ -1184,7 +1234,8 @@ class Navigation:
                         az,ax=divmod(node,self.nx);bz,bx=divmod(s.nodes_back[-1],self.nx)
                         bit=self._DIRECTION_INDEX[(bx-ax,bz-az)]
                         effort=s.effort_back[-1]+distance*s.climb_costs[node*8+bit]/self.COST_SCALE
-                    s.trace_node=s.parents.get(node)
+                    s.trace_node = (s.native.parent(node) if s.native is not None
+                                    else s.parents.get(node))
                 s.reverse_index[node]=len(s.nodes_back)
                 s.nodes_back.append(node);s.points_back.append(point);s.remaining_back.append(remaining)
                 if s.climb_costs is not None:s.effort_back.append(effort)
@@ -1197,7 +1248,7 @@ class Navigation:
                     s.route=Route(s.path,tuple(reversed(s.points_back)),tuple(reversed(s.remaining_back)),
                         s.reverse_index,s.generation,s.climb_costs,tuple(reversed(s.effort_back)))
                     s.done=True;s.tracing=False;s.reuse=None
-                    s.frontier.clear();s.costs.clear();s.parents.clear()
+                    s.release()
                     s.nodes_back.clear();s.points_back.clear();s.remaining_back.clear()
                     s.effort_back.clear()
                     self.routes[s.goal]=s.route;self.routes.move_to_end(s.goal)
@@ -1208,49 +1259,34 @@ class Navigation:
                 else:
                     self.queue.append(entity)
                 continue
-            if not s.frontier or s.expanded>=self.MAX_SEARCH_NODES:
-                s.done=True;s.frontier.clear();s.costs.clear();s.parents.clear()
-                self.stats['failed']+=1;continue
-            _,cost,node=heapq.heappop(s.frontier)
-            expanded+=1;work+=1;current_used+=1;s.expanded+=1
-            if cost!=s.costs[node]:
-                if current_used < quantum:
-                    self.queue.appendleft(entity)
-                else:
-                    self.queue.append(entity)
+            # Bound a native call by this actor's fair share of heap pops.
+            # An uncontended search may consume the remaining frame budget.
+            count = min(budget - work, self.MAX_SEARCH_NODES - s.expanded)
+            if self.queue:
+                count = min(count, quantum - current_used)
+            if count <= 0:
+                used, node = 0, native_navigation.Frontier.EXHAUSTED
+            elif s.native is not None:
+                used, node = s.native.advance(count)
+                self.stats['native_expanded'] += used
+            else:
+                used, node = self._expand(s, count)
+            expanded += used
+            work += used
+            current_used += used
+            s.expanded += used
+            if node == native_navigation.Frontier.EXHAUSTED:
+                s.done = True
+                s.release()
+                self.stats['failed'] += 1
                 continue
-            reused=s.reuse is not None and node in s.reuse.reverse_index
-            if node==s.goal or reused:
-                s.tracing=True;s.trace_node=node
-                if reused and node!=s.goal:
-                    s.tail_at=len(s.reuse.path)-1
-                    s.tail_stop=len(s.reuse.path)-1-s.reuse.reverse_index[node]
-                    self.stats['reused']+=1
-                if current_used < quantum:
-                    self.queue.appendleft(entity)
-                else:
-                    self.queue.append(entity)
-                continue
-            mask=int(self._edges[node])
-            if s.climb_edges is not None:mask &= int(s.climb_edges[node])
-            blocked, climb_costs, costs = s.blocked, s.climb_costs, s.costs
-            for bit in _DIRECTIONS_BY_MASK[mask]:
-                dx, row_offset, length = self._search_directions[bit]
-                other=node+self._offsets[bit]
-                if blocked and (other in blocked or dx and row_offset and
-                        (node+dx in blocked or node+row_offset in blocked)):
-                    continue
-                multiplier=climb_costs[node*8+bit]/self.COST_SCALE if climb_costs is not None else 1.
-                new=cost+length*multiplier
-                previous = costs.get(other)
-                if previous is None:
-                    if len(costs)>=self.MAX_SEARCH_NODES:continue
-                elif new>=previous:
-                    continue
-                costs[other]=new;s.parents[other]=node
-                h = (self._estimate(other, s.goal, s.landmark_terms) if s.landmark_terms
-                     else self.heuristic(other, s.goal))
-                heapq.heappush(s.frontier,(new+h,new,other))
+            if node >= 0:
+                s.tracing = True
+                s.trace_node = node
+                if node != s.goal:
+                    s.tail_at = len(s.reuse.path) - 1
+                    s.tail_stop = s.tail_at - s.reuse.reverse_index[node]
+                    self.stats['reused'] += 1
             if current_used < quantum:
                 self.queue.appendleft(entity)
             else:

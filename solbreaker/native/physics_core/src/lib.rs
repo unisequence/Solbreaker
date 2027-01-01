@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod ffi;
+pub mod navigation;
 pub mod recovery;
 pub mod step;
 pub mod terrain;

@@ -22,6 +22,34 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_budgeted_route_matches_reference_on_ramp_corner_and_cached_tail(self):
+        # The fortification ends at a slope. A slower tank should prefer
+        # the flat detour, even when a shorter route already exists.
+        height = np.zeros((13, 25))
+        height[6, 8:16] = .3
+        wall = np.zeros_like(height, dtype=bool)
+        wall[1:5, 12] = True
+        grids = [Navigation((0., 0., 25., 13.), height, wall, cell=1.) for _ in range(2)]
+        for nav in grids:
+            nav.actor_climb_costs[201] = nav._uphill_costs(.08)
+            nav.actor_climb_costs[203] = nav.actor_climb_costs[201]
+        for eid, row, blocked in ((201, 6, ()), (203, 7, ()), (202, 5, (134,))):
+            def start(nav):
+                return nav.request(eid, (1.5, 0., row + .5), (23.5, 0., 6.5), blocked=blocked)
+
+            a = start(grids[0])
+            with patch('solbreaker.native_navigation.begin', return_value=None):
+                b = start(grids[1])
+            while grids[0].queue or grids[1].queue:
+                self.assertEqual(grids[0].step(7), grids[1].step(7))
+                self.assertEqual((a.expanded, a.done), (b.expanded, b.done))
+            self.assertTrue(a.path)
+            self.assertEqual(a.route, b.route)
+            if eid == 201:
+                self.assertFalse(any(height.flat[cell] for cell in a.path))
+                self.assertGreater(a.route.effort_remaining[0], 22.)
+        self.assertGreater(grids[0].stats['reused'], 0)
+
     def test_pitch_blocked_firing_move_can_leave_a_known_wrecks_turning_margin(self):
         director, bot, ai, _ = self.scene(distance=40.)
         wreck = director.arena.vehicles[301] = vehicle(301, 2, (.5, 0., -2.5))

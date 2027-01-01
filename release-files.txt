@@ -568,6 +568,7 @@ solbreaker/native/physics_core/Cargo.toml
 solbreaker/native/physics_core/src/commands.rs
 solbreaker/native/physics_core/src/ffi.rs
 solbreaker/native/physics_core/src/lib.rs
+solbreaker/native/physics_core/src/navigation.rs
 solbreaker/native/physics_core/src/recovery.rs
 solbreaker/native/physics_core/src/step.rs
 solbreaker/native/physics_core/src/terrain.rs
@@ -592,6 +593,7 @@ solbreaker/native/sim_core/src/measured_support.rs
 solbreaker/native/sim_core/src/support_slice.rs
 solbreaker/native/support_checks/_support_checks.pyx
 solbreaker/native/x11_repeat_filter.c
+solbreaker/native_navigation.py
 solbreaker/native_physics.py
 solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
