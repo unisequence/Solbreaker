@@ -679,6 +679,41 @@ class BotDirector:
             points[-1] = (center[0], high[1] - (high[1] - low[1]) * .2, center[2])
         return points, point
 
+    def _visible_samples(self, rays, starts, centers, groups):
+        """Test the centre first, followed by ordered hull and turret points."""
+        world = self.arena.world
+        scan = getattr(world, '_first_visible', None)
+        if scan is not None:
+            first = scan(starts, centers, groups)
+            if first is not None:
+                self.stats['perception_rays'] += sum(min(i, len(g)) + 1 for i, g in zip(first, groups))
+                return first
+
+        # Bullet and older physics cores need the two original batches.
+        hits = rays(starts, centers)
+        self.stats['perception_rays'] += len(starts)
+        out = [0] * len(starts)
+        eyes, ends, blocked = [], [], []
+        for i, (hit, group) in enumerate(zip(hits, groups, strict=True)):
+            if hit[0] < 0 or hit[2] >= .999:
+                continue
+            out[i] = len(group) + 1
+            if group:
+                blocked.append((i, len(ends)))
+                eyes.extend([starts[i]] * len(group))
+                ends.extend(group)
+        if blocked:
+            mask = getattr(world, '_visibility_mask', None)
+            clear = (mask(eyes, ends) if mask is not None else
+                     [h[0] < 0 or h[2] >= .999 for h in rays(eyes, ends)])
+            self.stats['perception_rays'] += len(ends)
+            for i, start in blocked:
+                for j in range(len(groups[i])):
+                    if clear[start + j]:
+                        out[i] = j + 1
+                        break
+        return out
+
     def _perceive(self, due, now):
         if not due:
             return
@@ -734,43 +769,23 @@ class BotDirector:
                     ends.append((end[0],end[1]+1.1,end[2]))
                     rows.append((ai, target, False))
         if rows:
-            hits=rays(starts,ends)
-            self.stats['perception_rays']+=len(rows)
-            blocked=[]
-            for (ai, target, contact), hit in zip(rows, hits):
-                if hit[0]<0 or hit[2]>=.999:
-                    ai.seen_obstacles.add(target.entity_id)
-                    if contact:
-                        ai.visible.add(target.entity_id);ai.known[target.entity_id]=(target.pose.position,now)
-                elif contact:
-                    blocked.append((ai,target))
-            # Keep the common clear-center path as one batch. Only occluded
-            # living targets receive nine dimension-based fallback samples.
-            starts,ends,samples=[],[],[]
-            points={}
-            for ai,target in blocked:
-                observer=a.vehicles[ai.entity_id].pose.position
-                if target.entity_id not in points:
-                    points[target.entity_id]=self._visibility_points(target)
-                offsets = points[target.entity_id]
-                if offsets:
-                    samples.append((ai, target, len(ends)))
-                    starts.extend([(observer[0], observer[1]+1.4, observer[2])] * len(offsets))
-                    ends.extend(offsets)
-            if samples:
-                mask = getattr(world, '_visibility_mask', None)
-                clear = (mask(starts, ends) if mask is not None else
-                         [h[0] < 0 or h[2] >= .999 for h in rays(starts, ends)])
-                self.stats['perception_rays'] += len(ends)
-                for ai, target, start in samples:
-                    eid = target.entity_id
-                    for i, point in enumerate(points[eid], start):
-                        if clear[i]:
-                            ai.visible.add(eid)
-                            ai.seen_obstacles.add(eid)
-                            ai.known[eid] = (target.pose.position, now)
-                            ai.visible_points[eid] = point
-                            break
+            groups = []
+            points = {}
+            for _, target, contact in rows:
+                if contact and target.entity_id not in points:
+                    points[target.entity_id] = self._visibility_points(target)
+                groups.append(points[target.entity_id] if contact else ())
+            selected = self._visible_samples(rays, starts, ends, groups)
+            for (ai, target, contact), samples, index in zip(rows, groups, selected, strict=True):
+                if index > len(samples):
+                    continue
+                eid = target.entity_id
+                ai.seen_obstacles.add(eid)
+                if contact:
+                    ai.visible.add(eid)
+                    ai.known[eid] = (target.pose.position, now)
+                    if index:
+                        ai.visible_points[eid] = samples[index - 1]
         for eid in due:
             ai=a.training_bots[eid]
             if ai.target_id not in ai.visible:ai.sighted=None

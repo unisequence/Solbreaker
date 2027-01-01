@@ -502,6 +502,11 @@ class CollisionWorld(_CollisionDynamicsMixin):
     def _static_ray(self, start, end):
         return self._static_rays([start], [end], _single=True)[0]
 
+    def _first_visible(self, starts, centers, groups):
+        if self._unified_physics is not None:
+            return self._unified_physics.first_visible(starts, centers, groups)
+        return None
+
     def _visibility_mask(self, starts, ends):
         """One clear/occluded flag per sight line, in sample order."""
         if self._unified_physics is not None:

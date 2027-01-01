@@ -77,6 +77,18 @@ class UnifiedRayInput(C.Structure):
     ]
 
 
+class UnifiedSightQuery(C.Structure):
+    _fields_ = [
+        ('start', C.c_double * 3),
+        ('ends', C.c_double * 3 * 10),
+        ('count', C.c_uint64),
+    ]
+
+
+_SIGHT_QUERY = struct.Struct('@33dQ')
+assert _SIGHT_QUERY.size == C.sizeof(UnifiedSightQuery)
+
+
 class UnifiedRayOutput(C.Structure):
     _fields_ = [
         ('body', C.c_int32),
@@ -149,6 +161,11 @@ def load_unified_library():
                 C.c_void_p, C.POINTER(UnifiedRayInput), C.POINTER(C.c_uint8), C.c_uint32,
             ]
             lib.solbreaker_unified_visibility.restype = C.c_int32
+        if hasattr(lib, 'solbreaker_unified_first_visible'):
+            lib.solbreaker_unified_first_visible.argtypes = [
+                C.c_void_p, C.POINTER(UnifiedSightQuery), C.POINTER(C.c_uint8), C.c_uint32,
+            ]
+            lib.solbreaker_unified_first_visible.restype = C.c_int32
         _UNIFIED_LIB = lib
         return lib
 
@@ -507,6 +524,31 @@ class UnifiedPhysics:
 
     def restore_prop(self, key):
         self.command(operation='restore_prop', key=key)
+
+    def first_visible(self, starts, centers, groups):
+        """Return the number of occluded points before the first clear one."""
+        scan = getattr(self.lib, 'solbreaker_unified_first_visible', None)
+        if scan is None or any(len(group) > 9 for group in groups):
+            return None
+        count = len(starts)
+        inputs = (UnifiedSightQuery * count)()
+        indices = (C.c_uint8 * count)()
+        # Multiple observers use the same end points but have different eyes.
+        packed = {}
+        for i, (start, center, group) in enumerate(zip(starts, centers, groups, strict=True)):
+            key = id(group)
+            if key not in packed:
+                xyz = tuple(v for point in group for v in point)
+                packed[key] = xyz + (0.,) * (27 - len(xyz))
+            _SIGHT_QUERY.pack_into(inputs, i * _SIGHT_QUERY.size,
+                                   *start, *center, *packed[key], 1 + len(group))
+        with self._lock:
+            if not self.handle:
+                raise RuntimeError('Unified physics world is closed')
+            status = scan(self.handle, inputs, indices, count)
+            if status != 0:
+                raise RuntimeError(f'Unified sight query failed ({status}): {self.error()}')
+        return bytes(indices)
 
     def cast_rays(self, starts, ends, *, visibility_only=False):
         count = len(starts)

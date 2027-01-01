@@ -413,52 +413,77 @@ impl UnifiedWorld {
 
     /// Re-test recently hit faces in the same batch of nearby sight lines.
     /// One confirmed occluder suffices. A miss always uses the full pipeline.
-    pub(crate) fn visibility_mask(&self, inputs: &[UnifiedRayInput], out: &mut [u8]) {
+    fn sight_tester(&self) -> impl FnMut([f64; 3], [f64; 3]) -> bool + '_ {
         use rapier3d_f64::parry::shape::{FeatureId, Triangle};
         const END: f64 = 0.999;
+        let mut faces: [Option<(&Collider, Triangle)>; 4] = [None; 4];
+        let mut next = 0;
+        move |start, end| {
+            let start = Point3::from(start);
+            let delta = Point3::from(end) - start;
+            let dist = delta.norm();
+            if !dist.is_finite() || dist <= 1e-12 {
+                return true;
+            }
+            let ray = Ray::new(start, delta / dist);
+            if faces.iter().flatten().any(|(collider, tri)| {
+                tri.cast_ray(collider.position(), &ray, dist, true)
+                    .is_some_and(|t| t / dist < END)
+            }) {
+                return false;
+            }
+            let Some((handle, hit)) = self.static_hit(&ray, dist) else {
+                return true;
+            };
+            if hit.time_of_impact / dist >= END || self.collider_to_body_id[&handle] < 0 {
+                return true;
+            }
+            let FeatureId::Face(face) = hit.feature else {
+                return false;
+            };
+            // Parry numbers back faces after the front faces.
+            let collider = &self.collider_set[handle];
+            let shape = collider.shape();
+            let tri = if let Some(mesh) = shape.as_trimesh() {
+                Some(mesh.triangle(face % mesh.num_triangles() as u32))
+            } else if let Some(grid) = shape.as_heightfield() {
+                grid.triangle_at_id(face % (2 * grid.nrows() * grid.ncols()) as u32)
+            } else {
+                None
+            };
+            if let Some(tri) = tri {
+                faces[next] = Some((collider, tri));
+                next = (next + 1) % faces.len();
+            }
+            false
+        }
+    }
+
+    /// The length of the occluded prefix is the first visible sample,
+    /// or the entire group length when even the turret is occluded.
+    pub(crate) fn first_visible(&self, inputs: &[UnifiedSightQuery], out: &mut [u8]) {
+        let probe = |q: &UnifiedSightQuery, index: &mut u8| {
+            let mut clear = self.sight_tester();
+            let ends = &q.ends[..q.count as usize];
+            *index = ends.iter().position(|&end| clear(q.start, end)).unwrap_or(ends.len()) as u8;
+        };
+        if inputs.len() >= 4 {
+            use rayon::prelude::*;
+            crate::physics_pool().install(|| {
+                inputs.par_iter().zip(out.par_iter_mut()).for_each(|(q, i)| probe(q, i));
+            });
+        } else {
+            for (q, i) in inputs.iter().zip(out) {
+                probe(q, i);
+            }
+        }
+    }
+
+    pub(crate) fn visibility_mask(&self, inputs: &[UnifiedRayInput], out: &mut [u8]) {
         let probe = |rays: &[UnifiedRayInput], mask: &mut [u8]| {
-            let mut faces: [Option<(&Collider, Triangle)>; 4] = [None; 4];
-            let mut next = 0;
+            let mut clear = self.sight_tester();
             for (input, visible) in rays.iter().zip(mask) {
-                *visible = 1;
-                let start = Point3::from(input.start);
-                let delta = Point3::from(input.end) - start;
-                let dist = delta.norm();
-                if !dist.is_finite() || dist <= 1e-12 {
-                    continue;
-                }
-                let ray = Ray::new(start, delta / dist);
-                if faces.iter().flatten().any(|(collider, tri)| {
-                    tri.cast_ray(collider.position(), &ray, dist, true)
-                        .is_some_and(|t| t / dist < END)
-                }) {
-                    *visible = 0;
-                    continue;
-                }
-                let Some((handle, hit)) = self.static_hit(&ray, dist) else {
-                    continue;
-                };
-                if hit.time_of_impact / dist >= END || self.collider_to_body_id[&handle] < 0 {
-                    continue;
-                }
-                *visible = 0;
-                let FeatureId::Face(face) = hit.feature else {
-                    continue;
-                };
-                // Parry numbers back faces after the front faces.
-                let collider = &self.collider_set[handle];
-                let shape = collider.shape();
-                let tri = if let Some(mesh) = shape.as_trimesh() {
-                    Some(mesh.triangle(face % mesh.num_triangles() as u32))
-                } else if let Some(grid) = shape.as_heightfield() {
-                    grid.triangle_at_id(face % (2 * grid.nrows() * grid.ncols()) as u32)
-                } else {
-                    None
-                };
-                if let Some(tri) = tri {
-                    faces[next] = Some((collider, tri));
-                    next = (next + 1) % faces.len();
-                }
+                *visible = u8::from(clear(input.start, input.end));
             }
         };
         if inputs.len() >= 18 {

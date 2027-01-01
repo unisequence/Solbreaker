@@ -209,6 +209,33 @@ pub unsafe extern "C" fn solbreaker_unified_visibility(
     if result.is_ok() { 0 } else { -4 }
 }
 
+/// Index of the first visible endpoint, or count if the whole group is blocked.
+#[no_mangle]
+pub unsafe extern "C" fn solbreaker_unified_first_visible(
+    handle: *mut c_void,
+    inputs: *const UnifiedSightQuery,
+    outputs: *mut u8,
+    count: u32,
+) -> i32 {
+    if handle.is_null() || (count > 0 && (inputs.is_null() || outputs.is_null() || !inputs.is_aligned())) {
+        return -1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    let world = &*handle.cast::<UnifiedWorld>();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let queries = std::slice::from_raw_parts(inputs, count as usize);
+        let indices = std::slice::from_raw_parts_mut(outputs, count as usize);
+        if queries.iter().any(|q| q.count > q.ends.len() as u64) {
+            return -2;
+        }
+        world.first_visible(queries, indices);
+        0
+    }));
+    result.unwrap_or(-4)
+}
+
 /// Fast Wavefront OBJ writer for PyBullet collision mesh staging.
 ///
 /// Writes `vert_count` 3D vertices (`f64`, stride 3) and `tri_count` 0-based
@@ -729,6 +756,20 @@ mod tests {
         let mut mask = vec![0; rays.len()];
         world.cast_static_rays(&rays, &mut hits);
         world.visibility_mask(&rays, &mut mask);
+        let queries: Vec<_> = (0..=10).map(|i| {
+            let mut q = UnifiedSightQuery {
+                start: [-10., 40., -8.],
+                ends: [[-10., -40., -8.]; 10],
+                count: 10,
+            };
+            if i < 10 {
+                q.ends[i] = [-10., 40., -7.];
+            }
+            q
+        }).collect();
+        let mut first = [0; 11];
+        world.first_visible(&queries, &mut first);
+        assert_eq!(first, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         for (i, hit) in hits.iter().enumerate() {
             assert_eq!(mask[i] != 0, hit.body < 0 || hit.fraction >= 0.999);
         }

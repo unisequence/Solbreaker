@@ -22,6 +22,38 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_sight_batch_keeps_the_first_clear_point_and_does_not_spot_a_wreck(self):
+        import threading
+        from solbreaker.unified_physics import UnifiedPhysics
+
+        director, _, _, _ = self.scene()
+        world = director.arena.world
+        starts = [(0., 1., 2.), (1., 2., 3.), (2., 3., 4.)]
+        centers = [(6., 1., 7.)] * 3
+        parts = ((5., 1., 6.), (6., 2., 7.), (7., 2., 8.))
+        groups = [parts, parts, ()]
+        clear, blocked = (-1, 0, 1.), (1, 0, .5)
+        trace = Mock(side_effect=[[clear, blocked, blocked], [blocked, clear, clear]])
+        self.assertEqual(director._visible_samples(trace, starts, centers, groups), [0, 2, 1])
+        self.assertEqual(trace.call_count, 2)
+
+        def scan(handle, queries, indices, count):
+            self.assertEqual(count, 3)
+            for i, query in enumerate(queries):
+                self.assertEqual(tuple(query.start), starts[i])
+                self.assertEqual(tuple(map(tuple, query.ends[:query.count])), (centers[i], *groups[i]))
+            indices[:] = [0, 2, 1]
+            return 0
+
+        engine = SimpleNamespace(_lock=threading.Lock(), handle=1, lib=SimpleNamespace())
+        world._first_visible = lambda *args: UnifiedPhysics.first_visible(engine, *args)
+        self.assertIsNone(world._first_visible(starts, centers, groups))
+        engine.lib.solbreaker_unified_first_visible = scan
+        before = director.stats['perception_rays']
+        self.assertEqual(list(director._visible_samples(trace, starts, centers, groups)), [0, 2, 1])
+        self.assertEqual(director.stats['perception_rays'] - before, 5)
+        self.assertEqual(trace.call_count, 2)
+
     def test_perception_rays_preserve_hit_order_normals_and_visibility_cutoff(self):
         import threading
         from solbreaker.unified_physics import UnifiedPhysics

@@ -75,6 +75,15 @@ pub struct UnifiedRayInput {
     pub end: [f64; 3],
 }
 
+/// A centre line and up to nine ordered vehicle samples, all from one eye.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UnifiedSightQuery {
+    pub start: [f64; 3],
+    pub ends: [[f64; 3]; 10],
+    pub count: u64,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct UnifiedRayOutput {
