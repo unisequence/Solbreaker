@@ -1828,6 +1828,122 @@ class CombatManeuverTests(unittest.TestCase):
         self.assertIn('berserk', activated)
         self.assertFalse(bot.tracks['chassis_track_L'].broken)
 
+    def test_turret_angling_respects_side_armor_and_gun_blocks_cupola(self):
+        director, bot, ai, enemy = self.scene(distance=25.)
+        ai.vehicle_class = 'heavyTank'
+        ai.set_difficulty('hard')
+        bot.reload_at = 20.
+        bot.gun.set_angles = Mock()
+        bot.gun.pitch_limits = lambda yaw: (-math.radians(20.), math.radians(8.))
+        enemy.pose = Pose(enemy.pose.position, math.pi)
+        enemy.gun.yaw = 0.
+        # Thin-side turret (e.g., Yoh/Leopard) without cupola -> keeps barrel on target.
+        director._armor_profile_cache[bot.entity_id] = (75., 70., 55000., False, 2.5)
+        director._drive(bot, ai, 1.)
+        bot.gun.set_angles.assert_not_called()
+        # Boxy thick-side turret (>=140mm) -> angles ~27 deg away.
+        director._armor_profile_cache[bot.entity_id] = (200., 160., 120000., True, 3.2)
+        director._drive(bot, ai, 1.)
+        bot.gun.set_angles.assert_called_once()
+        # Heavy with cupola and <140mm side turret at close range -> raises barrel to block cupola.
+        bot.gun.set_angles.reset_mock()
+        director._armor_profile_cache[bot.entity_id] = (110., 100., 65000., True, 2.6)
+        director._drive(bot, ai, 1.)
+        bot.gun.set_angles.assert_called_once()
+        _, pitch_arg = bot.gun.set_angles.call_args[0]
+        self.assertLess(pitch_arg, -.1)
+        self.assertGreater(director.stats['gun_blocks'], 0)
+
+    def test_he_shell_selected_against_soft_weakspot_armor(self):
+        from solbreaker.arena import Arena
+        from solbreaker.vehicle_data import Shell
+
+        arena = object.__new__(Arena)
+        ap = Shell(1, 105., 350., (240., 220.), .08, 1.2, 1000., 9.8, 720., kind='ARMOR_PIERCING')
+        he = Shell(2, 105., 480., (60., 60.), None, None, 800., 9.8, 720., kind='HIGH_EXPLOSIVE')
+        bot = vehicle(200, 1, (0., 0., 0.))
+        bot.definition = SimpleNamespace(weapon=SimpleNamespace(shells=(ap, he), burst_count=1))
+        bot.ammo_by_shell = {1: 20, 2: 10}
+        bot.shell_id = 1
+        bot.next_shell = 0
+        bot.clip = 1
+        bot.autocannon = None
+        bot.burst_switch_shell = 0
+        target = vehicle(300, 2, (0., 0., 80.))
+        target.health = 1500
+        ai = TrainingBot(200, difficulty='hard', vehicle_class='mediumTank')
+        ai.weakspot_effective = (300, 10., 35.)
+        arena.sense_match = None
+        arena.football_rules = None
+        arena._training_bot_choose_shell(bot, target, ai, 5.)
+        self.assertEqual(bot.next_shell, 2)
+        # Hard armor (> 60 * 0.85) stays on AP.
+        ai.weakspot_effective = (300, 10., 120.)
+        arena._training_bot_choose_shell(bot, target, ai, 5.)
+        self.assertEqual(bot.next_shell, 0)
+
+    def test_opportunistic_ram_and_ally_safety(self):
+        director, bot, ai, enemy = self.scene(distance=14.)
+        ai.vehicle_class = 'heavyTank'
+        ai.set_difficulty('hard')
+        bot.health = bot.max_health = 2000
+        bot.speed = 8.
+        director._armor_profile_cache[bot.entity_id] = (180., 150., 100000., True, 3.0)
+        director._armor_profile_cache[enemy.entity_id] = (40., 35., 20000., False, 2.1)
+        flags = director._drive_ram(bot, ai, enemy.entity_id, 1., 12.)
+        self.assertIsNotNone(flags)
+        self.assertTrue(flags & ai.FORWARD)
+        self.assertGreater(director.stats['ram_ticks'], 0)
+        # Ally directly in the ram lane aborts the ram.
+        director.arena.vehicles[201] = vehicle(201, 1, (0., 0., 7.))
+        self.assertIsNone(director._drive_ram(bot, ai, enemy.entity_id, 1.1, 12.))
+
+    def test_clinch_facehug_and_sidehug_casemate(self):
+        director, bot, ai, enemy = self.scene(distance=8.)
+        ai.vehicle_class = 'heavyTank'
+        ai.set_difficulty('hard')
+        bot.health = bot.max_health = 2000
+        director._armor_profile_cache[bot.entity_id] = (150., 120., 68000., False, 2.2)
+        director._armor_profile_cache[enemy.entity_id] = (100., 80., 60000., True, 2.8)
+        flags = director._drive_clinch(bot, ai, enemy.entity_id, 1., 12.)
+        self.assertIsNotNone(flags)
+        self.assertTrue(flags & ai.FORWARD)
+        # Medium tank sidehugs a casemate TD.
+        ai.vehicle_class = 'mediumTank'
+        enemy.gun.yaw_limits = (-.2, .2)
+        flags = director._drive_clinch(bot, ai, enemy.entity_id, 1.2, 12.)
+        self.assertIsNotNone(flags)
+        self.assertGreater(director.stats['clinch_ticks'], 1)
+
+    def test_bodyblock_steps_between_oneshot_ally_and_enemy(self):
+        director, bot, ai, enemy = self.scene(distance=30.)
+        ai.vehicle_class = 'heavyTank'
+        ai.set_difficulty('hard')
+        bot.health = bot.max_health = 2200
+        bot.pose = Pose((-5., 0., 11.), 0.)
+        ally = director.arena.vehicles[201] = vehicle(201, 1, (0., 0., 6.))
+        ally.health = 200
+        ally.max_health = 1800
+        flags = director._drive_bodyblock(bot, ai, enemy.entity_id, 1., 12.)
+        self.assertIsNotNone(flags)
+        self.assertGreater(director.stats['bodyblock_ticks'], 0)
+
+    def test_bait_peek_triggers_for_side_armored_heavy_on_reload(self):
+        director, bot, ai, enemy = self.scene(distance=40.)
+        ai.vehicle_class = 'heavyTank'
+        ai.set_difficulty('hard')
+        bot.health = bot.max_health = 2500
+        bot.reload_at = 10.
+        director._armor_profile_cache[bot.entity_id] = (160., 130., 80000., False, 2.6)
+        ai.cover_target = enemy.entity_id
+        ai.peek_origin = (0., 0., 5.)
+        ai.cover_retreat_point = (0., 0., 0.)
+        ai.peek_until = 12.
+        ai.cover_goal = None
+        flags = director._drive_cover(bot, ai, enemy.pose.position, 2., 12.)
+        self.assertIsNotNone(flags)
+        self.assertEqual(director.stats['bait_peeks'], 1)
+
 
 if __name__=='__main__':
     unittest.main()

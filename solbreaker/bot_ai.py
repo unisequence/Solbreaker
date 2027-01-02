@@ -237,9 +237,14 @@ class TrainingBot:
         self.blind_threat = None
         self.bounces_on_target = {}
         self.weakspot_cache = None
+        self.weakspot_effective = None
         self.aim_hold_target = None
         self.aim_hold_until = 0.
         self.hull_down_until = 0.
+        self.ram_until = 0.
+        self.bait_until = 0.
+        self.bait_done_ready = 0.
+        self.cover_retreat_point = None
         self.start_hold_ticks = 0
         self.retreat_until = 0.
         self.stall_anchor = None
@@ -256,7 +261,8 @@ class TrainingBot:
 
     def clear_cover(self):
         self.cover_goal = self.cover_target = self.peek_origin = None
-        self.cover_until = self.peek_until = 0.
+        self.cover_retreat_point = None
+        self.cover_until = self.peek_until = self.bait_until = 0.
 
     def recent_bounces(self, target_id, now):
         record = self.bounces_on_target.get(target_id)
@@ -548,6 +554,7 @@ class BotDirector:
         self._next_spot_heat = {}
         self._next_shot_heat = {}
         self.enemy_reload_until = {}
+        self._armor_profile_cache = {}
         self.stats = dict(decisions=0,max_decisions_per_step=0,perception_rays=0,
                           avoidance=0,cover_moves=0,route_entries=0,combat_moves=0,
                           combat_forward_moves=0,combat_reverse_moves=0,
@@ -562,7 +569,9 @@ class BotDirector:
                           tactical_retreats=0,anti_stalls=0,
                           flank_punishes=0,blind_shots=0,
                           crossfire_moves=0,fan_scans=0,
-                          clip_resets=0,voice_pushes=0)
+                          clip_resets=0,voice_pushes=0,
+                          gun_blocks=0,track_shots=0,ram_ticks=0,
+                          clinch_ticks=0,bait_peeks=0,bodyblock_ticks=0)
 
     def _spawn_positions(self):
         arena = self.arena
@@ -968,6 +977,45 @@ class BotDirector:
             # The reverse move is brief. Stay hidden for the *rest* of a
             # drum reload, even after losing sight behind the obstacle.
             if ready - now > 1.1:
+                # Bait peek: heavily side-armored HTs briefly poke out at a sharp angle
+                # to draw a waiting enemy's shot, then immediately pull back.
+                if (ai.difficulty in ('hard', 'unicum')
+                        and ai.vehicle_class == 'heavyTank'
+                        and ai.cover_target is not None
+                        and origin is not None):
+                    _, hull_side, _, _, _ = self._vehicle_armor_profile(bot)
+                    hp_ratio = getattr(bot, 'health', 1000) / max(1., float(getattr(bot, 'max_health', 1000) or 1000))
+                    enemy_cd = self.enemy_reloading(bot.team, ai.cover_target, now)
+                    if (now < ai.bait_until and enemy_cd < 1.0):
+                        x, _, z = bot.pose.position
+                        dx, dz = origin[0] - x, origin[2] - z
+                        if (math.hypot(dx, dz) > 1.8
+                                and self._traffic_corridor_clear(bot, origin)
+                                and self._maneuver_clear(bot, ai, origin, now)):
+                            flags = ai.controls(bot.pose, origin, now, closing_speed=max(0., bot.speed),
+                                                braking_acceleration=braking, stop_distance=1.5)
+                            return self._avoid(bot, origin, flags, now)
+                        ai.bait_until = 0.
+                    elif ai.bait_until > 0. and now >= ai.bait_until:
+                        ai.bait_until = 0.
+                        retreat_pt = ai.cover_retreat_point
+                        if (retreat_pt is not None and math.dist(bot.pose.position, retreat_pt) > 1.0
+                                and self._traffic_corridor_clear(bot, retreat_pt)
+                                and self._maneuver_clear(bot, ai, retreat_pt, now)):
+                            ai.cover_goal = retreat_pt
+                            ai.cover_until = min(now + 1.5, ready - 1.1)
+                            return ai.REVERSE
+                    elif (ready - now > 2.2 and hull_side >= 90. and hp_ratio >= .45
+                          and enemy_cd < 1.0 and ai.bait_done_ready != ready
+                          and ai.cover_retreat_point is not None
+                          and self._traffic_corridor_clear(bot, origin)
+                          and self._maneuver_clear(bot, ai, origin, now)):
+                        ai.bait_done_ready = ready
+                        ai.bait_until = now + .60
+                        self.stats['bait_peeks'] += 1
+                        flags = ai.controls(bot.pose, origin, now, closing_speed=max(0., bot.speed),
+                                            braking_acceleration=braking, stop_distance=1.5)
+                        return self._avoid(bot, origin, flags, now)
                 return 0
             x, _, z = bot.pose.position
             dx, dz = origin[0] - x, origin[2] - z
@@ -997,6 +1045,8 @@ class BotDirector:
             ai.cover_check_at=now+.35;ai.cover_generation=nav.generation
         if stop or blocked:
             ai.cover_goal=None
+            if not blocked and ai.cover_retreat_point is None:
+                ai.cover_retreat_point = bot.pose.position
             if blocked or ai.difficulty == 'easy' or (origin is not None and math.dist(origin, bot.pose.position) < 1.2):
                 ai.clear_cover()
             ai.route_kind=None;ai.next_plan=0.
@@ -1158,6 +1208,88 @@ class BotDirector:
         bearing_to_bot = math.atan2(bx - ex, bz - ez)
         enemy_barrel = wrap(enemy.pose.yaw + float(getattr(gun, 'yaw', 0.) or 0.))
         return abs(wrap(bearing_to_bot - enemy_barrel)) > .62
+
+    def _threat_aiming_at_me(self, bot, target_id, now):
+        """Return True when target is loaded (or nearly loaded) and pointing its barrel at bot."""
+        if target_id is None:
+            return False
+        if self.enemy_reloading(bot.team, target_id, now) >= 1.2:
+            return False
+        return not self._enemy_looking_away(bot, target_id)
+
+    def _vehicle_armor_profile(self, vehicle):
+        """Cached (turret_side_mm, hull_side_mm, mass_kg, has_cupola, height_m) from public assets."""
+        eid = vehicle.entity_id
+        cached = self._armor_profile_cache.get(eid)
+        if cached is not None:
+            return cached
+        defn = getattr(vehicle, 'definition', None)
+        ai = self.arena.training_bots.get(eid)
+        vcls = (getattr(ai, 'vehicle_class', None) if ai is not None
+                else getattr(self.arena, 'player_vehicle_classes', {}).get(eid))
+        mass = 0.
+        if defn is not None:
+            for part_name in ('hull', 'chassis', 'turret', 'gun', 'engine', 'fuel', 'radio'):
+                comp = getattr(defn, part_name, None)
+                if comp is not None:
+                    mass += float(getattr(comp, 'mass', 0.) or 0.)
+        if mass <= 100.:
+            mass = {'heavyTank': 60000., 'mediumTank': 38000., 'lightTank': 18000., 'AT-SPG': 42000.}.get(vcls, 38000.)
+        turret_side = 0.
+        hull_side = 0.
+        has_cupola = False
+        height_m = 2.4
+        world = getattr(self.arena, 'world', None)
+        bounds_fn = getattr(world, '_component_bounds', None) if world is not None else None
+        hull_low = (-1.3, 0.35, -2.2)
+        hull_high = (1.3, 1.55, 2.2)
+        turret_low = None
+        turret_high = None
+        if callable(bounds_fn):
+            try:
+                for part, low, high in bounds_fn(eid):
+                    if part == 'hull':
+                        hull_low, hull_high = low, high
+                    elif part and part != 'hull' and 'track' not in part:
+                        turret_low, turret_high = low, high
+            except Exception:
+                pass
+        if turret_high is not None:
+            height_m = float(turret_high[1])
+            has_cupola = float(turret_high[1]) > float(hull_high[1]) + .25
+        else:
+            height_m = float(hull_high[1])
+        assets_for = getattr(world, 'assets_for', None) if world is not None else None
+        if callable(assets_for):
+            try:
+                assets = assets_for(eid)
+                armor = getattr(assets, 'armor', None)
+                if armor is not None and callable(getattr(armor, 'intersections', None)):
+                    zero_pose = type(vehicle.pose)((0., 0., 0.), 0.)
+                    hull_mid_y = .5 * (float(hull_low[1]) + float(hull_high[1]))
+                    for hit in armor.intersections((6., hull_mid_y, 0.), (-1., 0., 0.), zero_pose, distance=8.):
+                        if hit.thickness > 0. and not getattr(hit, 'external', False):
+                            hull_side = float(hit.thickness)
+                            break
+                    if turret_low is not None and turret_high is not None:
+                        tur_mid_y = .5 * (float(turret_low[1]) + float(turret_high[1]))
+                        for hit in armor.intersections((6., tur_mid_y, 0.), (-1., 0., 0.), zero_pose, distance=8.):
+                            if hit.thickness > 0. and not getattr(hit, 'external', False):
+                                turret_side = float(hit.thickness)
+                                break
+            except Exception:
+                pass
+        if turret_side <= 0. and defn is not None and getattr(defn, 'turret', None) is not None:
+            mat = defn.turret.material('armor_2')
+            if mat is not None:
+                turret_side = float(mat.thickness)
+        if hull_side <= 0. and defn is not None and getattr(defn, 'hull', None) is not None:
+            mat = defn.hull.material('armor_2')
+            if mat is not None:
+                hull_side = float(mat.thickness)
+        profile = (turret_side, hull_side, mass, has_cupola, height_m)
+        self._armor_profile_cache[eid] = profile
+        return profile
 
     def observe_incoming_hit(self, victim, shooter, now, direction):
         """Use only the incoming shell bearing. A hit grants no sight or range."""
@@ -1406,6 +1538,153 @@ class BotDirector:
         if dh is None:
             return clear[0]
         return min(clear, key=lambda p: (dh.heat(bot.team, p, now), math.dist(p, bot.pose.position)))
+
+    def _drive_bodyblock(self, bot, ai, target_id, now, braking):
+        """Healthy heavy tanks step between a one-shot ally and a loaded enemy."""
+        if (ai.difficulty == 'easy' or ai.vehicle_class != 'heavyTank'
+                or self.navigation is None or target_id is None):
+            return None
+        hp_ratio = getattr(bot, 'health', 1000) / max(1., float(getattr(bot, 'max_health', 1000) or 1000))
+        if hp_ratio < .55 or self.enemy_reloading(bot.team, target_id, now) >= 1.5:
+            return None
+        enemy = self.arena.vehicles.get(target_id)
+        if enemy is None or not enemy.alive:
+            return None
+        bx, by, bz = bot.pose.position
+        ex, _, ez = enemy.pose.position
+        my_enemy_dist = math.hypot(ex - bx, ez - bz)
+        if my_enemy_dist > 95.:
+            return None
+        best_goal = None
+        best_dist = math.inf
+        for ally in self.arena.vehicles.values():
+            if not ally.alive or ally.team != bot.team or ally.entity_id == bot.entity_id:
+                continue
+            ahp = getattr(ally, 'health', 1000) / max(1., float(getattr(ally, 'max_health', 1000) or 1000))
+            if ahp >= .28:
+                continue
+            ax, ay, az = ally.pose.position
+            d_ally = math.hypot(ax - bx, az - bz)
+            if d_ally > 22. or d_ally < 2.5:
+                continue
+            ae_dx, ae_dz = ex - ax, ez - az
+            ae_dist = math.hypot(ae_dx, ae_dz)
+            if ae_dist < 8. or ae_dist > my_enemy_dist + 12.:
+                continue
+            ux, uz = ae_dx / ae_dist, ae_dz / ae_dist
+            pt = (ax + ux * 5.5, ay, az + uz * 5.5)
+            d_pt = math.hypot(pt[0] - bx, pt[2] - bz)
+            if d_pt < best_dist and d_pt <= 18.:
+                if (self._maneuver_clear(bot, ai, pt, now)
+                        and self._traffic_corridor_clear(bot, pt)):
+                    best_dist = d_pt
+                    best_goal = pt
+        if best_goal is None:
+            return None
+        self.stats['bodyblock_ticks'] += 1
+        if best_dist <= 2.2:
+            bearing = math.atan2(ex - bx, ez - bz)
+            err = wrap(bearing - bot.pose.yaw)
+            return ai.RIGHT if err > .22 else ai.LEFT if err < -.22 else 0
+        flags = ai.controls(bot.pose, best_goal, now, closing_speed=max(0., bot.speed),
+                            braking_acceleration=braking, stop_distance=1.5)
+        return self._avoid(bot, best_goal, flags, now)
+
+    def _drive_ram(self, bot, ai, target_id, now, braking):
+        """Opportunistic ram when heavy/fast mass advantage or finishing a low-HP target on reload."""
+        if (ai.difficulty == 'easy' or ai.vehicle_class not in ('heavyTank', 'mediumTank')
+                or self.navigation is None or target_id is None):
+            return None
+        hp_ratio = getattr(bot, 'health', 1000) / max(1., float(getattr(bot, 'max_health', 1000) or 1000))
+        if hp_ratio < .35:
+            return None
+        target = self.arena.vehicles.get(target_id)
+        if target is None or not target.alive or target_id not in ai.visible:
+            return None
+        bx, by, bz = bot.pose.position
+        tx, ty, tz = target.pose.position
+        dist = math.hypot(tx - bx, tz - bz)
+        if not 3.5 <= dist <= 22. or abs(ty - by) > 2.5:
+            ai.ram_until = 0.
+            return None
+        bearing = math.atan2(tx - bx, tz - bz)
+        err = wrap(bearing - bot.pose.yaw)
+        if abs(err) > math.radians(28.):
+            return None
+        _, _, my_mass, _, _ = self._vehicle_armor_profile(bot)
+        _, _, target_mass, _, _ = self._vehicle_armor_profile(target)
+        mass_ram = (my_mass >= target_mass * 1.45 and (bot.speed >= 6.5 or dist <= 13.))
+        finish_ram = (
+            getattr(target, 'health', 9999) <= 180
+            and self._ready_at(bot) > now + 1.5
+            and my_mass >= target_mass * .90
+            and dist <= 15.
+        )
+        if not (mass_ram or finish_ram or now < ai.ram_until):
+            return None
+        if not self._maneuver_clear(bot, ai, (tx, ty, tz), now):
+            ai.ram_until = 0.
+            return None
+        # Never ram through an ally.
+        for ally in self.arena.vehicles.values():
+            if not ally.alive or ally.team != bot.team or ally.entity_id == bot.entity_id:
+                continue
+            ax, _, az = ally.pose.position
+            proj = (ax - bx) * math.sin(bearing) + (az - bz) * math.cos(bearing)
+            if 0. < proj < dist:
+                perp = abs((ax - bx) * math.cos(bearing) - (az - bz) * math.sin(bearing))
+                if perp < 3.0:
+                    ai.ram_until = 0.
+                    return None
+        if mass_ram or finish_ram:
+            ai.ram_until = now + 1.6
+        self.stats['ram_ticks'] += 1
+        turn = ai.RIGHT if err > .06 else ai.LEFT if err < -.06 else 0
+        return ai.FORWARD | turn
+
+    def _drive_clinch(self, bot, ai, target_id, now, braking):
+        """Close-quarters facehug (armored HTs) or sidehug (MT/LT pinning a casemate TD)."""
+        if ai.difficulty == 'easy' or self.navigation is None or target_id is None:
+            return None
+        target = self.arena.vehicles.get(target_id)
+        if target is None or not target.alive or target_id not in ai.visible:
+            return None
+        bx, by, bz = bot.pose.position
+        tx, ty, tz = target.pose.position
+        dist = math.hypot(tx - bx, tz - bz)
+        if dist > 14.5 or abs(ty - by) > 2.2:
+            return None
+        hp_ratio = getattr(bot, 'health', 1000) / max(1., float(getattr(bot, 'max_health', 1000) or 1000))
+        # Sidehug: MT/LT pins a casemate TD on its flank so it cannot traverse its hull.
+        casemate = target.gun.yaw_limits[1] - target.gun.yaw_limits[0] < math.tau - .01
+        if (ai.vehicle_class in ('lightTank', 'mediumTank') and casemate
+                and hp_ratio >= .25 and abs(target.speed) <= 5.):
+            sy, cy = math.sin(target.pose.yaw), math.cos(target.pose.yaw)
+            # Pick whichever flank of the TD is closer to us.
+            side_dot = (bx - tx) * cy - (bz - tz) * sy
+            side = 1. if side_dot >= 0. else -1.
+            pt = (tx + side * cy * 3.2, ty, tz - side * sy * 3.2)
+            if self._maneuver_clear(bot, ai, pt, now):
+                self.stats['clinch_ticks'] += 1
+                if math.hypot(pt[0] - bx, pt[2] - bz) <= 1.8:
+                    err = wrap(target.pose.yaw - bot.pose.yaw)
+                    return ai.RIGHT if err > .18 else ai.LEFT if err < -.18 else 0
+                flags = ai.controls(bot.pose, pt, now, closing_speed=max(0., bot.speed),
+                                    braking_acceleration=braking, stop_distance=1.2)
+                return self._avoid(bot, pt, flags, now)
+        # Facehug: low/well-armored HT jams into a single close opponent to hide its LFP.
+        if (ai.vehicle_class == 'heavyTank' and hp_ratio >= .35 and len(ai.visible) == 1
+                and dist <= 11.5 and abs(target.speed) <= 4.5):
+            my_tside, _, _, _, my_h = self._vehicle_armor_profile(bot)
+            _, _, _, _, t_h = self._vehicle_armor_profile(target)
+            if my_tside >= 100. or my_h <= t_h + .15:
+                bearing = math.atan2(tx - bx, tz - bz)
+                err = wrap(bearing - bot.pose.yaw)
+                if abs(err) <= math.radians(38.) and self._maneuver_clear(bot, ai, (tx, ty, tz), now):
+                    self.stats['clinch_ticks'] += 1
+                    turn = ai.RIGHT if err > .08 else ai.LEFT if err < -.08 else 0
+                    return ai.FORWARD | turn
+        return None
 
     def _drive_circle_strafe(self, bot, ai, target_id, now, braking):
         """Light/medium tanks circle slow heavies and casemate TDs at close range."""
@@ -2545,14 +2824,29 @@ class BotDirector:
         lgp_y = float(hull_low[1]) + .22 * h_span
         ufp_y = float(hull_low[1]) + .78 * h_span
         local_candidates = [
-            (0., mid_y, 0., 0.0),                         # center baseline
-            (0., lgp_y, front_z * .82, 0.06),             # lower glacis plate
-            (0., ufp_y, front_z * .45, 0.04),             # upper hull
-            (-half_x * .62, mid_y, 0., 0.08),             # left side/cheek
-            (half_x * .62, mid_y, 0., 0.08),              # right side/cheek
+            (0., mid_y, 0., 0.0, False),                          # center baseline
+            (0., lgp_y, front_z * .82, 0.06, False),              # lower glacis plate
+            (0., ufp_y, front_z * .45, 0.04, False),              # upper hull
+            (-half_x * .62, mid_y, 0., 0.08, False),              # left side/cheek
+            (half_x * .62, mid_y, 0., 0.08, False),               # right side/cheek
         ]
         if turret_high_y is not None and turret_high_y > float(hull_high[1]) + .25:
-            local_candidates.append((0., turret_high_y - .12, 0., 0.14))  # cupola / turret roof
+            local_candidates.append((0., turret_high_y - .12, 0., 0.14, False))  # cupola / turret roof
+        tracks = getattr(target, 'tracks', None)
+        already_tracked = bool(tracks and any(getattr(t, 'broken', False) for t in tracks.values()))
+        want_track_shot = False
+        if (not already_tracked and dist <= 105. and abs(getattr(target, 'speed', 0.)) >= 3.5):
+            allies_on_target = sum(
+                1 for other_eid, other_ai in self.arena.training_bots.items()
+                if (other_eid != bot.entity_id and other_ai.target_id == target_id
+                    and target_id in other_ai.visible
+                    and self.arena.vehicles[other_eid].team == bot.team
+                    and self.arena.vehicles[other_eid].alive)
+            )
+            if allies_on_target >= 1 or dist <= 35.:
+                want_track_shot = True
+                local_candidates.append((-half_x * .92, lgp_y, front_z * .72, 0.10, True))
+                local_candidates.append((half_x * .92, lgp_y, front_z * .72, 0.10, True))
         tyaw = target.pose.yaw
         sy, cy = math.sin(tyaw), math.cos(tyaw)
         tx, ty, tz = target.pose.position
@@ -2565,7 +2859,9 @@ class BotDirector:
         movable_state = getattr(target, 'movable_armor_state', None)
         best_score = math.inf
         best_offset = None
-        for lx, ly, lz, center_bias in local_candidates:
+        best_effective = None
+        best_is_track = False
+        for lx, ly, lz, center_bias, is_track in local_candidates:
             wx = tx + lx * cy + lz * sy
             wy = ty + ly
             wz = tz - lx * sy + lz * cy
@@ -2603,13 +2899,20 @@ class BotDirector:
             # Prefer reliable penetrations near center; otherwise pick the lowest effective armor.
             ratio = effective / pen
             score = (ratio * .35 + center_bias) if ratio <= .92 else (ratio + center_bias)
+            if is_track and want_track_shot and ratio <= .92:
+                score -= .18
             if score < best_score:
                 best_score = score
                 best_offset = (wx - tx, wy - ty - ai.AIM_HEIGHT, wz - tz)
+                best_effective = effective
+                best_is_track = is_track
         ttl = .55 if ai.difficulty == 'unicum' else .85
         ai.weakspot_cache = (target_id, now + ttl, best_offset)
+        ai.weakspot_effective = (target_id, now + ttl, best_effective)
         if best_offset is not None:
             self.stats['weakspot_aims'] += 1
+            if best_is_track:
+                self.stats['track_shots'] += 1
             return (origin[0] + best_offset[0], origin[1] + best_offset[1], origin[2] + best_offset[2])
         return None
 
@@ -2774,21 +3077,39 @@ class BotDirector:
             aim_position = self._aim_origin(bot, ai, chosen, now)
             reload_left = max(0., self._ready_at(bot) - now)
             full_turret = bot.gun.yaw_limits[1] - bot.gun.yaw_limits[0] >= math.tau - .01
-            armored_brawler = (
-                ai.vehicle_class == 'heavyTank'
-                or (ai.vehicle_class == 'mediumTank' and getattr(bot, 'max_health', 0) >= 1600)
-            )
-            if (seen and ai.difficulty != 'easy' and full_turret and armored_brawler
+            turret_defended = False
+            if (seen and ai.difficulty != 'easy' and full_turret
                     and reload_left > 1.35 and not self._in_clip(bot)
-                    and ai.cover_goal is None and ai.peek_origin is None):
-                # Angle the turret ~27 deg away from the enemy between shots to protect
-                # flat cheeks and throw off cupola aiming, then snap back 1.35 s before ready.
+                    and ai.cover_goal is None and ai.peek_origin is None
+                    and self._threat_aiming_at_me(bot, chosen, now)):
                 bx, by, bz = bot.pose.position
                 bearing = math.atan2(aim_position[0] - bx, aim_position[2] - bz)
-                side = 1. if ((int(now * .25) + ai.entity_id) & 1) == 0 else -1.
-                rel_yaw = wrap(bearing - bot.pose.yaw + side * .47)
-                bot.gun.set_angles(rel_yaw, math.radians(2.0))
-            else:
+                # Never turn cheeks away if a second visible threat is flanking us (>35 deg off).
+                flank_threat = any(
+                    eid != chosen and eid in ai.known
+                    and abs(wrap(math.atan2(ai.known[eid][0][0] - bx, ai.known[eid][0][2] - bz) - bearing)) > .62
+                    for eid in ai.visible
+                )
+                if not flank_threat:
+                    turret_side, _, _, has_cupola, _ = self._vehicle_armor_profile(bot)
+                    target_dist = math.hypot(aim_position[0] - bx, aim_position[2] - bz)
+                    if turret_side >= 140.:
+                        # Boxy thick-side turret (Maus/E-100/Type 5): angle ~27 deg away.
+                        hit_flip = int(getattr(ai, 'last_hit_at', 0.) > 0. and (now - ai.last_hit_at) < 4.)
+                        side = 1. if ((int(now * .28) + ai.entity_id + hit_flip) & 1) == 0 else -1.
+                        rel_yaw = wrap(bearing - bot.pose.yaw + side * .47)
+                        bot.gun.set_angles(rel_yaw, math.radians(2.0))
+                        turret_defended = True
+                    elif ai.vehicle_class == 'heavyTank' and target_dist < 35. and has_cupola:
+                        # Raise the barrel in front of the cupola and sway +-9 deg to block weakspot aim.
+                        pitch_fn = getattr(bot.gun, 'pitch_limits', None)
+                        low_pitch = pitch_fn(getattr(bot.gun, 'yaw', 0.))[0] if callable(pitch_fn) else -math.radians(16.)
+                        sway = math.sin(now * 3.1 + ai.entity_id * 1.7) * .16
+                        rel_yaw = wrap(bearing - bot.pose.yaw + sway)
+                        bot.gun.set_angles(rel_yaw, max(low_pitch, -math.radians(16.)))
+                        self.stats['gun_blocks'] += 1
+                        turret_defended = True
+            if not turret_defended:
                 target_vel = None
                 shell_speed = None
                 if seen and a.world is not None and chosen in a.world.motion:
@@ -2961,6 +3282,24 @@ class BotDirector:
                 if ai.route_watch_pause_at is None:
                     ai.route_watch_pause_at = now
                 return
+            bodyblock_flags = self._drive_bodyblock(bot, ai, chosen, now, braking)
+            if bodyblock_flags is not None:
+                bot.flags = bodyblock_flags
+                if ai.route_watch_pause_at is None:
+                    ai.route_watch_pause_at = now
+                return
+            ram_flags = self._drive_ram(bot, ai, chosen, now, braking)
+            if ram_flags is not None:
+                bot.flags = ram_flags
+                if ai.route_watch_pause_at is None:
+                    ai.route_watch_pause_at = now
+                return
+            clinch_flags = self._drive_clinch(bot, ai, chosen, now, braking)
+            if clinch_flags is not None:
+                bot.flags = clinch_flags
+                if ai.route_watch_pause_at is None:
+                    ai.route_watch_pause_at = now
+                return
             reposition=self._reposition_to_fire(bot,ai,chosen,now,braking)
             if reposition is not None:
                 bot.flags=reposition
@@ -3022,29 +3361,37 @@ class BotDirector:
             if (bot.flags == 0 and not align and abs(bot.speed) < 1.5 and distance > 12.):
                 reload_left = max(0., self._ready_at(bot) - now)
                 under_fire = 0. <= now - getattr(ai, 'last_hit_at', -999.) <= 4.0
+                enemy_aiming = self._threat_aiming_at_me(bot, chosen, now)
                 reload_wiggle = (
                     reload_left > 1.2 and not self._in_clip(bot)
+                    and enemy_aiming
                     and ai.vehicle_class in ('heavyTank', 'mediumTank')
                 )
                 if ai.difficulty != 'easy' and (under_fire or reload_wiggle):
-                    # Wiggle hull +-15..20 deg around threat bearing + brief fwd/rev rock
-                    # so enemy cannot comfortably aim at lower plate or cupola on our reload.
-                    bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])
+                    # Reactive hull wiggle only when taking fire or when an enemy barrel is
+                    # aimed at us and loaded; verify clearance before forward/reverse rocking.
+                    bx, by, bz = bot.pose.position
+                    bearing = math.atan2(goal[0] - bx, goal[2] - bz)
                     delta_front = wrap(bearing - bot.pose.yaw)
-                    phase = int(now * (1.25 + (ai.entity_id % 5) * .08)) + ai.entity_id
+                    cadence = 1.15 + (ai.entity_id % 7) * .09
+                    jitter = int(getattr(ai, 'last_hit_at', 0.) * 3.) & 3
+                    phase = int(now * cadence + math.sin(now * .7 + ai.entity_id) * .45) + ai.entity_id + jitter
                     if delta_front > .42:
                         wiggle_flags = ai.RIGHT
                     elif delta_front < -.42:
                         wiggle_flags = ai.LEFT
                     else:
                         wiggle_flags = ai.RIGHT if (phase & 1) == 0 else ai.LEFT
-                    # Add short 0.4s forward/backward rocking bursts while reloading.
                     if reload_wiggle and distance > 18.:
-                        rock = int(now * 2.2 + ai.entity_id) % 5
+                        rock = int(now * (1.9 + (ai.entity_id % 5) * .13) + ai.entity_id) % 5
                         if rock == 0:
-                            wiggle_flags |= ai.FORWARD
+                            fwd = (bx + math.sin(bot.pose.yaw) * 2.5, by, bz + math.cos(bot.pose.yaw) * 2.5)
+                            if self._maneuver_clear(bot, ai, fwd, now) and self._traffic_corridor_clear(bot, fwd):
+                                wiggle_flags |= ai.FORWARD
                         elif rock == 2:
-                            wiggle_flags |= ai.REVERSE
+                            rev = (bx - math.sin(bot.pose.yaw) * 2.5, by, bz - math.cos(bot.pose.yaw) * 2.5)
+                            if self._maneuver_clear(bot, ai, rev, now) and self._traffic_corridor_clear(bot, rev):
+                                wiggle_flags |= ai.REVERSE
                     bot.flags = wiggle_flags
                 elif ai.vehicle_class == 'heavyTank':
                     bearing = math.atan2(goal[0] - bot.pose.position[0], goal[2] - bot.pose.position[2])

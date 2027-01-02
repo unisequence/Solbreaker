@@ -4337,7 +4337,16 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             he = next((s for s in available if s.kind == 'HIGH_EXPLOSIVE'
                        and s.max_distance >= distance), None)
             threshold = 1 if controller.difficulty in ('hard', 'unicum') else 2
-            if he is not None and target.health <= he.damage * .42:
+            ws = getattr(controller, 'weakspot_effective', None)
+            he_pen_soft = (
+                he is not None
+                and controller.difficulty in ('hard', 'unicum')
+                and he.damage > base.damage * 1.12
+                and ws is not None and ws[0] == target.entity_id
+                and now < ws[1] and ws[2] is not None
+                and ws[2] <= he.power(distance) * .85
+            )
+            if he is not None and (target.health <= he.damage * .42 or he_pen_soft):
                 wanted = he
             elif controller.recent_bounces(target.entity_id, now) >= threshold:
                 # Shell.penetration is the (100m, 500m) pair, not a scalar.
