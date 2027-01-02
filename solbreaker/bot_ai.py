@@ -2278,14 +2278,20 @@ class BotDirector:
         if math.hypot(side[0]-x,side[2]-z)<3.:
             ai.passing=None;return flags
         if self._corridor_clear(bot,bot.pose.position,side):
-            # A teammate may have stopped on the passing point to cap
-            # after we chose it. Drop the stale tangent and brake before
-            # requesting a new side through the usual bounded pass check.
-            if nearest is not None:
+            # A teammate may have stopped on the old tangent to cap or
+            # pull aside for oncoming traffic. At crawling speeds a yielder
+            # can still clear the lane. If stopping takes more than half
+            # a hull length, release the tangent before reaching it.
+            if nearest is not None and other.team == bot.team and other.alive and abs(other.speed) < .5:
                 capture = getattr(self.arena, 'base_capture', None)
-                if (other.team == bot.team and other.alive and abs(other.speed) < .5
-                        and capture is not None and not capture.blocked
-                        and capture.points.get(other.entity_id, 0.) >= 1.
+                scoring = (capture is not None and not capture.blocked
+                           and capture.points.get(other.entity_id, 0.) >= 1.)
+                lease = self.traffic.leases.get(self.traffic.by_entity.get(other.entity_id))
+                parking = (lease is not None and lease.yielder == other.entity_id
+                           and lease.owner != bot.entity_id and lease.phase in ('parking', 'parked')
+                           and math.cos(other.pose.yaw - bot.pose.yaw) < -.5
+                           and braking_distance > self._traffic_size(bot)[1])
+                if ((scoring or parking)
                         and math.hypot(side[0] - other.pose.position[0], side[2] - other.pose.position[2])
                         < radius + self.navigation_for(other).radius):
                     ai.passing = None

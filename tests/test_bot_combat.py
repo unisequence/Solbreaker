@@ -22,6 +22,26 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_passing_releases_a_pullout_reserved_for_a_different_pair(self):
+        director, bot, ai, enemy = self.scene(distance=90.)
+        lead = director.arena.vehicles[201] = vehicle(201, 1, (.5, 0., 8.5))
+        key = director.traffic.by_entity[201] = (201, 202)
+        lease = director.traffic.leases[key] = SimpleNamespace(owner=202, yielder=201, phase='parking')
+        ai.passing_until = 8.
+        bot.speed = 6.
+        for phase, speed, yaw, expected in (
+                ('backout', 0., math.pi, ai.FORWARD), ('parking', 1., math.pi, ai.FORWARD),
+                ('parking', 0., 0., ai.FORWARD), ('parking', 0., math.pi, 0), ('parked', 0., math.pi, 0)):
+            lead.speed, lease.phase = speed, phase
+            lead.pose = Pose(lead.pose.position, yaw)
+            ai.passing = (.5, 0., 9.5)
+            self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 2.), expected)
+            self.assertEqual(ai.passing is None, expected == 0)
+            self.assertIs(director.traffic.leases[key], lease)
+        ai.passing = (.5, 0., 9.5)
+        bot.speed = .5
+        self.assertEqual(director._avoid(bot, enemy.pose.position, ai.FORWARD, 2.), ai.FORWARD)
+
     def test_defender_can_switch_from_a_visible_low_target_to_a_feasible_shot(self):
         from solbreaker.aiming import GunAim
 
