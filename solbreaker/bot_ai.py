@@ -2330,7 +2330,24 @@ class BotDirector:
             # just before it gains clearance, leaving both tracks idle.
             deadzone=.12 if safe else .02
             turn=TrainingBot.RIGHT if error>deadzone else TrainingBot.LEFT if error<-deadzone else 0
-            return turn|(TrainingBot.FORWARD if safe and abs(error)<.65 else 0)
+            # Keep braking through a long stop if the hull would coast
+            # up a blocked bank or a teammate starts to back into the lane.
+            if (not flags and ai.braking and bot.speed > 0.
+                    and braking_distance > 2. * self._traffic_size(bot)[1]):
+                if nearest is None:
+                    stop = nav.node((x + dx*braking_distance, y, z + dz*braking_distance))
+                    risk = (stop is not None and not nav.walkable.flat[stop]
+                            and nav.point(stop)[1] > y
+                            and abs(bot.pose.roll) > nav.actor_slopes.get(bot.entity_id, nav.slope))
+                else:
+                    # A continuing turn still carries the hull around the
+                    # obstruction. A straight run closes the gap instead.
+                    risk = (not turn and other.team == bot.team and other.alive and other.flags & ai.REVERSE
+                            and abs(other.speed) < .5 and nearest[0] < braking_distance)
+                if risk:
+                    ai.passing = None
+                    return flags
+            return turn | (ai.FORWARD if safe and abs(error) < .65 else 0)
         # Yield before contact if the passing side has no terrain clearance.
         ai.passing=None
         return flags&~TrainingBot.FORWARD

@@ -22,6 +22,43 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_passing_keeps_the_brake_when_an_ally_backs_into_the_stopping_distance(self):
+        director, bot, ai, _ = self.scene(distance=70.)
+        director.arena.vehicles[201] = vehicle(201, 1, (1., 0., 12.))
+        director.navigation.footprints[201] = (.8, 1.6)
+        ai.passing = (1.5, 0., 14.5)
+        ai.passing_until = 8.
+        bot.speed = 8.3
+        director.arena._training_bot_braking_acceleration = lambda _: 3.5
+        flags = ai.controls(bot.pose, ai.passing, 1., closing_speed=bot.speed,
+                            braking_acceleration=3.5, stop_distance=.5)
+        self.assertEqual(flags, 0)
+        self.assertTrue(director._avoid(bot, ai.passing, flags, 1.) & ai.FORWARD)
+        director.arena.vehicles[201].flags = ai.REVERSE
+        ai.passing = (-4., 0., 14.5)
+        self.assertEqual(director._avoid(bot, ai.passing, flags, 1.), ai.FORWARD | ai.LEFT)
+        ai.passing = (1.5, 0., 14.5)
+        self.assertEqual(director._avoid(bot, ai.passing, flags, 1.), 0)
+        self.assertIsNone(ai.passing)
+
+    def test_passing_keeps_the_brake_on_a_cross_slope_before_a_bank(self):
+        director, bot, ai, _ = self.scene(distance=70.)
+        ai.passing_until = 8.
+        director.navigation.walkable[35:, :] = False
+        director.navigation.heights[35:, :] = 2.
+        director.navigation.actor_slopes[bot.entity_id] = .11
+        bot.pose = Pose(bot.pose.position, 0., roll=.15)
+        director.navigation._update_edges()
+        director.arena._training_bot_braking_acceleration = lambda _: 3.5
+        for speed, expected in ((8.3, 0), (0., ai.FORWARD)):
+            ai.passing = (.5, 0., 14.5)
+            bot.speed = speed
+            flags = ai.controls(bot.pose, ai.passing, 1., closing_speed=speed,
+                                braking_acceleration=3.5, stop_distance=.5)
+            self.assertEqual(flags, expected)
+            self.assertEqual(director._avoid(bot, ai.passing, flags, 1.), expected)
+            self.assertEqual(ai.passing is None, speed > 0.)
+
     def test_support_to_stop_a_retreat_depends_on_whether_it_has_started(self):
         director, bot, ai, enemy = self.scene(distance=45.)
         ai.vehicle_class = 'mediumTank'
