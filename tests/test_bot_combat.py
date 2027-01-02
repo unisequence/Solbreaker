@@ -22,6 +22,45 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_idle_tank_off_the_grid_does_not_inherit_a_nearby_pocket(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        nav.walkable[18:29, 17:24] = False
+        nav.walkable[21:28, 19:22] = True
+        nav._update_edges()
+        origin = bot.pose.position
+        self.assertFalse(nav.walkable.flat[nav.node(origin)])
+        self.assertFalse(nav.formation_component(nav.start_component(origin)))
+        director._rear_clear = Mock(return_value=True)
+        director._margin_escape = Mock(side_effect=AssertionError('off-grid recovery already checked'))
+        dest = (.5, 0., 40.5)
+        self.assertIsNone(director._check_anti_stall(bot, ai, dest, False, 1.))
+        self.assertTrue(director._check_anti_stall(bot, ai, dest, False, 12.) & ai.REVERSE)
+
+    def test_idle_tank_can_leave_a_pocket_with_internal_edges(self):
+        director, bot, ai, _ = self.scene()
+        nav = director.navigation
+        nav.radius = 3.
+        nav.walkable[18:29, 17:24] = False
+        nav.walkable[21:28, 19:22] = True
+        nav.walkable[20, 20] = True
+        nav._update_edges()
+        origin = bot.pose.position
+        self.assertTrue(nav.pocket_dead_end(nav.node(origin)))
+        self.assertFalse(nav.pocket_dead_end(nav.node((.5, 0., 2.5))))
+        director.arena.world._static_rays = Mock(return_value=[(-1, 0, 1.)] * 3)
+        dest = (.5, 0., 40.5)
+        self.assertIsNone(director._margin_escape(bot, ai, 1.))
+        self.assertIsNone(nav.request(bot.entity_id, origin, dest))
+        self.assertIsNone(director._check_anti_stall(bot, ai, dest, False, 1.))
+        self.assertIsNone(director._check_anti_stall(bot, ai, dest, False, 5.))
+        self.assertEqual(director._check_anti_stall(bot, ai, dest, False, 12.), ai.FORWARD)
+        goal = director._margin_escape(bot, ai, 12.2)
+        self.assertAlmostEqual(goal[2], origin[2] + 3. * nav.radius)
+        self.assertEqual(nav.start_component(goal), nav.start_component(dest))
+        self.assertFalse(ai.recovery_replan)
+        director.arena.world._static_rays.assert_called_once()
+
     def test_passing_releases_a_pullout_reserved_for_a_different_pair(self):
         director, bot, ai, enemy = self.scene(distance=90.)
         lead = director.arena.vehicles[201] = vehicle(201, 1, (.5, 0., 8.5))

@@ -1776,6 +1776,14 @@ class BotDirector:
         ai.stall_anchor = (bx, bz)
         ai.stall_since = now
         self.stats['anti_stalls'] += 1
+        # At a dead end the only edge can lead back into the same pocket.
+        # Let vehicles with room to manoeuvre use normal recovery instead.
+        nav = self.navigation_for(bot)
+        if nav is not None and nav.pocket_dead_end(nav.node(bot.pose.position)):
+            exit_point = self._margin_escape(bot, ai, now, leave_pocket=True)
+            if exit_point is not None:
+                braking = self.arena._training_bot_braking_acceleration(bot)
+                return self._drive_margin(bot, ai, exit_point, now, braking)
         # If rear is blocked, pivot toward the widest open lane instead of stalling on REVERSE->0.
         if self.navigation is not None and not self._rear_clear(bot, 1.5):
             fan = self._fan_scan_180(bot, ai, now, reach=14.)
@@ -2034,13 +2042,18 @@ class BotDirector:
             if abs(oy-y)<4. and -distance-length<forward<0 and abs(lateral)<width:return False
         return True
 
-    def _margin_escape(self, bot, ai, now):
+    def _drive_margin(self, bot, ai, point, now, braking):
+        flags = ai.controls(bot.pose, point, now, closing_speed=abs(bot.speed),
+                            braking_acceleration=braking, stop_distance=.5)
+        return self._avoid(bot, point, flags, now)
+
+    def _margin_escape(self, bot, ai, now, *, leave_pocket=False):
         """Leave a conservative disc margin toward the nearest clear walkable heading."""
         nav=self.navigation_for(bot);node=nav.node(bot.pose.position)
         # A patch of disconnected cells along the checked corridor is
         # not the end of the escape. Keep the original time limit.
         active = ai.margin_goal if now < ai.margin_until else None
-        if node is None or nav.has_exit(node, toward=active, actor=bot):
+        if node is None or (not leave_pocket and nav.has_exit(node, toward=active, actor=bot)):
             ai.margin_goal=None
             return None
         x,y,z=bot.pose.position
@@ -2061,6 +2074,8 @@ class BotDirector:
             for distance in (nav.radius*2.,nav.radius*3.):
                 end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
                 if target is None or not nav.has_exit(target):continue
+                if leave_pocket and not nav.formation_node(target):
+                    continue
                 end=(end[0],nav.point(target)[1],end[2])
                 if not self._traffic_corridor_clear(bot,end):continue
                 ray_checks+=1
@@ -2873,9 +2888,7 @@ class BotDirector:
             ai.clear_cover()
             self._reset_maneuver(ai)
             ai.firing_position=None
-            flags=ai.controls(bot.pose,escape,now,closing_speed=abs(bot.speed),
-                braking_acceleration=braking,stop_distance=.5)
-            bot.flags=self._avoid(bot,escape,flags,now)
+            bot.flags = self._drive_margin(bot, ai, escape, now, braking)
             return
         if ai.recovery_replan:
             # A short back-out can still rejoin the current immutable route.

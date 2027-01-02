@@ -834,6 +834,15 @@ class Navigation:
         self._objective_goals[key] = target
         return target
 
+    def formation_node(self, node):
+        """Check the occupied cell itself, without snapping across a gap."""
+        return self.formation_component(self._component[node])
+
+    def pocket_dead_end(self, node):
+        """One local exit, confined to a disconnected strip of ground."""
+        return (node is not None and self._edges_mv[node].bit_count() == 1
+                and not self.formation_node(node))
+
     def formation_component(self, label):
         """Use the same small-island cutoff as route requests at spawn time."""
         minimum = min(500, self._component_sizes.get(self._main_component, 0) // 4)
