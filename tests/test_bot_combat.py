@@ -22,6 +22,53 @@ def vehicle(entity, team, position):
 
 
 class CombatManeuverTests(unittest.TestCase):
+    def test_support_to_stop_a_retreat_depends_on_whether_it_has_started(self):
+        director, bot, ai, enemy = self.scene(distance=45.)
+        ai.vehicle_class = 'mediumTank'
+        director.arena.vehicles[301] = vehicle(301, 2, (2., 0., 48.))
+        ai.visible.add(301)
+        director.arena.vehicles[201] = vehicle(201, 1, (12., 0., 5.))
+
+        def retreat(t):
+            return director._drive_retreat(bot, ai, enemy.pose.position, t, 12.)
+
+        self.assertIsNone(retreat(1.))
+        ai.retreat_until = 1.5
+        self.assertTrue(retreat(1.1) & ai.REVERSE)
+        director.arena.vehicles[202] = vehicle(202, 1, (-12., 0., 5.))
+        self.assertIsNone(retreat(1.2))
+        ai.last_hit_at = 1.2
+        self.assertTrue(retreat(1.3) & ai.REVERSE)
+        ai.visible.remove(301)
+        self.assertIsNone(retreat(1.4))
+
+    def test_retreat_does_not_reverse_yaw_and_thrust_together_at_a_blind_bend(self):
+        director, bot, ai, enemy = self.scene(distance=45.)
+        ai.vehicle_class = 'heavyTank'
+        director.arena.vehicles[301] = vehicle(301, 2, (2., 0., 48.))
+        ai.visible.add(301)
+        for eid in ai.visible:
+            foe = director.arena.vehicles[eid]
+            foe.pose = Pose(foe.pose.position, math.pi)
+        bot.pose = Pose(bot.pose.position, -1.15)
+        bot.speed = -.2
+        bot.flags = director._drive_retreat(bot, ai, enemy.pose.position, 1., 12.)
+        self.assertEqual(bot.flags, ai.REVERSE | ai.LEFT)
+        director.navigation.walkable[16, :] = False
+        director.navigation._update_edges()
+        director._fan_scan_180 = lambda *a, **k: [(-1.5, 18.)]
+        self.assertEqual(director._drive_retreat(bot, ai, enemy.pose.position, 1.1, 12.), ai.RIGHT)
+        bot.pose = Pose(bot.pose.position, -.8)
+        self.assertEqual(director._drive_retreat(bot, ai, enemy.pose.position, 1.12, 12.), ai.LEFT | ai.FORWARD)
+        bot.pose = Pose(bot.pose.position, -1.15)
+        bot.reload_at = 0.
+        self.assertEqual(director._drive_retreat(bot, ai, enemy.pose.position, 1.15, 12.), ai.LEFT | ai.FORWARD)
+        bot.reload_at = 20.
+        third = director.arena.vehicles[302] = vehicle(302, 2, (.5, 0., 44.))
+        third.pose = Pose(third.pose.position, math.pi)
+        ai.visible.add(302)
+        self.assertEqual(director._drive_retreat(bot, ai, enemy.pose.position, 1.2, 12.), ai.LEFT | ai.FORWARD)
+
     def test_idle_tank_off_the_grid_does_not_inherit_a_nearby_pocket(self):
         director, bot, ai, _ = self.scene()
         nav = director.navigation

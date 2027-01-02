@@ -1665,7 +1665,7 @@ class BotDirector:
 
     def _drive_retreat(self, bot, ai, threat, now, braking):
         """Reverse out of a 1v2/1v3 ambush when outnumbered with no nearby ally support."""
-        if ai.difficulty == 'easy' or ai.vehicle_class == 'AT-SPG':
+        if ai.difficulty == 'easy' or ai.vehicle_class == 'AT-SPG' or len(ai.visible) < 2:
             return None
         nav = self.navigation_for(bot)
         if nav is None:
@@ -1679,24 +1679,26 @@ class BotDirector:
         if n_vis < 2:
             return None
         bx, by, bz = bot.pose.position
-        near_allies = sum(
-            1 for v in a.vehicles.values()
-            if (v.entity_id != bot.entity_id and v.alive and v.team == bot.team
-                and math.hypot(v.pose.position[0] - bx, v.pose.position[2] - bz) <= 55.)
-        )
-        hp_ratio = getattr(bot, 'health', 1000) / max(1., float(getattr(bot, 'max_health', 1000) or 1000))
         reloading = bot.reload_at > now + 1.2 and getattr(bot, 'clip', 0) == 0
-        pname = getattr(getattr(ai, 'personality', None), 'name', 'brawler')
-        under_focus = 0. <= now - getattr(ai, 'last_hit_at', -999.) <= 3.0
-        if near_allies >= n_vis and not under_focus:
-            return None
-        should_retreat = (
-            (n_vis >= 3 and near_allies == 0)
-            or (n_vis >= 2 and near_allies == 0 and (hp_ratio < .65 or reloading or pname != 'brawler'))
-            or (under_focus and (n_vis >= 2 or hp_ratio < .40))
-        )
-        if not should_retreat and now >= getattr(ai, 'retreat_until', 0.):
-            return None
+        under_focus = 0. <= now - getattr(ai, 'last_hit_at', -999.) <= 3.
+        if not under_focus:
+            # One supporter prevents a new retreat. Once moving, wait for
+            # enough support to match the attackers before breaking off.
+            continuing = now < ai.retreat_until
+            needed = n_vis if continuing else 1
+            for ally in a.vehicles.values():
+                if ally.team != bot.team or not ally.alive or ally.entity_id == bot.entity_id:
+                    continue
+                x, _, z = ally.pose.position
+                if math.hypot(x - bx, z - bz) <= 55.:
+                    needed -= 1
+                    if not needed:
+                        return None
+            if (not continuing and n_vis == 2 and not reloading
+                    and getattr(getattr(ai, 'personality', None), 'name', 'brawler') == 'brawler'):
+                hp = getattr(bot, 'health', 1000)
+                if hp / max(1., float(getattr(bot, 'max_health', 1000) or 1000)) >= .65:
+                    return None
         # Compute retreat direction away from the average visible enemy vector.
         ex = sum(v.pose.position[0] for v in vis_enemies) / n_vis
         ez = sum(v.pose.position[2] for v in vis_enemies) / n_vis
@@ -1736,6 +1738,17 @@ class BotDirector:
                     self.stats['tactical_retreats'] += 1
                     flags = ai.controls(bot.pose, esc, now, closing_speed=max(0., bot.speed),
                                         braking_acceleration=braking, stop_distance=1.)
+                    # Against two guns a reloading heavy can finish
+                    # squaring up instead of reversing yaw and thrust.
+                    # Against a larger group keep the escape lane.
+                    if (ai.vehicle_class == 'heavyTank' and reloading and n_vis == 2
+                            and bot.flags & ai.REVERSE and flags & ai.FORWARD
+                            and abs(bot.speed) <= ai.BRAKING_RELEASE_SPEED
+                            and bot.flags & flags & (ai.LEFT | ai.RIGHT)
+                            and all(not self._enemy_looking_away(bot, v.entity_id) for v in vis_enemies)):
+                        err = wrap(enemy_ang - bot.pose.yaw)
+                        if 0. < math.cos(err) < .55:
+                            return ai.RIGHT if err > 0. else ai.LEFT
                     return self._avoid(bot, esc, flags, now)
         return None
 
