@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.4
+
+- **USSR Object 430 -> Object 430U WoT PC branch & importer upgrades** (`solbreaker/wot_pc.py`, `solbreaker/desktop_wot_pc.py`):
+  - Added the 7th WoT PC vehicle branch: **Object 430 -> Object 430U** (`ussr-430u`, placed on `tree_row=9` above T-44 with 122 mm sound, stock modules, bone-bound roadwheels via `use_wheel_bones`, and split recoil mantlet via `recoil_mask_depth`).
+  - Added optional package cache retention (`SOLBREAKER_KEEP_WOT_CACHE=1` + GUI checkbox), `PATH` fallback for `DepotDownloader`, `shared_content` package inclusion for Object 430, and cleared stale Steam error text in the import dialog.
+- **Rust bot navigation, real-player heatmaps & Bot AI combat overhaul** (`solbreaker/native/physics_core/`, `solbreaker/native_navigation.py`, `solbreaker/bot_navigation.py`, `solbreaker/bot_heatmap.py`, `solbreaker/bot_ai.py`, `solbreaker/bot_traffic.py`, `solbreaker/assets/player_heatmaps.json.gz`):
+  - Ported bot navigation primitives to Rust (`physics_core`): `12×` faster nav-grid rasterization, `22×` faster landmark Dijkstra fields, `5×` faster OBJ collision export, directed cell A* within the arena budget, and per-hull clearance grids (`light` / `medium` / `heavy`) with bend smoothing (−40% ally collisions and −21% CPU p99 in evaluation runs).
+  - Bundled real-player tactical heatmaps (`player_heatmaps.json.gz`) covering 32 Blitz maps, gated by frontline band progress.
+  - Hardened navigation and capture behavior (`exp/bot-polish`, `exp/bot-navmesh-v2`): crushable prop planning, dead-end pocket recovery, oncoming pullout braking, capture-progress preservation, pinned scout gun-limit targeting, and improved stall escape.
+  - Upgraded bot combat behavior and body language: prebattle turret fidget and lively travel scans, cached vehicle armor/mass profiles, armor-aware turret angling (only ≥140 mm side-armored boxy turrets) and cupola gun-blocking at close range, reactive hull wiggle gated by enemy aim/reload and corridor clearance, HE/HESH switching against soft weakspot armor, track shots against moving targets, opportunistic mass/finisher ramming, close-quarters clinch (facehug / casemate sidehug), side-armored heavy bait peeks, and healthy-heavy bodyblocking for one-shot allies.
+- **15v15 Arena performance & startup latency** (`solbreaker/arena.py`, `solbreaker/arena_mad_games.py`, `solbreaker/bot_roster.py`, `solbreaker/dava_scene.py`, `solbreaker/native/physics_core/src/world.rs`):
+  - Refactored `_drive_steps` into direct `_drive_prepare` / `_drive_finish` paths with hoisted per-tick invariants (3× faster Python drive step), combined crew scans in `_consumables`, and staggered periodic spotting rechecks on 15v15 (`len(living) > 16`) so 30-tank battles hold `1.000×` real-time without frame drops.
+  - Accelerated spotting/visibility ray queries in Rust (early stop on first exposed point and face-hit coherence), prewarmed the bot roster catalog, switched YAML loading to `CSafeLoader`, and optimized the `dava_scene` KeyedArchive parser.
+- **Fixes** (`solbreaker/garage.py`, `solbreaker/native_rooms.py`, `solbreaker/progression.py`, `solbreaker/market.py`, `solbreaker/news.py`, `solbreaker/dava_scene.py`):
+  - Fixed `NameError` in `GarageStore.buy_vehicle` when purchasing vehicles for credits (#41).
+  - Fixed training room `Not Ready` (`cmd 403`) rejecting `numbers[0] == 0` and unlocked the `AC Wedge` (`Oth61_Pz_VM_Set`) root in starter mode.
+  - Fixed Premium offer sprite blur (`Banner+50`), cleared `starter_mode` on `unlock_all`, handled `/id/signin/token/` SSO redirects in popup news links, and preserved `Archive.value()` subclass dispatch in `dava_scene`.
+
+### Русский
+
+- **Ветка СССР Объект 430 -> Объект 430У из WoT PC и улучшения импортёра** (`solbreaker/wot_pc.py`, `solbreaker/desktop_wot_pc.py`):
+  - Добавлена 7-я ветка из WoT PC: **Объект 430 -> Объект 430У** (`ussr-430u`, расположена в строке `tree_row=9` над Т-44, звук 122 мм, стоковые модули, привязка катков к костям `use_wheel_bones` и разделение маски орудия `recoil_mask_depth`).
+  - Добавлено сохранение кэша пакетов WoT PC (`SOLBREAKER_KEEP_WOT_CACHE=1` + галочка в интерфейсе), поиск `DepotDownloader` в `PATH`, подхват `shared_content` для Об. 430 и очистка старой ошибки Steam в диалоге.
+- **Навигация ботов на Rust, тепловые карты игроков и переработка боевого ИИ** (`solbreaker/native/physics_core/`, `solbreaker/native_navigation.py`, `solbreaker/bot_navigation.py`, `solbreaker/bot_heatmap.py`, `solbreaker/bot_ai.py`, `solbreaker/bot_traffic.py`, `solbreaker/assets/player_heatmaps.json.gz`):
+  - Ключевые алгоритмы навигации перенесены в Rust (`physics_core`): растеризация сетки быстрее в `12×`, поля ориентиров Дейкстры в `22×`, экспорт OBJ-коллизий в `5×`, направленный клеточный A* в бюджете арены и раздельные clearance-сетки под габариты ЛТ/СТ/ТТ со сглаживанием поворотов (−40% столкновений союзников и −21% CPU p99 на тестовых прогонах).
+  - Встроены реальные тепловые карты позиций игроков (`player_heatmaps.json.gz`) для 32 карт Blitz с привязкой к линии фронта.
+  - Устранены типовые застревания и срывы захвата (`exp/bot-polish`, `exp/bot-navmesh-v2`): прокладка маршрутов через разрушаемые объекты, выход из тупиковых карманов, торможение перед встречными объездами, сохранение прогресса захвата и стрельба зажатых ЛТ в пределах УВН.
+  - Обновлена боевая часть и язык тела ботов: осмотр башней до боя и на марше, кэшированные профили брони/массы, умный отворот башни (только толстые коробки с бортом ≥140 мм) и прикрытие лючка пушкой вблизи, реактивные мансы под чужой ствол с проверкой коридора, переключение на ОФ/HESH по картону, выстрелы в каток по движущейся цели, таран по массе/добиванию, клинч (facehug / sidehug ПТ), байт на выстрел на крепких ТТ и прикрытие шотного союзника корпусом.
+- **Производительность 15 на 15 и скорость запуска** (`solbreaker/arena.py`, `solbreaker/arena_mad_games.py`, `solbreaker/bot_roster.py`, `solbreaker/dava_scene.py`, `solbreaker/native/physics_core/src/world.rs`):
+  - Переписан цикл `_drive_steps` (`_drive_prepare` / `_drive_finish`, 3× ускорение Python-драйва), ускорены `_consumables` и разнесён по фазам периодический пересчёт засвета в 15 на 15 (`len(living) > 16`) — бои 30 танков идут ровно в `1.000×` реального времени без просадок.
+  - Ускорены лучи видимости и засвета в Rust, добавлен прогрев каталога ботов, включён YAML `CSafeLoader` и оптимизирован парсер `dava_scene`.
+- **Исправления** (`solbreaker/garage.py`, `solbreaker/native_rooms.py`, `solbreaker/progression.py`, `solbreaker/market.py`, `solbreaker/news.py`, `solbreaker/dava_scene.py`):
+  - Исправлен `NameError` в `GarageStore.buy_vehicle` при покупке техники за кредиты (#41).
+  - Исправлено снятие готовности (`cmd 403`) в тренировочной комнате и разблокировка корня `AC Wedge` (`Oth61_Pz_VM_Set`) в стартовом режиме.
+  - Исправлено размытие баннера премиум-предложений (`Banner+50`), сброс `starter_mode` при `unlock_all`, обработка SSO-редиректов `/id/signin/token/` в новостях и диспетчеризация `Archive.value()` в `dava_scene`.
+
 ## 0.9.3
 
 - **Zero-Start progression, Daily Quests, Premium Account & Daily ×2** (`solbreaker/profile.py`, `solbreaker/progression.py`, `solbreaker/quests.py`, `solbreaker/market.py`, `solbreaker/battle_rewards.py`, `solbreaker/garage.py`, `solbreaker/base.py`):
