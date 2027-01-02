@@ -5063,15 +5063,28 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 eid = vehicle.entity_id
                 rack = self.ammo_racks.get(eid)
                 new_ammo = rack.reload_speed_factor if rack is not None else 1.
-                new_crew = self._crew_role_factor(vehicle, 'loader')
+                crew = self.crews.get(eid)
+                if not crew:
+                    new_crew = 1.
+                    gunner_factor = 1.
+                else:
+                    new_crew = 1.
+                    gunner_factor = 1.
+                    for person in crew.values():
+                        if person.injured:
+                            roles = person.spec.roles
+                            if 'loader' in roles:
+                                new_crew = .5
+                            if 'gunner' in roles:
+                                gunner_factor = .5
                 engine = self.engines.get(eid)
                 want_eng = engine.power_factor if engine is not None else 1.
                 if (new_ammo == self.applied_ammo_reload_factors.get(eid, 1.)
                         and new_crew == self.applied_crew_reload_factors.get(eid, 1.)
                         and vehicle.engine_factor == want_eng
-                        and vehicle.gun.yaw_factor == self._crew_role_factor(vehicle, 'gunner')
+                        and vehicle.gun.yaw_factor == gunner_factor
                         and vehicle.gun.pitch_factor == 1.):
-                    if sync_movable:
+                    if sync_movable and getattr(vehicle.definition, 'armor_states_controller', None) is not None:
                         self._sync_movable_armor(vehicle, now)
                     vehicle.consumable_clock = now
                     return
@@ -5342,6 +5355,8 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
 
     def _sync_movable_armor(self, vehicle, now):
         """Publish a changed ArmorMover controller state at its sim timestamp."""
+        if getattr(getattr(vehicle, 'definition', None), 'armor_states_controller', None) is None:
+            return
         # Reserved scenario slots are parked at zero HP. On Titan H-Nd this
         # would trigger the low-health plates (and sound) before createEntity.
         if (vehicle.entity_id in getattr(self, 'practice_slots', ())
@@ -6691,83 +6706,106 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             return done.value
         raise RuntimeError('Drive yielded more than one movement request')
 
-    def _drive_steps(self, vehicle, dt, now):
-        initial_yaw = vehicle.pose.yaw
-        airborne = self._vehicle_airborne(vehicle)
-        self._update_airborne_control_episode(vehicle, airborne, now)
-        self._observe_landing(vehicle, now)
-        player = self.players.get(vehicle.account_id)
+    def _drive_tick_ctx(self, dt):
+        world = self.world
+        ground_mode = bool(world is not None and getattr(world, 'experimental_ground_impacts', False))
+        gravity = getattr(world, 'GRAVITY', None) if world is not None else None
+        has_gravity = (isinstance(gravity, (int, float)) and not isinstance(gravity, bool)
+                       and math.isfinite(gravity) and gravity > 0)
+        football = getattr(self, 'football_rules', None) is not None
+        effort_fn = getattr(world, 'set_drive_effort', None) if world is not None else None
+        if not callable(effort_fn):
+            effort_fn = None
+        drive_pitch_fn = getattr(world, 'drive_pitch', None) if world is not None else None
+        if not callable(drive_pitch_fn):
+            drive_pitch_fn = None
+        ground_yaw_decay = math.exp(-world.GROUND_YAW_DAMPING * dt) if ground_mode else 1.
+        ground_lateral_grip = getattr(world, 'GROUND_LATERAL_GRIP', 17.658) if world is not None else 17.658
+        has_boss_traps = bool(self.boss_effects is not None and self.boss_effects.traps and world is not None)
+        mad_active_mode = bool(self.mad_games_mode or self.range_abilities or self.sense_match)
+        return (world, ground_mode, gravity, has_gravity, football, effort_fn, drive_pitch_fn,
+                ground_yaw_decay, ground_lateral_grip, has_boss_traps, mad_active_mode)
+
+    def _drive_prepare(self, vehicle, dt, now, ctx):
+        (world, ground_mode, gravity, has_gravity, football, effort_fn, drive_pitch_fn,
+         ground_yaw_decay, ground_lateral_grip, has_boss_traps, mad_active_mode) = ctx
+        eid = vehicle.entity_id
+        pose = vehicle.pose
+        initial_yaw = pose.yaw
+        sin_y = math.sin(initial_yaw)
+        cos_y = math.cos(initial_yaw)
+        motion_state = world.motion[eid] if world is not None else None
+        airborne = bool(motion_state is not None and not motion_state.grounded)
+        if airborne or vehicle.airborne_control_active:
+            self._update_airborne_control_episode(vehicle, airborne, now)
+        if airborne or eid in self._landing_airborne_since:
+            self._observe_landing(vehicle, now)
         controlled = self._player_attached(vehicle)
-        ground_mode = (self.world is not None and
-                       getattr(self.world, 'experimental_ground_impacts', False))
         flags = (self._active_control_flags(vehicle, now)
                  if controlled or not ground_mode else 0)
-        pull = (self.boss_effects.pull(vehicle.team, vehicle.pose.position,
-                                  getattr(vehicle.definition, 'mass', big_boss.BLAST_REFERENCE_MASS),
+        defn = vehicle.definition
+        pull = (self.boss_effects.pull(vehicle.team, pose.position,
+                                  getattr(defn, 'mass', big_boss.BLAST_REFERENCE_MASS),
                                   now=now)
-                if self.boss_effects is not None and self.boss_effects.traps and vehicle.alive and self.world
-                else None)
+                if has_boss_traps and vehicle.alive else None)
+        trap_response = 0.
         if pull is not None:
             trap_response = -math.expm1(-big_boss.TRAP_RESPONSE*dt)
             if airborne:
-                vx, _, vz = self.world.motion[vehicle.entity_id].velocity
-                self.world.add_flight_velocity(vehicle.entity_id,
+                vx, _, vz = motion_state.velocity
+                world.add_flight_velocity(eid,
                     ((pull[0]-vx)*trap_response, 0., (pull[1]-vz)*trap_response))
-        if ((self.gravity_mode or getattr(self, 'football_rules', None) is not None
-                or (self.world is not None and getattr(self.world.motion[vehicle.entity_id], 'protect_jump_landing', False)))
-                and airborne and vehicle.alive):
+        if (airborne and vehicle.alive and (self.gravity_mode or football
+                or (motion_state is not None and getattr(motion_state, 'protect_jump_landing', False)))):
             self._gravity_air_control(vehicle, flags, dt)
         turn = int(bool(flags&8))-int(bool(flags&4))
         forward = int(bool(flags&1))-int(bool(flags&2))
         if forward<0:
             turn = -turn
-        ground_motion = (self.world.ground_motion.get(vehicle.entity_id)
+        ground_motion = (world.ground_motion.get(eid)
                          if ground_mode and not airborne else None)
         ground_motion_active = bool(ground_motion and ground_motion.active
                                     and ground_motion.velocity is not None)
         if ground_motion_active:
-            forward_axis = (math.sin(vehicle.pose.yaw), math.cos(vehicle.pose.yaw))
-            vehicle.speed = (ground_motion.velocity[0]*forward_axis[0]
-                             + ground_motion.velocity[1]*forward_axis[1])
-        left_broken = bool(getattr(vehicle.tracks.get('chassis_track_L'),'broken',False))
-        right_broken = bool(getattr(vehicle.tracks.get('chassis_track_R'),'broken',False))
+            gv = ground_motion.velocity
+            vehicle.speed = gv[0]*sin_y + gv[1]*cos_y
+        tracks = vehicle.tracks
+        t_l = tracks.get('chassis_track_L')
+        t_r = tracks.get('chassis_track_R')
+        left_broken = bool(t_l is not None and t_l.broken)
+        right_broken = bool(t_r is not None and t_r.broken)
         broken = left_broken or right_broken
-        track_motion = self._track_drive_motion.get(vehicle.entity_id)
+        track_motion = self._track_drive_motion.get(eid)
         if airborne:
-            # Re-seed from the physical landing velocity, never a stale
-            # pre-flight planar episode. No contact damping acts in flight.
-            self._track_drive_motion.pop(vehicle.entity_id,None)
+            self._track_drive_motion.pop(eid,None)
             track_motion = None
         elif broken and track_motion is None:
-            fx,fz = math.sin(vehicle.pose.yaw),math.cos(vehicle.pose.yaw)
-            physical = self.world.motion[vehicle.entity_id].velocity if self.world else (0.,0.,0.)
-            lateral = physical[0]*fz-physical[2]*fx
+            physical = motion_state.velocity if motion_state is not None else (0.,0.,0.)
+            lateral = physical[0]*cos_y-physical[2]*sin_y
             velocity = (ground_motion.velocity if ground_motion_active else
-                        (fx*vehicle.speed+fz*lateral,fz*vehicle.speed-fx*lateral))
-            yaw_rate = self._track_drive_yaw_rates.get(vehicle.entity_id,0.)
+                        (sin_y*vehicle.speed+cos_y*lateral,cos_y*vehicle.speed-sin_y*lateral))
+            yaw_rate = self._track_drive_yaw_rates.get(eid,0.)
             if ground_motion_active:
-                yaw_rate = ground_motion.yaw_rate+self._track_drive_track_rates.get(vehicle.entity_id,0.)
+                yaw_rate = ground_motion.yaw_rate+self._track_drive_track_rates.get(eid,0.)
             track_motion = TrackDriveMotion(velocity,yaw_rate)
-            self._track_drive_motion[vehicle.entity_id] = track_motion
-        else:
-            if track_motion is not None and ground_motion_active:
-                track_motion.velocity = ground_motion.velocity
-                track_motion.yaw_rate = ground_motion.yaw_rate
+            self._track_drive_motion[eid] = track_motion
+        elif track_motion is not None and ground_motion_active:
+            track_motion.velocity = ground_motion.velocity
+            track_motion.yaw_rate = ground_motion.yaw_rate
         if track_motion is not None:
-            fx,fz = math.sin(vehicle.pose.yaw),math.cos(vehicle.pose.yaw)
-            vehicle.speed = track_motion.velocity[0]*fx+track_motion.velocity[1]*fz
-        # Broken-belt contact owns its own momentum; flight owns Bullet's.
+            tv = track_motion.velocity
+            vehicle.speed = tv[0]*sin_y+tv[1]*cos_y
         if broken or track_motion is not None:
-            self._landing_skids.pop(vehicle.entity_id,None)
-        landing = None if airborne else self._landing_skids.get(vehicle.entity_id)
+            self._landing_skids.pop(eid,None)
+        landing = None if airborne else self._landing_skids.get(eid)
         if landing is not None:
             if ground_motion_active:
                 landing.velocity = ground_motion.velocity
-            vehicle.speed = (landing.velocity[0]*math.sin(vehicle.pose.yaw)
-                             + landing.velocity[1]*math.cos(vehicle.pose.yaw))
+            lv = landing.velocity
+            vehicle.speed = lv[0]*sin_y + lv[1]*cos_y
         previous_speed = vehicle.speed
-        internal_fwd = float(getattr(vehicle.definition, 'internal_track_forward', 0.0) or 0.0)
-        internal_bwd = float(getattr(vehicle.definition, 'internal_track_backward', 0.0) or 0.0)
+        internal_fwd = float(getattr(defn, 'internal_track_forward', 0.0) or 0.0) if broken else 0.0
+        internal_bwd = float(getattr(defn, 'internal_track_backward', 0.0) or 0.0) if broken else 0.0
         emergency_drive = False
         if broken:
             turn = 0
@@ -6777,51 +6815,44 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 emergency_drive = True
             else:
                 forward = 0
-        engine = self.engines.get(vehicle.entity_id)
+        engine = self.engines.get(eid)
         engine_off = bool(getattr(vehicle, '_engine_off', False))
-        if (engine is not None and engine.destroyed) or engine_off:
-            # A destroyed or shut-down engine is immobilized on the ground. In flight,
-            # retain Bullet's existing momentum/gravity path without a snap.
+        engine_dead = (engine is not None and engine.destroyed) or engine_off
+        if engine_dead:
             forward = turn = 0
             emergency_drive = False
             if vehicle.alive and not airborne and not ground_motion_active and landing is None:
                 vehicle.speed = 0.
-        # Held track input still drives engine audio during flight.
         drive_mask = flags & 15 if forward or turn else 0
-        vehicle.engine_mode = ((0,0) if not vehicle.alive or (engine is not None and engine.destroyed) or engine_off
+        vehicle.engine_mode = ((0,0) if not vehicle.alive or engine_dead
                                else (3,drive_mask) if drive_mask else (1,0))
         track_yaw_delta = yaw_delta = drive_acceleration = 0.
         planar_displacement = planar_velocity = None
         damped_ground_yaw_rate = 0.
         instant_brake = False
+        target = 0.
+        mobility = None
+        sandbox_stats = getattr(vehicle, 'sandbox_stats', None)
         if not airborne:
-            assets = self.world.assets_for(vehicle.entity_id) if self.world else None
-            pitch = self._drive_pitch(vehicle)
+            assets = world.assets_for(eid) if world is not None else None
+            pitch = drive_pitch_fn(eid) if drive_pitch_fn is not None else pose.pitch
             surface_cos = max(.05, math.cos(pitch))
             mobility = self._terrain_mobility(vehicle)
-            # Timed speed biases add once to the permanent caps (which already
-            # carry gear oil); shared assets and the definition are never changed.
-            # The pinned client exposes crew injury state. The official client
-            # support rule explicitly halves a shell-shocked driver's top speed;
-            # it does not provide a numeric acceleration or turn-rate multiplier.
-            # Apply only the documented cap here. The factor is queried from the
-            # per-vehicle CrewState on every fixed step, so a medkit restores the
-            # current drive without mutating shared assets.
             driver_factor = self._drive_speed_factor(vehicle)
             top_forward = ((assets.forward_speed if assets else 11.5) + vehicle.forward_speed_bias) * driver_factor
+            rev_bonus = sandbox.stat_bonus(vehicle, sandbox.STAT_REVERSE) if sandbox_stats else 1.
             top_reverse = (((assets.reverse_speed if assets else 5.) + vehicle.reverse_speed_bias) *
-                           driver_factor * sandbox.stat_bonus(vehicle, sandbox.STAT_REVERSE))
-            if getattr(self, 'football_rules', None) is not None:
+                           driver_factor * rev_bonus)
+            if football:
                 top_forward *= 1.45
                 top_reverse *= 1.55
             if emergency_drive:
                 top_forward *= internal_fwd
                 top_reverse *= internal_bwd
             target = forward*(top_forward if forward>0 else top_reverse)*surface_cos
-            # Turn rate takes only the timed rotation factor, never the engine one.
             turn_rate = ((assets.rotation_speed if assets else math.radians(35))
                          *vehicle.effective_hull_rotation_factor*mobility.turn_factor)
-            if getattr(self, 'football_rules', None) is not None:
+            if football:
                 turn_rate *= 1.45
             if pull is not None:
                 pull_speed = math.hypot(*pull)
@@ -6830,15 +6861,12 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                                            big_boss.TRAP_DRIVE_SPEED_CAP), target)
                 target = target + (capped - target) * intensity
                 turn_rate *= 1. + (big_boss.TRAP_TURN_FACTOR - 1.) * intensity
-            # A complete native definition uses the bounded local P/v drivetrain.
-            # Braking now has a separate guarded force/mass approximation; neither
-            # branch changes gravity or collision response.
-            drive = getattr(vehicle.definition, 'drive', None)
+            drive = getattr(defn, 'drive', None)
             fuel = drive.power_bonus_factor if drive is not None else 1.
             acceleration = (self._braking_acceleration(vehicle)
                             if not forward or vehicle.speed*forward<0 else None)
             if acceleration is None:
-                mode_power = 2.2 if getattr(self, 'football_rules', None) is not None else 1.5 if self.gravity_mode else 1.
+                mode_power = 2.2 if football else 1.5 if self.gravity_mode else 1.
                 powered = self._powered_acceleration(vehicle,forward,
                     speed=vehicle.speed/surface_cos,resistance=mobility.resistance,mode_power=mode_power)
                 acceleration = (abs(powered) if powered is not None else
@@ -6846,35 +6874,22 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             if not vehicle.alive:
                 acceleration = 5.
             elif broken and not emergency_drive:
-                # An input lease expiring is not a brake impulse. The broken
-                # belts supply their passive contact drag below, including when
-                # both are torn; they cannot power or pivot a stopped hull.
                 acceleration = 0.
-            # Engine/brake forces act along the road. `speed` is horizontal,
-            # while engine power and the stock speed cap describe surface speed.
             acceleration *= surface_cos
-            wheeled = is_wheeled_vehicle(vehicle.definition)
+            wheeled = is_wheeled_vehicle(defn)
             effective_turn_rate = (
-                turn_rate * wheeled_steering_scale(vehicle.speed, can_pivot=wheeled_can_pivot(vehicle.definition))
+                turn_rate * wheeled_steering_scale(vehicle.speed, can_pivot=wheeled_can_pivot(defn))
                 if wheeled else turn_rate
             )
             track_yaw_delta = turn*effective_turn_rate*dt
             yaw_delta = track_yaw_delta
             if ground_motion_active and track_motion is None:
-                damped_ground_yaw_rate = (ground_motion.yaw_rate *
-                    math.exp(-self.world.GROUND_YAW_DAMPING*dt))
+                damped_ground_yaw_rate = ground_motion.yaw_rate * ground_yaw_decay
                 yaw_delta += damped_ground_yaw_rate*dt
-            # `speed` is horizontal metres/second along the hull heading.  The
-            # support solver already fitted the hull's pitch from its four
-            # carrying points, so gravity's matching horizontal longitudinal
-            # component is g*sin(pitch)*cos(pitch). The ground momentum layer
-            # handles turning slip separately from these longitudinal forces.
             slope = 0.
             rolling_step = 0.
-            gravity = getattr(self.world, 'GRAVITY', None)
-            if (isinstance(pitch, (int, float)) and not isinstance(pitch, bool)
-                    and math.isfinite(pitch) and isinstance(gravity, (int, float))
-                    and not isinstance(gravity, bool) and math.isfinite(gravity) and gravity > 0):
+            if (has_gravity and isinstance(pitch, (int, float)) and not isinstance(pitch, bool)
+                    and math.isfinite(pitch)):
                 slope = gravity*math.sin(pitch)*math.cos(pitch)
                 grip = self._slope_grip_acceleration(assets, pitch, gravity)
                 if grip is not None:
@@ -6882,13 +6897,10 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 rolling_step = rolling_acceleration(mobility.resistance,pitch,gravity)*dt
                 if (broken and abs(vehicle.speed) < .05
                         and abs(track_motion.yaw_rate) < .02 and grip is None):
-                    # A torn belt dissipates a moving hull's momentum, but a
-                    # stopped hull still has static brake contact. Do not let
-                    # an arbitrarily gentle grade start a perpetual pivot.
                     rolling_step += min(abs(slope), self._braking_acceleration(vehicle))*dt
-            if not broken and not (engine and engine.destroyed) and vehicle.alive:
+            if sandbox_stats and not broken and not (engine and engine.destroyed) and vehicle.alive:
                 target, acceleration, instant_brake = sandbox.brake_assist(
-                    sandbox.stat_percent(vehicle, sandbox.STAT_BRAKE),
+                    sandbox_stats.get(sandbox.STAT_BRAKE, 0),
                     vehicle.speed, forward, target, acceleration, slope, dt)
             vehicle.speed, drive_acceleration = advance_speed(
                 vehicle.speed, target, acceleration, slope, rolling_step, dt)
@@ -6903,67 +6915,53 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             drive_acceleration += (vehicle.speed-before_drag)/dt
             yaw_delta = track_yaw_delta+passive.yaw_delta
             track_motion.yaw_rate = passive.yaw_rate
-            # Contact changes the existing world momentum, rather than
-            # rotating its entire magnitude along with the hull in one tick.
-            fx,fz = math.sin(vehicle.pose.yaw),math.cos(vehicle.pose.yaw)
-            lateral = track_motion.velocity[0]*fz-track_motion.velocity[1]*fx
+            lateral = track_motion.velocity[0]*cos_y-track_motion.velocity[1]*sin_y
             rate = BOTH_DRAG_RATE if left_broken and right_broken else COAST_DRAG_RATE if broken else 0.
             lateral *= math.exp(-rate*dt)
-            velocity = (fx*vehicle.speed+fz*lateral,fz*vehicle.speed-fx*lateral)
-            middle_yaw = vehicle.pose.yaw+yaw_delta*.5
+            velocity = (sin_y*vehicle.speed+cos_y*lateral,cos_y*vehicle.speed-sin_y*lateral)
+            middle_yaw = initial_yaw+yaw_delta*.5
             along = velocity[0]*math.sin(middle_yaw)+velocity[1]*math.cos(middle_yaw)
-            grip = getattr(self.world,'GROUND_LATERAL_GRIP',17.658) if self.world else 17.658
             planar_velocity,residual_slip = skid_velocity(
-                velocity,middle_yaw,along,grip*dt)
-            planar_displacement = tuple(v*dt for v in planar_velocity)
+                velocity,middle_yaw,along,ground_lateral_grip*dt)
+            planar_displacement = (planar_velocity[0]*dt, planar_velocity[1]*dt)
         elif track_motion is not None and emergency_drive:
-            fx, fz = math.sin(vehicle.pose.yaw), math.cos(vehicle.pose.yaw)
-            planar_velocity = (fx * vehicle.speed, fz * vehicle.speed)
+            planar_velocity = (sin_y * vehicle.speed, cos_y * vehicle.speed)
             planar_displacement = (planar_velocity[0] * dt, planar_velocity[1] * dt)
             track_motion.velocity = planar_velocity
             track_motion.yaw_rate = 0.
             residual_slip = 0.
-        effort = getattr(self.world,'set_drive_effort',None) if self.world else None
-        if callable(effort):
-            effort(vehicle.entity_id,
-                   drive_acceleration,
-                   0. if airborne else vehicle.speed*yaw_delta/dt,
-                   forward)
+        if effort_fn is not None:
+            effort_fn(eid,
+                      drive_acceleration,
+                      0. if airborne else vehicle.speed*yaw_delta/dt,
+                      forward)
         if track_motion is None:
             residual_slip = 0.
         if landing is not None:
-            # Drivetrain, slope and rolling act along the hull as an impulse
-            # on the touchdown momentum; reduced side grip then removes the
-            # lateral part. Turning cannot re-label sideways speed as forward.
-            fx,fz = math.sin(vehicle.pose.yaw),math.cos(vehicle.pose.yaw)
             push = vehicle.speed-previous_speed
-            velocity = (landing.velocity[0]+fx*push,landing.velocity[1]+fz*push)
-            middle_yaw = vehicle.pose.yaw+yaw_delta*.5
+            velocity = (landing.velocity[0]+sin_y*push,landing.velocity[1]+cos_y*push)
+            middle_yaw = initial_yaw+yaw_delta*.5
             along = velocity[0]*math.sin(middle_yaw)+velocity[1]*math.cos(middle_yaw)
-            grip = getattr(self.world,'GROUND_LATERAL_GRIP',17.658) if self.world else 17.658
-            grip *= sandbox.stat_bonus(vehicle, sandbox.STAT_GRIP, maximum=3.)
+            grip = ground_lateral_grip * (sandbox.stat_bonus(vehicle, sandbox.STAT_GRIP, maximum=3.) if sandbox_stats else 1.)
             planar_velocity,residual_slip = skid_velocity(velocity,middle_yaw,
                 0. if instant_brake else along,
                 math.inf if instant_brake else grip*grip_fraction(landing.elapsed)*dt)
             planar_displacement = (planar_velocity[0]*dt,planar_velocity[1]*dt)
         elif ground_mode and not airborne and track_motion is None:
             old_velocity = (ground_motion.velocity if ground_motion_active else
-                (math.sin(vehicle.pose.yaw)*previous_speed,
-                 math.cos(vehicle.pose.yaw)*previous_speed))
-            grip = self.world.GROUND_LATERAL_GRIP * sandbox.stat_bonus(vehicle, sandbox.STAT_GRIP, maximum=3.)
-            if is_wheeled_vehicle(vehicle.definition):
+                (sin_y*previous_speed, cos_y*previous_speed))
+            grip = ground_lateral_grip * (sandbox.stat_bonus(vehicle, sandbox.STAT_GRIP, maximum=3.) if sandbox_stats else 1.)
+            if is_wheeled_vehicle(defn):
                 grip *= WHEELED_LATERAL_GRIP_FACTOR
-            if (self.mad_games_mode or self.range_abilities or self.sense_match) and mad_games.active(
+            if mad_active_mode and mad_games.active(
                     vehicle, mad_games.HIGH_OCTANE, self.simulation_time):
                 grip *= mad_games.HIGH_OCTANE_LATERAL_GRIP
             planar_velocity,residual_slip = steering_skid(
-                old_velocity, vehicle.pose.yaw, yaw_delta, vehicle.speed,
+                old_velocity, initial_yaw, yaw_delta, vehicle.speed,
                 math.inf if instant_brake else grip*dt, mobility.turn_factor)
             planar_displacement = (planar_velocity[0]*dt,planar_velocity[1]*dt)
         if pull is not None and not airborne:
-            # The field damps incoming momentum toward its pull plus the
-            # reduced track input. Contacts still resolve the resulting move.
-            heading = vehicle.pose.yaw+yaw_delta*.5
+            heading = initial_yaw+yaw_delta*.5
             fx, fz = math.sin(heading), math.cos(heading)
             vx, vz = planar_velocity if planar_velocity is not None else (
                 fx*vehicle.speed, fz*vehicle.speed)
@@ -6972,33 +6970,43 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
             planar_velocity = (vx, vz)
             planar_displacement = (vx*dt, vz*dt)
             residual_slip = abs(vx*fz-vz*fx)
-        if self.world:
-            start_pose = vehicle.pose
-            if ground_mode or track_motion is not None or landing is not None or pull is not None:
-                vehicle.pose,moved = yield ((vehicle.speed*dt,yaw_delta),
-                    dict(entity=vehicle.entity_id,dt=dt,
-                         planar_displacement=planar_displacement,
-                         planar_velocity=planar_velocity,
-                         track_yaw_rate=track_yaw_delta/dt))
-            else:
-                vehicle.pose,moved = yield ((vehicle.speed*dt,yaw_delta),
-                    dict(entity=vehicle.entity_id,dt=dt))
-            state = self.world.motion[vehicle.entity_id]
-            self._update_airborne_control_episode(vehicle, not state.grounded, now)
+        has_extra = ground_mode or track_motion is not None or landing is not None or pull is not None
+        req = (
+            vehicle.speed * dt,
+            yaw_delta,
+            planar_displacement if has_extra else None,
+            planar_velocity if has_extra else None,
+            (track_yaw_delta / dt) if has_extra else None,
+        )
+        state = (initial_yaw, airborne, ground_motion, track_motion, landing, broken,
+                 passive, track_yaw_delta, yaw_delta, damped_ground_yaw_rate,
+                 residual_slip, planar_displacement, planar_velocity, pose, has_extra)
+        return req, state
+
+    def _drive_finish(self, vehicle, dt, now, state_tuple, outcome, ctx):
+        (world, ground_mode, _gravity, _has_gravity, _football, _effort_fn, drive_pitch_fn,
+         _ground_yaw_decay, _ground_lateral_grip, _has_boss_traps, _mad_active_mode) = ctx
+        (initial_yaw, airborne, ground_motion, track_motion, landing, broken,
+         passive, track_yaw_delta, yaw_delta, damped_ground_yaw_rate,
+         residual_slip, planar_displacement, planar_velocity, start_pose, _has_extra) = state_tuple
+        eid = vehicle.entity_id
+        if world is not None:
+            vehicle.pose, moved = outcome
+            state = world.motion[eid]
+            if (not state.grounded) or vehicle.airborne_control_active:
+                self._update_airborne_control_episode(vehicle, not state.grounded, now)
             if airborne != (not state.grounded):
-                self.emit('landed' if state.grounded else 'airborne',vehicle.entity_id,
-                          position=vehicle.pose.position,velocity=state.velocity,at=now)
+                self.emit('landed' if state.grounded else 'airborne', eid,
+                          position=vehicle.pose.position, velocity=state.velocity, at=now)
+            nyaw = vehicle.pose.yaw
+            nsin = math.sin(nyaw)
+            ncos = math.cos(nyaw)
             if airborne or not state.grounded:
-                # Tracks have no traction in flight. Keep the physical
-                # horizontal velocity, including any loss against an obstacle.
-                vx,_,vz = state.velocity
-                vehicle.speed = vx*math.sin(vehicle.pose.yaw)+vz*math.cos(vehicle.pose.yaw)
+                vx, _, vz = state.velocity
+                vehicle.speed = vx*nsin + vz*ncos
             elif ground_mode:
-                if callable(getattr(self.world,'drive_pitch',None)):
-                    # The support solver rotates physical velocity at road
-                    # curvature. A mean position delta would reinsert energy
-                    # removed at the start of a ramp or a blocked contact.
-                    actual_velocity = state.velocity[0],state.velocity[2]
+                if drive_pitch_fn is not None:
+                    actual_velocity = state.velocity[0], state.velocity[2]
                 else:
                     actual_velocity = ((vehicle.pose.position[0]-start_pose.position[0])/dt,
                                        (vehicle.pose.position[2]-start_pose.position[2])/dt)
@@ -7009,34 +7017,30 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 ground_motion.active = (
                     residual_slip > .001 or abs(actual_yaw_rate) > .01)
                 if not ground_motion.active:
-                    ground_motion.velocity = (0.,0.)
+                    ground_motion.velocity = (0., 0.)
                     ground_motion.yaw_rate = 0.
-                vehicle.speed = (actual_velocity[0]*math.sin(vehicle.pose.yaw)
-                                 + actual_velocity[1]*math.cos(vehicle.pose.yaw))
-            elif callable(getattr(self.world,'drive_pitch',None)):
-                vehicle.speed = (state.velocity[0]*math.sin(vehicle.pose.yaw)
-                                 + state.velocity[2]*math.cos(vehicle.pose.yaw))
+                vehicle.speed = actual_velocity[0]*nsin + actual_velocity[1]*ncos
+            elif drive_pitch_fn is not None:
+                vehicle.speed = state.velocity[0]*nsin + state.velocity[2]*ncos
             elif not moved and vehicle.speed:
                 vehicle.speed = 0.
         else:
             pose = vehicle.pose
             yaw = (pose.yaw+yaw_delta+math.pi)%math.tau-math.pi
-            dx,dz = (planar_displacement if planar_displacement is not None
-                     else (math.sin(yaw)*vehicle.speed*dt,math.cos(yaw)*vehicle.speed*dt))
-            x,z = pose.position[0]+dx,pose.position[2]+dz
-            vehicle.pose = Pose((x,self.terrain.height(x,z),z),yaw)
+            dx, dz = (planar_displacement if planar_displacement is not None
+                      else (math.sin(yaw)*vehicle.speed*dt, math.cos(yaw)*vehicle.speed*dt))
+            x, z = pose.position[0]+dx, pose.position[2]+dz
+            vehicle.pose = Pose((x, self.terrain.height(x, z), z), yaw)
             moved = True
-        actual_yaw_rate = wrap(vehicle.pose.yaw-initial_yaw)/dt
-        self._track_drive_yaw_rates[vehicle.entity_id] = actual_yaw_rate
-        self._track_drive_track_rates[vehicle.entity_id] = actual_yaw_rate-damped_ground_yaw_rate
+            nyaw = yaw
+            nsin = math.sin(nyaw)
+            ncos = math.cos(nyaw)
+        actual_yaw_rate = wrap(nyaw - initial_yaw)/dt
+        self._track_drive_yaw_rates[eid] = actual_yaw_rate
+        self._track_drive_track_rates[eid] = actual_yaw_rate - damped_ground_yaw_rate
         if track_motion is not None:
-            # A wall that blocks this turn must also remove its stored yaw
-            # momentum. Do not accumulate an invisible turn behind geometry.
             expected = yaw_delta/dt
             if passive is not None and abs(actual_yaw_rate-expected) > 1e-5:
-                # Keep the end-of-step damping. A partially blocked turn
-                # scales that end rate, rather than replacing it with this
-                # slice's larger average angular rate.
                 passive_average = passive.yaw_delta/dt
                 observed = actual_yaw_rate-track_yaw_delta/dt
                 fraction = (max(0., min(1., observed/passive_average))
@@ -7044,61 +7048,61 @@ class Arena(_ArenaBossMixin, _ArenaUprisingMixin, _ArenaMadGamesMixin,
                 track_motion.yaw_rate = passive.yaw_rate*fraction
                 if ground_motion is not None:
                     ground_motion.yaw_rate = track_motion.yaw_rate
-            if self.world:
-                state = self.world.motion[vehicle.entity_id]
-                track_motion.velocity = (state.velocity[0],state.velocity[2])
+            if world is not None:
+                state = world.motion[eid]
+                track_motion.velocity = (state.velocity[0], state.velocity[2])
             else:
                 track_motion.velocity = planar_velocity
-            vehicle.speed = (track_motion.velocity[0]*math.sin(vehicle.pose.yaw)
-                             +track_motion.velocity[1]*math.cos(vehicle.pose.yaw))
+            vehicle.speed = track_motion.velocity[0]*nsin + track_motion.velocity[1]*ncos
             if not broken and abs(track_motion.yaw_rate) < .01 and residual_slip < .001:
-                self._track_drive_motion.pop(vehicle.entity_id,None)
+                self._track_drive_motion.pop(eid, None)
         if landing is not None:
-            # Keep only the momentum that survived contact (walls, slopes).
-            if self.world:
-                state = self.world.motion[vehicle.entity_id]
-                landing.velocity = (state.velocity[0],state.velocity[2])
+            if world is not None:
+                state = world.motion[eid]
+                landing.velocity = (state.velocity[0], state.velocity[2])
             else:
                 landing.velocity = planar_velocity
             landing.elapsed += dt
             if residual_slip < .001 or landing.elapsed >= LANDING_MAX_DURATION:
-                self._landing_skids.pop(vehicle.entity_id,None)
-        # Swept short flights can land inside move(), without dynamic_commit.
-        self._observe_landing(vehicle, now)
+                self._landing_skids.pop(eid, None)
+        if world is not None and (not world.motion[eid].grounded or eid in self._landing_airborne_since):
+            self._observe_landing(vehicle, now)
         return moved
+
+    def _drive_steps(self, vehicle, dt, now):
+        ctx = self._drive_tick_ctx(dt)
+        req, state = self._drive_prepare(vehicle, dt, now, ctx)
+        if self.world is not None:
+            has_extra = state[-1]
+            if has_extra:
+                outcome = yield ((req[0], req[1]),
+                    dict(entity=vehicle.entity_id, dt=dt,
+                         planar_displacement=req[2],
+                         planar_velocity=req[3],
+                         track_yaw_rate=req[4]))
+            else:
+                outcome = yield ((req[0], req[1]), dict(entity=vehicle.entity_id, dt=dt))
+        else:
+            outcome = None
+        return self._drive_finish(vehicle, dt, now, state, outcome, ctx)
 
     def _drive_vehicles(self, vehicles, dt, now, *, piloted=()):
         if self.world is not None and getattr(self.world, '_unified_physics', None) is not None:
             self._last_drive_parallel = False
-            flows = []
+            ctx = self._drive_tick_ctx(dt)
+            prepared = []
             requests = {}
             results = {}
             for v in vehicles:
-                flow = self._drive_steps(v, dt, now)
-                try:
-                    (distance, yaw_delta), options = next(flow)
-                except StopIteration as done:
-                    results[v.entity_id] = done.value
-                    continue
-                flows.append((v, flow))
-                requests[v.entity_id] = (
-                    distance,
-                    yaw_delta,
-                    options.get('planar_displacement'),
-                    options.get('planar_velocity'),
-                    options.get('track_yaw_rate'),
-                )
+                req, state = self._drive_prepare(v, dt, now, ctx)
+                prepared.append((v, state))
+                requests[v.entity_id] = req
             outcomes = self.world._unified_physics.step_world(
                 self.world, requests, dt, piloted=piloted
             )
-            for v, flow in flows:
-                try:
-                    flow.send(outcomes[v.entity_id])
-                except StopIteration as done:
-                    results[v.entity_id] = done.value
-                    continue
-                raise RuntimeError('Drive yielded more than one movement request')
-            driven_ids = {v.entity_id for v, _ in flows}
+            for v, state in prepared:
+                results[v.entity_id] = self._drive_finish(v, dt, now, state, outcomes[v.entity_id], ctx)
+            driven_ids = requests.keys()
             for eid, vehicle in self.vehicles.items():
                 if eid not in driven_ids and eid in outcomes:
                     vehicle.pose = self.world.poses[eid]

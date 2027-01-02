@@ -205,7 +205,11 @@ class _ArenaMadGamesMixin:
                     if not (force or fired or stopped or now + 1e-9 >= last + interval):
                         checks[pair] = last, previous_shot
                         continue
-                    checks[pair] = now, target.last_shot_at
+                    # Stagger subsequent periodic rechecks across 0.1s buckets in large
+                    # battles (15v15) so 450 pairs do not all expire in one 16ms herd.
+                    stagger = (((observer.entity_id * 7 + target.entity_id) % 5) * .1
+                               if last == -math.inf and interval >= .5 and len(living) > 16 else 0.)
+                    checks[pair] = now - stagger, target.last_shot_at
                     tx, ty, tz = target.pose.position
                     geometry = getattr(type(self.world), 'spotting_rays', None)
                     rays = (geometry(self.world, observer.entity_id, target.entity_id, int(now/interval) % 2)
